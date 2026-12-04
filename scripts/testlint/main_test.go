@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -336,5 +337,278 @@ func TestProdLintTerminalText(t *testing.T) {
 	}
 	if len(got) != 6 {
 		t.Errorf("got %d findings %v, want 6", len(got), got)
+	}
+}
+
+func lintRoot(t *testing.T, files map[string]string) []string {
+	t.Helper()
+	root := t.TempDir()
+	for name, src := range files {
+		write(t, root, name, src)
+	}
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, g := range got {
+		got[i] = strings.TrimPrefix(g, root+"/")
+	}
+	return got
+}
+
+// A test's t must not leave the test goroutine, except for the methods that
+// only record. Every case below names the line the rule must flag, or none.
+func TestTestgo(t *testing.T) {
+	const head = "package a\n\nimport (\n\t\"testing\"\n\n\t\"example.com/testwait\"\n)\n\n"
+	cases := []struct {
+		name string
+		body string
+		want []string // lines, in the file
+	}{
+		{"capture in a closure", "func TestX(t *testing.T) {\n\tgo func() {\n\t\tt.Fatal(1)\n\t}()\n}\n", []string{"11"}},
+		{"passed to a helper", "func TestX(t *testing.T) {\n\tch := make(chan int)\n\tgo func() {\n\t\ttestwait.Recv(t, ch, \"x\")\n\t}()\n}\n", []string{"12"}},
+		{"passed as an argument to go", "func TestX(t *testing.T) {\n\tgo helper(t)\n}\n\nfunc helper(t *testing.T) {}\n", []string{"10"}},
+		{"recording methods are allowed", "func TestX(t *testing.T) {\n\tgo func() {\n\t\tt.Error(1)\n\t\tt.Errorf(\"x\")\n\t\tt.Log(1)\n\t\tt.Logf(\"x\")\n\t\t_ = t.Name()\n\t\tt.Helper()\n\t}()\n}\n", nil},
+		{"benchmark and TB", "func BenchmarkX(b *testing.B) {\n\tgo func() { b.Fatal(1) }()\n}\n\nfunc helper(tb testing.TB) {\n\tgo func() { tb.Skip() }()\n}\n", []string{"10", "14"}},
+		{"a subtest's own t inside the goroutine", "func TestX(t *testing.T) {\n\tgo func() {\n\t\tt.Run(\"sub\", func(t *testing.T) { t.Fatal(1) })\n\t}()\n}\n", []string{"11"}},
+		{"a parameter the go statement declares", "func TestX(t *testing.T) {\n\tgo func(t *testing.T) { t.Fatal(1) }(nil)\n}\n", nil},
+		{"a local variable named t", "func TestX(t *testing.T) {\n\tgo func() {\n\t\tt := 5\n\t\t_ = t\n\t}()\n}\n", nil},
+		{"another type called T", "func f(t *other.T) {\n\tgo func() { t.Fatal(1) }()\n}\n", nil},
+		{"the test goroutine itself", "func TestX(t *testing.T) {\n\tt.Fatal(1)\n\ttestwait.For(t, \"x\", nil)\n}\n", nil},
+		{"an alias of t", "func TestX(t *testing.T) {\n\ttt := t\n\tgo func() {\n\t\ttt.Fatal(1)\n\t}()\n}\n", []string{"12"}},
+		{"an alias by var, of an alias", "func TestX(t *testing.T) {\n\ttt := t\n\tvar t3 = tt\n\tgo func() {\n\t\tt3.Fatal(1)\n\t}()\n}\n", []string{"13"}},
+		{"an alias of something else", "func TestX(t *testing.T) {\n\ttt := 5\n\tgo func() {\n\t\t_ = tt\n\t}()\n}\n", nil},
+		{"a closure defined outside and started with go", "func TestX(t *testing.T) {\n\tf := func() {\n\t\tt.Fatal(1)\n\t}\n\tgo f()\n}\n", []string{"11"}},
+		{"a closure that is never started", "func TestX(t *testing.T) {\n\tf := func() {\n\t\tt.Fatal(1)\n\t}\n\tf()\n}\n", nil},
+		{"a function literal passed to WaitGroup.Go", "func TestX(t *testing.T) {\n\tvar wg sync.WaitGroup\n\twg.Go(func() {\n\t\tt.Fatal(1)\n\t})\n}\n", []string{"12"}},
+		{"a function literal passed to errgroup Go", "func TestX(t *testing.T) {\n\tvar g errgroup.Group\n\tg.Go(func() error {\n\t\tt.Fatal(1)\n\t\treturn nil\n\t})\n}\n", []string{"12"}},
+		{"a closure started by Go", "func TestX(t *testing.T) {\n\tvar wg sync.WaitGroup\n\tf := func() { t.Fatal(1) }\n\twg.Go(f)\n}\n", []string{"11"}},
+		{"Go with recording methods only", "func TestX(t *testing.T) {\n\tvar wg sync.WaitGroup\n\twg.Go(func() { t.Error(1) })\n}\n", nil},
+		{"a closure defined outside and called inside a goroutine", "func TestX(t *testing.T) {\n\tf := func() {\n\t\tt.Fatal(1)\n\t}\n\tgo func() {\n\t\tf()\n\t}()\n}\n", []string{"11"}},
+		{"a closure called inside a goroutine, through another closure", "func TestX(t *testing.T) {\n\tf := func() { t.Fatal(1) }\n\tg := func() { f() }\n\tgo func() { g() }()\n}\n", []string{"10"}},
+		{"a closure called on the test goroutine only", "func TestX(t *testing.T) {\n\tf := func() { t.Fatal(1) }\n\tgo func() { _ = 1 }()\n\tf()\n}\n", nil},
+		{"testing.TB(t) in a goroutine", "func TestX(t *testing.T) {\n\tgo func() {\n\t\ttesting.TB(t).Fatal(1)\n\t}()\n}\n", []string{"11"}},
+		{"testing.TB(t) as an alias", "func TestX(t *testing.T) {\n\ttb := testing.TB(t)\n\tgo func() {\n\t\ttb.Fatal(1)\n\t}()\n}\n", []string{"12"}},
+		{"a parenthesised conversion as an alias", "func TestX(t *testing.T) {\n\tvar tb = (testing.TB)(t)\n\tgo func() {\n\t\ttb.Fatal(1)\n\t}()\n}\n", []string{"12"}},
+		{"testing.TB(t) with a recording method", "func TestX(t *testing.T) {\n\tgo func() {\n\t\ttesting.TB(t).Log(1)\n\t}()\n}\n", nil},
+		{"annotated", "func TestX(t *testing.T) {\n\tgo func() {\n\t\tt.Fatal(1) // testwait:ok the test waits for this goroutine before it returns\n\t}()\n}\n", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := lintRoot(t, map[string]string{"a/x_test.go": head + tc.body})
+			var lines []string
+			for _, g := range got {
+				if !strings.Contains(g, "another goroutine") {
+					t.Fatalf("unexpected problem %q", g)
+				}
+				// "a/x_test.go:11: ..." with the testgo baseline absent
+				lines = append(lines, strings.Split(g, ":")[1])
+			}
+			if strings.Join(lines, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("flagged lines %v, want %v (%q)", lines, tc.want, got)
+			}
+		})
+	}
+	// Only test files are checked: production code has no t.
+	if got := lintRoot(t, map[string]string{"a/x.go": head + "func f(t *testing.T) { go func() { t.Fatal(1) }() }\n"}); len(got) != 0 {
+		t.Fatalf("a non-test file was checked: %v", got)
+	}
+}
+
+func TestBaseline(t *testing.T) {
+	const src = "package a\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {\n\tgo func() { t.Fatal(1) }()\n\tgo func() { t.Fatal(2) }()\n}\n\nfunc TestY(t *testing.T) {\n\tgo func() { t.Fatal(1) }()\n}\n"
+	file := func(base string) map[string]string {
+		return map[string]string{"a/x_test.go": src, baselineFile: base}
+	}
+	exact := "# comment\n\ntestgo a/x_test.go TestX 2\ntestgo a/x_test.go TestY 1\n"
+	cases := []struct {
+		name string
+		base string
+		want []string // one per problem, in order: substrings it contains, joined by ;
+	}{
+		{"exactly the baseline is green", exact, nil},
+		{"a site that is not listed is new", "testgo a/x_test.go TestX 2\n", []string{"a/x_test.go:11:;TestY is not in the baseline"}},
+		{"more than the count fails, and shows every site of the function", "testgo a/x_test.go TestX 1\ntestgo a/x_test.go TestY 1\n", []string{"a/x_test.go:6:;the baseline allows 1", "a/x_test.go:7:;the baseline allows 1"}},
+		{"fewer than the count is stale", "testgo a/x_test.go TestX 3\ntestgo a/x_test.go TestY 1\n", []string{"stale;has 2, the baseline says 3"}},
+		{"a line that no longer occurs is stale", exact + "testgo a/gone_test.go TestZ 1\n", []string{"stale;a/gone_test.go"}},
+		{"no baseline at all", "", []string{"a/x_test.go:6:", "a/x_test.go:7:", "a/x_test.go:11:"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, s := range file(tc.base) {
+				write(t, root, name, s)
+			}
+			if tc.base == "" {
+				_ = os.Remove(filepath.Join(root, baselineFile))
+			}
+			got, err := lint(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, g := range got {
+				got[i] = strings.TrimPrefix(g, root+"/")
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %d problems:\n%s\nwant %v", len(got), strings.Join(got, "\n"), tc.want)
+			}
+			for i, w := range tc.want {
+				for _, part := range strings.Split(w, ";") {
+					if !strings.Contains(got[i], part) {
+						t.Errorf("problem %d: %q, want it to contain %q", i, got[i], part)
+					}
+				}
+			}
+		})
+	}
+	t.Run("print-baseline reads back as green", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "a/x_test.go", src)
+		found, err := scan(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := formatBaseline(found); got != "testgo a/x_test.go TestX 2\ntestgo a/x_test.go TestY 1\n" {
+			t.Fatalf("printed:\n%s", got)
+		}
+		write(t, root, baselineFile, formatBaseline(found))
+		if got, err := lint(root); err != nil || len(got) != 0 {
+			t.Fatalf("the printed baseline does not allow what it was printed from: %v %v", got, err)
+		}
+	})
+	for _, bad := range []string{"testgo a/x_test.go TestX\n", "testgo a/x_test.go TestX 0\n", "testgo a/x_test.go TestX two\n", "nosuch a/x_test.go TestX 1\n", "testgo a/x_test.go TestX 1\ntestgo a/x_test.go TestX 1\n"} {
+		root := t.TempDir()
+		write(t, root, baselineFile, bad)
+		if _, err := lint(root); err == nil {
+			t.Errorf("baseline %q was accepted", bad)
+		}
+	}
+}
+
+// A rule that has the baseline's sites listed must still have a line in it:
+// once the last site is gone, the rule leaves baselinedRules, so that an
+// emptied rule cannot be refilled by adding a line to the file.
+func TestEveryBaselinedRuleHasALine(t *testing.T) {
+	base, err := readBaseline(filepath.Join("..", "..", baselineFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := map[string]bool{}
+	for s := range base {
+		has[s.rule] = true
+	}
+	for rule := range baselinedRules {
+		if !has[rule] {
+			t.Errorf("rule %s is in baselinedRules but %s has no line for it: remove the rule from baselinedRules", rule, baselineFile)
+		}
+	}
+}
+
+func TestBaselineSince(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("commit", "-q", "--allow-empty", "-m", "no baseline yet")
+	git("tag", "empty")
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\n")
+	git("add", ".")
+	git("commit", "-q", "-m", "baseline")
+	git("tag", "base")
+
+	check := func(rev string) []string {
+		t.Helper()
+		got, err := baselineGrew(root, rev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := check("base"); len(got) != 0 {
+		t.Fatalf("an unchanged baseline grew: %v", got)
+	}
+	// A rename moves a line and keeps the total, and still is a new site.
+	write(t, root, baselineFile, "testgo a/x_test.go TestRenamed 2\ntestgo a/z_test.go TestY 1\n")
+	if got := check("base"); len(got) != 2 || !strings.Contains(got[0], "testgo a/x_test.go TestRenamed is new") {
+		t.Fatalf("a renamed site: %v", got)
+	}
+	// A swap (one function down, another up, same total) is growth too.
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 1\ntestgo a/y_test.go TestY 2\n")
+	if got := check("base"); len(got) != 1 || !strings.Contains(got[0], "testgo a/y_test.go TestY has 2, it had 1") {
+		t.Fatalf("a swap: %v", got)
+	}
+	// Shrinking is the point.
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 1\n")
+	if got := check("base"); len(got) != 0 {
+		t.Fatalf("a smaller baseline grew: %v", got)
+	}
+	// A higher count, and a new line, are growth.
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 3\ntestgo a/y_test.go TestY 1\n")
+	if got := check("base"); len(got) != 1 || !strings.Contains(got[0], "has 3, it had 2") {
+		t.Fatalf("a raised count: %v", got)
+	}
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ntestgo a/w_test.go TestW 1\n")
+	if got := check("base"); len(got) != 1 {
+		t.Fatalf("a new line: %v", got)
+	}
+	// A lint-baseline trailer on a commit since the base waives the growth of
+	// the sites it names, and of no other. Growth at x_test.go TestX and
+	// y_test.go TestY and a new w_test.go TestW is what the baseline has now.
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 3\ntestgo a/y_test.go TestY 2\ntestgo a/w_test.go TestW 1\n")
+	git("commit", "-q", "--allow-empty", "-m", "rename TestX to TestW\n\nlint-baseline: testgo a/w_test.go:TestW a/x_test.go:TestX -- TestX was renamed")
+	if got := check("base"); len(got) != 1 || !strings.Contains(got[0], "a/y_test.go TestY has 2") {
+		t.Fatalf("a trailer must waive only the sites it names, got: %v", got)
+	}
+	git("commit", "-q", "--allow-empty", "-m", "and y\n\nlint-baseline: testgo a/y_test.go:TestY")
+	if got := check("base"); len(got) != 0 {
+		t.Fatalf("growth at every site a trailer names: %v", got)
+	}
+	git("reset", "-q", "--hard", "base")
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ntestgo a/w_test.go TestW 1\n")
+	// A trailer for another rule, or for the same rule at other sites, waives nothing.
+	for _, trailer := range []string{
+		"lint-baseline: testgo a/w_test.go:TestOther",
+		"lint-baseline: testgo a/other_test.go:TestW",
+	} {
+		git("commit", "-q", "--allow-empty", "-m", "a change\n\n"+trailer)
+		if got := check("base"); len(got) != 1 {
+			t.Fatalf("%q waived growth at another site: %v", trailer, got)
+		}
+		git("reset", "-q", "--hard", "base")
+		write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ntestgo a/w_test.go TestW 1\n")
+	}
+	// A trailer that does not say what it waives is a problem of its own,
+	// and waives nothing; one in the body is not a trailer at all.
+	for _, trailer := range []string{"lint-baseline:", "lint-baseline: TestW was renamed", "lint-baseline: testgo", "lint-baseline: nosuchrule a/w_test.go:TestW"} {
+		git("commit", "-q", "--allow-empty", "-m", "a change\n\n"+trailer)
+		want := 2 // the growth, and the trailer
+		if trailer == "lint-baseline:" {
+			want = 1 // an empty trailer is not one
+		}
+		if got := check("base"); len(got) != want {
+			t.Fatalf("%q: %v", trailer, got)
+		}
+		git("reset", "-q", "--hard", "base")
+		write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ntestgo a/w_test.go TestW 1\n")
+	}
+	git("commit", "-q", "--allow-empty", "-m", "a change\n\nlint-baseline: testgo a/w_test.go:TestW not a trailer, no blank line before\nbut text after")
+	if got := check("base"); len(got) != 1 {
+		t.Fatalf("lint-baseline text outside the trailer block waived growth: %v", got)
+	}
+	git("reset", "-q", "--hard", "base")
+	// A revision with no baseline has nothing to compare with; an unknown one is an error.
+	if got := check("empty"); len(got) != 0 {
+		t.Fatalf("grew against a revision without a baseline: %v", got)
+	}
+	if _, err := baselineGrew(root, "nosuchrev"); err == nil {
+		t.Fatal("an unknown revision was accepted")
 	}
 }

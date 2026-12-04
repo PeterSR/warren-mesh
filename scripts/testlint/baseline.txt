@@ -1,0 +1,21 @@
+# Sites that existed when a baselined rule was added. A site is listed per
+# rule, file and function with a count, so that a new offence in another
+# function, or one more in the same, fails. This list may only shrink: a
+# count that is too high fails, and so does a line that no longer occurs.
+# CI also runs `go run ./scripts/testlint -since <base branch>`, which fails
+# a change that makes any rule's total larger.
+#
+# Format: <rule> <file> <function> <count>
+#
+# `go run ./scripts/testlint -print-baseline` prints what exists now. Use it
+# when a function was renamed; never to add a site.
+#
+# testgo: a test goroutine uses the test's t. Fix by sending the result on a
+# channel and asserting in the test goroutine.
+testgo cmd/warren/multimesh_linux_test.go startMeshSupervisor 1
+testgo cmd/warren/uninstall_admit_test.go TestAdmitUninstallStatusHasADeadline 1
+testgo internal/daemon/multimesh_test.go TestConcurrentGCAcrossMeshes 1
+testgo internal/linkapi/linkapi_test.go TestDialCancelledWhileWaitingForTheSocket 1
+testgo internal/store/limits_test.go TestConcurrentCommitsAndSeqs 1
+testgo internal/svc/svc_test.go TestQuerySelectorsAndWatch 2
+testgo sdk/link/link_test.go TestIncomingDiscardsADescriptorOnTheAnswer 1
