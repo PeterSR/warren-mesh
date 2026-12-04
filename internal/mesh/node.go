@@ -116,7 +116,7 @@ func (n *Node) spawn(f func()) bool {
 // under returns ctx ended also when the node closes.
 func (n *Node) under(ctx context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(n.ctx, cancel)
+	stop := context.AfterFunc(n.ctx, cancel) // own:ok cancels a context, no connection is involved
 	return ctx, func() { stop(); cancel() }
 }
 

@@ -418,7 +418,7 @@ func (n *Node) session(ctx context.Context, key string, inbound bool, c net.Conn
 		opened: n.engine.Elapsed()}
 	n.sessions[id] = s
 	n.noteSession(key, 1)
-	context.AfterFunc(ctx, func() { // its pipes end with its context
+	context.AfterFunc(ctx, func() { // own:ok the session closes itself with its Close, the owning type
 		defer n.wg.Done()
 		s.Close()
 	})
