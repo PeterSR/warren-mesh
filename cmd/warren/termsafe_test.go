@@ -24,7 +24,7 @@ func (hostileNet) Run(context.Context, bootstrap.Run, string, io.Reader, io.Writ
 // the terminal through die/fatalText. No ESC, C1, bidi or other control
 // character may survive, and the reason may not start a new line.
 func TestBadTargetReasonStaysOnOneCleanLine(t *testing.T) {
-	evil := "\x1b]52;c;cHduZWQ=\a\x1b[2J\u009b31m‮gnp.exe⁦\r\nfake: ok\x00"
+	evil := "\x1b]52;c;cHduZWQ=\a\x1b[2J\u009b31m\u202egnp.exe\u2066\r\nfake: ok\x00"
 	srv := httptest.NewServer(bootstrap.Handler(hostileNet{evil}))
 	defer srv.Close()
 	client := srv.Client()

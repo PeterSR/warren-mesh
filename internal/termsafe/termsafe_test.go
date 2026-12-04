@@ -15,7 +15,7 @@ func TestClean(t *testing.T) {
 }
 
 func TestLineKeepsRemoteTextOnOneLine(t *testing.T) {
-	in := "a\x1b[2J‮b\r\nfake: ok x\u0085y\vz\fw\tt\x00\xff"
+	in := "a\x1b[2J\u202eb\r\nfake: ok x\u0085y\vz\fw\tt\x00\xff"
 	got := Line(in)
 	if want := "a[2Jb  fake: ok x y z w t"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
@@ -26,7 +26,7 @@ func TestLineKeepsRemoteTextOnOneLine(t *testing.T) {
 }
 
 func TestEscapeJSONKeepsTheValue(t *testing.T) {
-	in := map[string]string{"k": "a\u009bb‮c\U000e0001dæ", "n": "line\nbreak"}
+	in := map[string]string{"k": "a\u009bb\u202ec\U000e0001dæ", "n": "line\nbreak"}
 	raw, _ := json.MarshalIndent(in, "", "  ")
 	got := EscapeJSON(string(raw))
 	for _, r := range got {

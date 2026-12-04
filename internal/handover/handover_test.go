@@ -175,11 +175,13 @@ func (s stringReader) Read(p []byte) (int, error) {
 	return copy(p, s), nil
 }
 
-// A descriptor attached to bytes that a plain read consumes is closed by the
-// kernel, not leaked into this process. Everything but Receive reads this
-// way, so a plugin cannot plant a descriptor anywhere else.
+// A descriptor attached to bytes that a read through Guard consumes is
+// closed, not leaked into this process: by the kernel on Linux, by the guard
+// on macOS and the BSDs. Everything but Receive reads this way, so a plugin
+// cannot plant a descriptor anywhere else.
 func TestPlainReadDiscardsADescriptor(t *testing.T) {
-	plugin, warren := unixPair(t)
+	plugin, raw := unixPair(t)
+	warren := Guard(raw)
 	mine, _ := tcpPair(t)
 	before := testfd.Snapshot(t)
 	for i, read := range []func() error{

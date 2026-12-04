@@ -156,7 +156,7 @@ func TestAddPrintsRemoteReasonCleaned(t *testing.T) {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			_ = json.NewEncoder(w).Encode(map[string]any{"Changes": []map[string]any{
-				{"Kind": "Service", "Name": "web", "Outcome": "refused", "Reason": "bad\x1b]0;pwned\x07\nfake line‮", "Generation": 3}}})
+				{"Kind": "Service", "Name": "web", "Outcome": "refused", "Reason": "bad\x1b]0;pwned\x07\nfake line\u202e", "Generation": 3}}})
 			return
 		}
 		_, _ = w.Write([]byte(`{"key":"k","objects":[]}`))
