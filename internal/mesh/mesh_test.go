@@ -1096,6 +1096,11 @@ func TestIdenticalRejoinChangesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.For(t, "learned", func() bool { return a.learnedAddresses()["server"] == b.link.Address() })
+	testwait.For(t, "the route proven by a dial", func() bool { // the proof is saved once; wait for it
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.learned) == 1 && a.learned[0].Proven
+	})
 	saved, _, err := a.db.Meta(learnedRouteMeta)
 	if err != nil {
 		t.Fatal(err)

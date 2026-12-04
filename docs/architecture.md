@@ -419,6 +419,14 @@ limit: an address that now belongs to something that is not a Warren stays on
 the member backoff (a probe every 30 seconds at most) until the key stops
 being an active member.
 
+Several routes can name one address: a node keeps a candidate per key there,
+its own and shared ones side by side, and only a dial's proof decides, after
+which the candidates for other keys go and the surviving one is recorded as
+proven (also across restarts). At the cap a node evicts from the giver
+holding the most entries (the oldest unproven one first), so one member that
+floods cannot push out another's routes, and a candidate never evicts a
+route whose key a dial proved.
+
 An invite code is `wrn1.` followed by base64url JSON with the mesh, the node
 name, the link and route address of the inviter, the inviter's key and a
 secret. The inviter keeps only a hash of the secret with an expiry (15

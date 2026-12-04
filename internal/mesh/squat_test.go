@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -84,10 +85,22 @@ func TestSquattedRouteHealsWhenTheAddressProvesItsKey(t *testing.T) {
 	if got := c.learnedAddresses()["eee"]; got != eAddr {
 		t.Fatalf("the true route to e is gone: learned %v", c.learnedAddresses())
 	}
+	// The route carries the surviving entry's name, not the dropped claim's,
+	// and the survivor is recorded as proven.
+	testwait.For(t, "the route named for e and its entry proven", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		st := c.routes[routeKey{"tcp", eAddr}]
+		proven := false
+		for _, r := range c.learned {
+			proven = proven || (r.Key == e.Self() && r.Proven)
+		}
+		return st != nil && st.name == "eee" && proven
+	})
 }
 
-// A node's own route, from admitting a node, beats a shared claim that
-// squatted the address earlier.
+// A node's own route, from admitting a node, sits beside a shared claim that
+// squatted the address earlier, and the dial's proof drops the claim.
 func TestAdmittingANodeBeatsAnEarlierSquat(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -114,13 +127,17 @@ func TestAdmittingANodeBeatsAnEarlierSquat(t *testing.T) {
 	}
 	join(a, e)
 	testwait.For(t, "a keeps its own route to e", func() bool { return a.learnedAddresses()["eee"] == eAddr })
-	if got, ok := a.learnedAddresses()["dee"]; ok && got == eAddr {
-		t.Fatalf("the squatted claim for d stayed at %s", got)
-	}
+	// Both are candidates until the address proves a key; then the claim
+	// for d goes.
+	testwait.For(t, "the squatted claim for d dropped", func() bool {
+		got, ok := a.learnedAddresses()["dee"]
+		return !ok || got != eAddr
+	})
 }
 
-// Two shared claims for different keys at one address are both kept; an own
-// route refuses a later shared claim; a dead member's entry blocks no one.
+// Candidates for different keys at one address sit side by side, this node's
+// own and shared ones alike; only two of this node's own refuse each other;
+// a dead member's entry blocks no one.
 func TestPlaceRoute(t *testing.T) {
 	active := func(string) bool { return true }
 	own := learnedRoute{Link: "tcp", Address: "x:1", Key: "k1", Name: "one"}
@@ -132,11 +149,12 @@ func TestPlaceRoute(t *testing.T) {
 		t.Errorf("two shared claims: keep %v gone %v refused %v", keep, gone, refused)
 	}
 	keep, gone, refused, _ = placeRoute([]learnedRoute{sh2}, own, active)
-	if refused || len(keep) != 0 || len(gone) != 1 {
-		t.Errorf("own over shared: keep %v gone %v refused %v", keep, gone, refused)
+	if refused || len(keep) != 1 || len(gone) != 0 {
+		t.Errorf("own beside shared: keep %v gone %v refused %v", keep, gone, refused)
 	}
-	if _, _, refused, _ = placeRoute([]learnedRoute{own}, sh2, active); !refused {
-		t.Error("a shared claim took an own route's address")
+	keep, gone, refused, _ = placeRoute([]learnedRoute{own}, sh2, active)
+	if refused || len(keep) != 1 || len(gone) != 0 {
+		t.Errorf("shared beside own: keep %v gone %v refused %v", keep, gone, refused)
 	}
 	own2 := learnedRoute{Link: "tcp", Address: "x:1", Key: "k4", Name: "four"}
 	if _, _, refused, _ = placeRoute([]learnedRoute{own}, own2, active); !refused {
@@ -145,5 +163,66 @@ func TestPlaceRoute(t *testing.T) {
 	dead := func(k string) bool { return k != "k1" }
 	if _, gone, refused, _ = placeRoute([]learnedRoute{own}, sh2, dead); refused || len(gone) != 1 {
 		t.Errorf("a dead member's entry blocked: gone %v refused %v", gone, refused)
+	}
+}
+
+func givenRoutes(giver string, n int, proven int) []learnedRoute {
+	var out []learnedRoute
+	for i := 0; i < n; i++ {
+		out = append(out, learnedRoute{Link: "tcp", Address: fmt.Sprintf("%s-%d:1", giver, i), Key: fmt.Sprintf("%s-key-%d", giver, i),
+			Name: fmt.Sprintf("%s%d", giver, i), Via: giver, Proven: i < proven})
+	}
+	return out
+}
+
+// One giver that floods the shared routes loses its own oldest unproven
+// ones: another giver's routes and every proven route stay.
+func TestTrimLearnedQuotaPerGiver(t *testing.T) {
+	list := givenRoutes("honest", 5, 0)
+	list = append(list, givenRoutes("flood", maxLearnedRoutes, 3)...) // 3 proven, the oldest of its own
+	list = append(list, givenRoutes("flood2", 40, 0)...)
+	keep, gone := trimLearned(list)
+	shared := 0
+	for _, r := range keep {
+		shared++
+		_ = r
+	}
+	if shared != maxLearnedRoutes || len(gone) != 5+maxLearnedRoutes+40-maxLearnedRoutes {
+		t.Fatalf("kept %d, dropped %d", shared, len(gone))
+	}
+	by := map[string]int{}
+	for _, r := range keep {
+		by[r.Via]++
+		if r.Proven {
+			by["proven"]++
+		}
+	}
+	if by["honest"] != 5 || by["proven"] != 3 {
+		t.Errorf("an honest giver's or a proven route was evicted: %v", by)
+	}
+	for _, r := range gone {
+		if r.Via == "honest" || r.Proven {
+			t.Errorf("evicted %+v", r)
+		}
+	}
+	if by["flood"]+by["flood2"] != maxLearnedRoutes-5-0 {
+		t.Errorf("the flood kept %v", by)
+	}
+}
+
+// An unproven candidate never evicts a proven route, even when the proven
+// ones are all there is of the biggest giver, and the own routes are
+// counted apart from the shared ones.
+func TestTrimLearnedProvenSurvivesACandidate(t *testing.T) {
+	list := givenRoutes("big", maxLearnedRoutes, maxLearnedRoutes)
+	list = append(list, givenRoutes("small", 1, 0)...)
+	keep, gone := trimLearned(list)
+	if len(gone) != 1 || gone[0].Via != "small" || len(keep) != maxLearnedRoutes {
+		t.Fatalf("gone %v", gone)
+	}
+	own := givenRoutes("", maxLearnedRoutes+1, 0)
+	keep, gone = trimLearned(append(own, givenRoutes("g", 3, 0)...))
+	if len(gone) != 1 || gone[0].Name != "0" || len(keep) != maxLearnedRoutes+3 {
+		t.Fatalf("own: gone %v", gone)
 	}
 }

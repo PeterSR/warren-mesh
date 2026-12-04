@@ -372,29 +372,67 @@ const maxLearnedRoutes = 256
 type learnedRoute struct {
 	Link, Address, Key, Name string
 	Via                      string `json:",omitempty"`
+	// Proven is set once a dial of the address answered with Key: nothing
+	// that is only a candidate may push this entry out (trimLearned).
+	Proven bool `json:",omitempty"`
 }
 
 // trimLearned keeps at most maxLearnedRoutes of the routes this node
-// learned itself and as many shared ones, dropping the oldest of each, and
-// returns what it dropped.
+// learned itself and as many shared ones, and returns what it dropped. Past
+// the cap it evicts from the giver holding the most entries (this node for
+// its own routes, the sharing member for the others), the oldest entry that
+// no dial has proven first, so one giver that floods cannot push out
+// another's routes. An entry whose key a dial proved goes only when every
+// entry of the group is proven.
 func trimLearned(list []learnedRoute) (keep, gone []learnedRoute) {
-	own, shared := 0, 0
-	for _, r := range list {
-		if r.Via == "" {
-			own++
-		} else {
-			shared++
+	evicted := make([]bool, len(list))
+	for _, own := range []bool{true, false} {
+		var idx []int
+		for i, r := range list {
+			if (r.Via == "") == own {
+				idx = append(idx, i)
+			}
+		}
+		for len(idx) > maxLearnedRoutes {
+			count := map[string]int{}
+			for _, i := range idx {
+				count[list[i].Via]++
+			}
+			victim := -1 // position in idx
+			for _, onlyUnproven := range []bool{true, false} {
+				best := 0
+				for _, i := range idx {
+					// The biggest giver; of equal ones, the one that gave
+					// the newest entry. Its oldest entry goes.
+					if n := count[list[i].Via]; (!onlyUnproven || !list[i].Proven) && n >= best {
+						best = n
+					}
+				}
+				if best == 0 {
+					continue
+				}
+				giver := ""
+				for _, i := range idx {
+					if (!onlyUnproven || !list[i].Proven) && count[list[i].Via] == best {
+						giver = list[i].Via // the last such entry wins: the newest
+					}
+				}
+				for pos, i := range idx {
+					if list[i].Via == giver && (!onlyUnproven || !list[i].Proven) {
+						victim = pos
+						break
+					}
+				}
+				break
+			}
+			evicted[idx[victim]] = true
+			idx = slices.Delete(idx, victim, victim+1)
 		}
 	}
-	for _, r := range list {
-		switch {
-		case r.Via == "" && own > maxLearnedRoutes:
-			own--
+	for i, r := range list {
+		if evicted[i] {
 			gone = append(gone, r)
-		case r.Via != "" && shared > maxLearnedRoutes:
-			shared--
-			gone = append(gone, r)
-		default:
+		} else {
 			keep = append(keep, r)
 		}
 	}
@@ -503,17 +541,58 @@ func (n *Node) pruneLearned() {
 // address changed hands): it is dropped. It reports whether the route is
 // gone from the table.
 func (n *Node) checkLearned(k routeKey, key string) bool {
-	return n.dropLearned(k, func(r learnedRoute) bool { return r.Key != key }, "leads to another node")
+	gone, dropped := n.dropLearnedN(k, func(r learnedRoute) bool { return r.Key != key }, "leads to another node")
+	if gone {
+		return true
+	}
+	n.learnMu.Lock()
+	defer n.learnMu.Unlock()
+	n.mu.Lock()
+	var list []learnedRoute
+	changed := false
+	for _, r := range n.learned {
+		if r.Link == k.link && r.Address == k.address && r.Key == key && !r.Proven {
+			r.Proven, changed = true, true
+		}
+		list = append(list, r)
+	}
+	n.mu.Unlock()
+	if changed {
+		if err := n.saveLearned(list); err != nil {
+			n.log.Error("saving the routes back to joined nodes", "err", err)
+		}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if changed {
+		n.learned = list
+	}
+	if st := n.routes[k]; st != nil && dropped {
+		// The name the route carried may have been a dropped claim's.
+		for _, r := range n.learned {
+			if r.Link == k.link && r.Address == k.address && r.Key == key {
+				st.name = r.Name
+				break
+			}
+		}
+	}
+	return false
 }
 
 // dropLearned removes the learned entries at k that match, from the store and
 // the table, and reports whether the route is gone from the table.
 func (n *Node) dropLearned(k routeKey, match func(learnedRoute) bool, why string) bool {
+	gone, _ := n.dropLearnedN(k, match, why)
+	return gone
+}
+
+// dropLearnedN is dropLearned that also reports whether it dropped any entry.
+func (n *Node) dropLearnedN(k routeKey, match func(learnedRoute) bool, why string) (routeGone, dropped bool) {
 	n.mu.Lock()
 	wrong := slices.ContainsFunc(n.learned, func(r learnedRoute) bool { return r.Link == k.link && r.Address == k.address && match(r) })
 	n.mu.Unlock()
 	if !wrong {
-		return false
+		return false, false
 	}
 	n.learnMu.Lock()
 	defer n.learnMu.Unlock()
@@ -528,7 +607,7 @@ func (n *Node) dropLearned(k routeKey, match func(learnedRoute) bool, why string
 	}
 	n.mu.Unlock()
 	if len(gone) == 0 {
-		return false
+		return false, false
 	}
 	if err := n.saveLearned(keep); err != nil {
 		n.log.Error("saving the routes back to joined nodes", "err", err)
@@ -540,7 +619,7 @@ func (n *Node) dropLearned(k routeKey, match func(learnedRoute) bool, why string
 		n.log.Warn("dropping a learned route: "+why, "node", r.Name, "link", r.Link, "address", r.Address)
 		n.dropRouteLocked(r)
 	}
-	return n.routes[k] == nil
+	return n.routes[k] == nil, true
 }
 
 // KeepLinks forgets the learned routes of every link that has no Link object:
@@ -627,7 +706,7 @@ func (n *Node) learn(r learnedRoute) {
 		return
 	}
 	n.mu.Lock()
-	if slices.Contains(n.learned, r) {
+	if slices.ContainsFunc(n.learned, func(o learnedRoute) bool { o.Proven = false; return o == r }) {
 		n.mu.Unlock()
 		return // the same join again: nothing to save
 	}
@@ -656,6 +735,13 @@ func (n *Node) learn(r learnedRoute) {
 			n.log.Warn("a joined node gave an address that is already a route", "node", r.Name, "link", r.Link, "address", r.Address)
 		}
 		return
+	}
+	for _, o := range gone {
+		// A route that was proven stays proven when the same join or share
+		// arrives again for the same key and address.
+		if o.Proven && o.Link == r.Link && o.Address == r.Address && o.Key == r.Key {
+			r.Proven = true
+		}
 	}
 	list = append(list, r)
 	list, evicted := trimLearned(list)
@@ -694,11 +780,10 @@ func (n *Node) learn(r learnedRoute) {
 // only this node's own route to the same key standing.
 //
 // Candidates are kept per (link, address, key): an address holds several
-// shared routes for different keys until a dial proves which key is there
-// (checkLearned then drops the rest), so a member that shares a false route
-// first blocks no one. A route this node learned itself always beats a
-// shared one, whichever came first, and two of its own at one address
-// refuse the later.
+// routes for different keys, this node's own and shared ones alike, until a
+// dial proves which key is there (checkLearned then drops the rest), so a
+// member that shares a false route first blocks no one and cannot displace
+// a true one. Two of this node's own routes at one address refuse the later.
 func placeRoute(list []learnedRoute, r learnedRoute, active func(key string) bool) (keep, gone []learnedRoute, refused, quiet bool) {
 	shared := r.Via != ""
 	for _, old := range list {
@@ -706,11 +791,9 @@ func placeRoute(list []learnedRoute, r learnedRoute, active func(key string) boo
 		switch {
 		case !active(old.Key):
 			gone = append(gone, old) // first: a dead member's entry blocks no one
-		case sameAddr && old.Key != r.Key && old.Via == "":
-			refused = true // this node's own route holds the address
+		case sameAddr && old.Key != r.Key && old.Via == "" && !shared:
+			refused = true // a second own route to the address: the first holds it
 			keep = append(keep, old)
-		case sameAddr && old.Key != r.Key && !shared:
-			gone = append(gone, old) // the own route displaces a shared claim
 		case old.Link == r.Link && old.Key == r.Key && shared && old.Via == "":
 			refused, quiet = true, true // this node's own route to the key stays
 			keep = append(keep, old)
