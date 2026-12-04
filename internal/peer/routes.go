@@ -36,14 +36,10 @@ type routesAnswer struct {
 }
 
 func (s *Session) serveRoutes(w http.ResponseWriter) {
-	n := s.node
-	n.mu.Lock()
-	closed := s.closed || (s.id.inbound && !n.listen)
-	n.mu.Unlock()
-	if _, _, active, _ := n.engine.Channel(s.id.key); !active || closed {
-		upgrade.WriteError(w, http.StatusForbidden, "not-member", "inactive session")
+	if !s.activeMember(w) {
 		return
 	}
+	n := s.node
 	answer := routesAnswer{Routes: []SharedRoute{}}
 	if n.routes != nil {
 		answer.Routes = append(answer.Routes, n.routes(s.id.key)...)

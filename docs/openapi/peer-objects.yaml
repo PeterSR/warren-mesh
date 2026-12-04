@@ -252,6 +252,7 @@ paths:
                     name: homeserver2
         '403': {$ref: '#/components/responses/Refusal'}
         '404': {$ref: '#/components/responses/Refusal'}
+        '503': {$ref: '#/components/responses/Refusal'}
   /v1/peer/guards:
     get:
       operationId: listGuards
