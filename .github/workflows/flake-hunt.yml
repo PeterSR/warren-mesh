@@ -1,0 +1,90 @@
+# Runs the whole suite many times over, in parallel, on the same runners as CI,
+# so flaky tests show up together instead of one per push. A failure here is a
+# bug to fix (often in Warren, not the test), never something to rerun away.
+name: flake-hunt
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["flake-hunt/**"]
+  schedule:
+    - cron: "41 2 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: the full suite three times, in a shuffled order
+        run: |
+          set -o pipefail
+          go test -race -count=3 -shuffle=on -timeout 110m ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: failures
+        if: failure()
+        run: |
+          {
+            echo "### Shard ${{ matrix.shard }}"
+            echo '```'
+            grep -E -e '--- FAIL|_test\.go:[0-9]+:|^panic:|DATA RACE|^FAIL|-test.shuffle' "$RUNNER_TEMP/test.log" | head -200
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  one-cpu:
+    # The hosts Warren ships to are often one CPU, and every test race found
+    # late was first seen on one: a child process whose exec has not happened
+    # yet, a scheduler that interleaves several processes. This runs the
+    # whole suite with the process tree pinned to one CPU, without -race
+    # (which slows test and product alike and hides ordering bugs), and with
+    # every test timeout scaled up, as testwait documents. The suite is split
+    # by package over three jobs to stay inside the job timeout; expect about
+    # 30 to 60 minutes each.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: build the test binaries on all CPUs
+        # Compiling on one CPU is slow and tests nothing; only the runs below
+        # are pinned. The test cache is not used for the runs (-count).
+        run: go test -count=1 -run '^$' ./... > /dev/null
+      - name: this shard's packages on one CPU, three times, in a shuffled order
+        env:
+          WARREN_TEST_TIMEOUT_SCALE: "4"
+        run: |
+          set -eo pipefail
+          # Listed first, so that a go list failure fails the step: a process
+          # substitution would hide its exit status.
+          listed="$(go list ./...)"
+          mapfile -t packages < <(printf '%s\n' "$listed" | awk -v shard=${{ matrix.shard }} 'NR % 3 == shard')
+          test "${#packages[@]}" -gt 0
+          GOMAXPROCS=1 taskset -c 0 go test -count=3 -shuffle=on -timeout 100m "${packages[@]}" 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: failures
+        if: failure()
+        run: |
+          {
+            echo "### One-CPU shard ${{ matrix.shard }}"
+            echo '```'
+            grep -E -e '--- FAIL|_test\.go:[0-9]+:|^panic:|DATA RACE|^FAIL|-test.shuffle' "$RUNNER_TEMP/test.log" | head -200
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

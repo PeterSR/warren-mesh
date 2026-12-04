@@ -1,0 +1,217 @@
+openapi: 3.1.0
+info:
+  title: Warren admission API (admission.sock)
+  version: "1"
+  summary: How an admission plugin judges nodes that join.
+  description: |
+    Served by Warren on `admission.sock` in the program directory of a
+    program that an Admission object names. The plugin is the client. A plugin-facing API: a body with a field this document does not list is ignored (plugins are deployed over the mesh at different versions), while the fields it lists are still validated. The prose is in docs/admission-api.md.
+
+    The socket answers one request, the handshake, which upgrades the
+    connection to `h2c-warren` (HTTP/2 without TLS). The checks and verdict
+    operations are served on that HTTP/2 connection, with the plugin as the
+    client. A new handshake replaces the plugin's old session. A check
+    unanswered after the Admission's `timeout` (default 10 seconds, at most
+    60) counts as a `reject` with error `timeout`; when the session ends, its
+    open checks count as `pass`. sdk/admission is the plugin's side.
+servers:
+  - url: http://warren
+    description: The unix socket admission.sock in the program directory.
+paths:
+  /v1/admission/handshake:
+    post:
+      operationId: admissionHandshake
+      summary: Start a session. Upgrades the connection to HTTP/2.
+      description: |
+        The body (at most 64 KiB) is checked first, then the versions (426),
+        then the Upgrade header (400).
+      parameters:
+        - name: Connection
+          in: header
+          required: true
+          schema: {type: string, const: Upgrade}
+        - name: Upgrade
+          in: header
+          required: true
+          schema: {type: string, const: h2c-warren}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HandshakeRequest'
+            example: {software_version: "1.4.0", versions: [1]}
+      responses:
+        '101':
+          description: The connection is now HTTP/2, with the plugin as client.
+          headers:
+            Connection:
+              schema: {type: string, const: Upgrade}
+            Upgrade:
+              schema: {type: string, const: h2c-warren}
+            X-Warren-Admission-Session:
+              description: The session id.
+              schema: {type: string}
+            X-Warren-Admission-Config:
+              description: The Admission object's `config` as JSON, base64url without padding; absent when it has none.
+              schema: {type: string}
+            X-Warren-Node:
+              description: This node's name.
+              schema: {type: string}
+            X-Warren-Node-Key:
+              description: This node's key fingerprint.
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '426':
+          $ref: '#/components/responses/Unsupported'
+  /v1/admission/checks:
+    get:
+      operationId: admissionChecks
+      summary: The checks waiting for a verdict (on the HTTP/2 session).
+      parameters:
+        - name: wait
+          in: query
+          description: Seconds to hold when there is no check. Without it the answer is immediate. A value that is not a number counts as 0; a value over 60 counts as 60.
+          schema: {type: integer, minimum: 0, maximum: 60}
+      responses:
+        '200':
+          description: The checks; empty when the wait ran out.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checks]
+                properties:
+                  checks:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Check'
+              example:
+                checks:
+                  - id: c4
+                    direction: in
+                    claim: server
+                    key: "ed25519:zj"
+                    route: {component: tailscale, name: "", address: "100.64.0.11:51234"}
+                    code: valid
+  /v1/admission/checks/{id}/verdict:
+    post:
+      operationId: admissionVerdict
+      summary: Answer a check (on the HTTP/2 session).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, maxLength: 64}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerdictRequest'
+            example: {verdict: accept, node: server, detail: "tag:warren"}
+      responses:
+        '204':
+          description: Taken. An accept for a route that is not the plugin's own counts as pass.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '404':
+          $ref: '#/components/responses/NotFound'
+components:
+  headers:
+    XWarrenError:
+      description: The error code, the same as `error` in the body.
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: "`bad-request`: a body, header or parameter is not valid. `detail` says which."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: "`too-large`: the body is over 64 KiB."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: "`no-target`: no open check of this session has that id (unknown, already answered or timed out)."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unsupported:
+      description: "`unsupported`: no common API version."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      description: Every refusal. The code is also in the X-Warren-Error header.
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          description: "The code: bad-request, too-large, unsupported or no-target."
+        detail:
+          type: string
+          description: What is wrong, for people.
+    HandshakeRequest:
+      type: object
+      additionalProperties: true
+      required: [versions]
+      properties:
+        software_version: {type: string, maxLength: 64, description: The plugin's own version, for logs.}
+        versions:
+          type: array
+          minItems: 1
+          maxItems: 16
+          description: The API versions the plugin speaks. Warren speaks 1.
+          items: {type: integer, minimum: 1}
+    VerdictRequest:
+      type: object
+      additionalProperties: true
+      required: [verdict]
+      properties:
+        verdict: {type: string, enum: [accept, reject, pass]}
+        node: {type: string, maxLength: 64, description: "For accept: the name the plugin vouches for."}
+        error: {type: string, maxLength: 64, description: "For reject: a code, for example untrusted."}
+        detail: {type: string, maxLength: 1024}
+    Check:
+      description: A question about a node. Fields a newer Warren adds are to be ignored by the plugin.
+      type: object
+      required: [id, direction, claim, key, code]
+      properties:
+        id: {type: string}
+        direction: {type: string, enum: [in, out], description: "in: a node asks to join this mesh. out: this node is joining and judges the node it contacted."}
+        claim: {type: string, description: "For in, the name the joiner asked for. For out, the route's name hint, empty for an address from an invite."}
+        key: {type: string}
+        route:
+          description: Present only when the channel came through a link of the plugin's own program.
+          type: object
+          properties:
+            component: {type: string, description: The program that fills the Link role the channel came through (this plugin's program).}
+            name: {type: string, description: "For out, the route's name hint; empty for in."}
+            address: {type: string, description: "For in, the X-Warren-Link-Address the link gave with the channel; for out, the route address dialed."}
+        code: {type: string, enum: [valid, none], description: "valid: a valid invite of this node (in) or a key that matches the invite (out)."}

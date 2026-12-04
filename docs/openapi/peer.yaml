@@ -1,0 +1,117 @@
+openapi: 3.1.0
+info:
+  title: Warren service directory between nodes
+  version: "2"
+  summary: What a node tells its peers about the services it hosts.
+  description: |
+    Directory entries come only from the hosting node. Presence is not an
+    object: a node serves the list of its own services, with whether each is
+    up, on every peer session, and each side long-polls the other's list on
+    the pipe where it is the client (a session has a paired reverse pipe, so a
+    node that only dials is asked too). When the session ends, the entries it
+    carried are dropped.
+
+    The session itself (the open request with its `peer`, `join` and `stream`
+    purposes, the object sync and the request outcomes) is in
+    peer-objects.yaml. The endpoint below is served on the HTTP/2 connection
+    of a peer session, to an active member only.
+
+    **Unknown fields are ignored.** This is a protocol between nodes that may
+    run different versions of Warren, so a reader takes the fields it knows and
+    skips the rest.
+servers:
+  - url: http://warren
+    description: Inside a peer session; the host name is not used, but it must be the same for every request on a session.
+paths:
+  /v1/peer/services:
+    get:
+      operationId: peerServices
+      summary: The services of the answering node (on the HTTP/2 connection of a peer channel).
+      description: |
+        Answered at once when `since` differs from the node's current version (so
+        a node that restarted is noticed) or `wait` is 0; otherwise held until
+        the list changes or `wait` passes, at most 60 seconds. Nothing in
+        the query is refused: a `wait` above 60 is held 60 seconds, and a
+        `since` or `wait` that is not a non-negative integer counts as 0.
+      parameters:
+        - name: since
+          in: query
+          description: The `version` of the last answer. Default 0; a value that is not a non-negative integer counts as 0.
+          schema: {type: integer, minimum: 0}
+        - name: wait
+          in: query
+          description: Seconds to hold. Default 0; above 60 is clamped to 60, and a value that is not an integer counts as 0.
+          schema: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: The services this node serves, and the version of the list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServicesAnswer'
+              example:
+                version: 3
+                services:
+                  - {name: chat, labels: {app: chat}, annotations: {}, protocols: [chat/1], up: true}
+components:
+  headers:
+    XWarrenError:
+      description: The error code, the same as `error` in the body.
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: "`bad-request`: a body, header or parameter is not valid. `detail` says which."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: "`no-target`: there is no such thing."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Busy:
+      description: "`busy`: too many at once."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      description: Every refusal. The code is also in the X-Warren-Error header.
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          description: The code, for example bad-request, too-large, refused, no-target, conflict, busy.
+        detail:
+          type: string
+          description: What is wrong, for people.
+    ServicesAnswer:
+      type: object
+      required: [version, services]
+      properties:
+        version: {type: integer, minimum: 0}
+        services:
+          type: array
+          items:
+            type: object
+            properties:
+              name: {type: string}
+              child: {type: string, maxLength: 24, description: Child name within this hosting node.}
+              labels: {type: object, additionalProperties: {type: string}}
+              annotations: {type: object, additionalProperties: {type: string}}
+              protocols: {type: array, items: {type: string}}
+              up: {type: boolean}

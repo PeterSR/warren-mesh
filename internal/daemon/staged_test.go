@@ -1,0 +1,204 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/testwait"
+)
+
+func TestStagedObjectsSurviveTheirOwnCommit(t *testing.T) {
+	root := tmp(t)
+	d := start(t, root)
+	ms := []Manifest{man(object.KindExternalProgram, "tcp", map[string]any{}), man(object.KindLink, "tcp", map[string]any{"program": "tcp"})}
+	for i := 0; i < 60; i++ {
+		ms = append(ms, man(object.KindExternalProgram, fmt.Sprintf("p%d", i), map[string]any{}))
+	}
+	apply(t, d, ms...)
+	programs := filepath.Join(root, "r", "programs")
+	marker := filepath.Join(programs, "p0", "dial.sock")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkSock := filepath.Join(programs, "tcp", "link.sock")
+	before, err := os.Stat(linkSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intact := func() error {
+		if _, err := os.Stat(marker); err != nil {
+			return fmt.Errorf("a staged program's directory was removed: %v", err)
+		}
+		if now, err := os.Stat(linkSock); err != nil || !os.SameFile(before, now) {
+			return fmt.Errorf("link.sock was recreated or removed: %v", err)
+		}
+		return nil
+	}
+	// The node is a member now but its staged objects are not committed yet:
+	// whatever the loop reconciles in between must keep them true.
+	if err := d.node.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := intact(); err != nil {
+		t.Fatal(err)
+	}
+	var bad atomic.Value
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := d.reconcile(); err != nil {
+				bad.Store(err)
+			}
+			if err := intact(); err != nil {
+				bad.Store(err)
+			}
+		}
+	}()
+	err = d.flushStaged()
+	close(stop)
+	wg.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := bad.Load(); e != nil {
+		t.Fatal(e)
+	}
+	if err := d.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := intact(); err != nil {
+		t.Fatal(err)
+	}
+	if staged, _ := d.staged(); len(staged) != 0 {
+		t.Fatalf("%d staged objects left", len(staged))
+	}
+	if objs, _ := d.Objects(object.KindExternalProgram, "", ""); len(objs) != 61 {
+		t.Fatalf("committed %d programs", len(objs))
+	}
+}
+
+func TestLeftoverStagedObjectStaysGone(t *testing.T) {
+	root := tmp(t)
+	d := start(t, root)
+	if err := d.node.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	d.joined()
+	apply(t, d, man(object.KindExternalProgram, "p", map[string]any{}))
+	// A staged leftover of an earlier flush that did not finish.
+	o := object.Object{APIVersion: object.GroupWarren, Kind: object.KindExternalProgram, Spec: []byte(`{}`), Metadata: object.Metadata{Name: "p"}}
+	if err := d.stage(o, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Delete(context.Background(), "", []ObjectRef{{Kind: object.KindExternalProgram, Name: "p"}}); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d2 := start(t, root)
+	if objs, _ := d2.Objects(object.KindExternalProgram, "p", ""); len(objs) != 0 {
+		t.Fatalf("a deleted program came back from staging: %+v", objs)
+	}
+	if staged, _ := d2.staged(); len(staged) != 0 {
+		t.Fatalf("staged leftovers: %d", len(staged))
+	}
+}
+
+func TestApplyBeatsStagedLeftover(t *testing.T) {
+	d := start(t, tmp(t))
+	apply(t, d, prog("p", "/bin/old"))
+	// The node became a member but the flush has not run yet.
+	if err := d.node.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	apply(t, d, prog("p", "/bin/new"))
+	if err := d.flushStaged(); err != nil {
+		t.Fatal(err)
+	}
+	v, err := d.committed(object.KindProgram, "p")
+	if err != nil || !strings.Contains(string(v.Object.Spec), "/bin/new") {
+		t.Fatalf("the staged older version replaced the applied one: %v %v", v, err)
+	}
+}
+
+func TestLoopRetriesStagedObjects(t *testing.T) {
+	d := start(t, tmp(t))
+	if err := d.node.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	d.joined()
+	o := object.Object{APIVersion: object.GroupWarren, Kind: object.KindExternalProgram, Spec: []byte(`{}`), Metadata: object.Metadata{Name: "late"}}
+	if err := d.stage(o, false); err != nil {
+		t.Fatal(err)
+	}
+	testwait.For(t, "the loop to commit the staged object", func() bool {
+		_, err := d.committed(object.KindExternalProgram, "late")
+		return err == nil
+	})
+}
+
+func TestRefusedStagedObjectIsIsolated(t *testing.T) {
+	d := start(t, tmp(t))
+	if err := d.node.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	d.joined()
+	bad := object.Object{APIVersion: object.GroupWarren, Kind: object.KindExternalProgram, Spec: []byte(`{"nope":1}`), Metadata: object.Metadata{Name: "a-bad"}}
+	good := object.Object{APIVersion: object.GroupWarren, Kind: object.KindExternalProgram, Spec: []byte(`{}`), Metadata: object.Metadata{Name: "z-good"}}
+	for _, o := range []object.Object{bad, good} {
+		if err := d.stage(o, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.flushStaged(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.committed(object.KindExternalProgram, "z-good"); err != nil {
+		t.Fatalf("a refused object held up the next one: %v", err)
+	}
+	if staged, _ := d.staged(); len(staged) != 1 {
+		t.Fatalf("the refused object should stay staged: %d", len(staged))
+	}
+}
+
+func TestStaleStagedRowDropped(t *testing.T) {
+	d := start(t, tmp(t))
+	apply(t, d, prog("p", "/bin/old"))
+	if err := d.node.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	// Something else commits the identity before the flush ran (a request
+	// from another member, here a direct publish).
+	o := object.Object{APIVersion: object.GroupWarren, Kind: object.KindProgram, Spec: []byte(`{"path":"/bin/newer"}`),
+		Metadata: object.Metadata{Name: "p", Scope: d.node.Self()}}
+	if _, err := d.node.Engine().Publish(o, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.flushStaged(); err != nil {
+		t.Fatal(err)
+	}
+	v, err := d.committed(object.KindProgram, "p")
+	if err != nil || !strings.Contains(string(v.Object.Spec), "/bin/newer") {
+		t.Fatalf("a staged leftover overrode a newer commit: %v %v", v, err)
+	}
+	if staged, _ := d.staged(); len(staged) != 0 {
+		t.Fatalf("the stale row stayed: %d", len(staged))
+	}
+}

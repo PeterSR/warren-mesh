@@ -1,0 +1,119 @@
+package svc
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/selector"
+)
+
+func TestStreamAndQueryPinnedClaims(t *testing.T) {
+	a, b := pair(t, "laptop", "server")
+	ctx := context.Background()
+	notes := publish(t, b, object.KindServiceName, "notes", struct{}{})
+	uid := notes.Object.Metadata.UID
+	other := publish(t, a, object.KindServiceName, "notes", struct{}{})
+	if other.Object.Metadata.UID == uid {
+		t.Fatal("two founders got the same uid")
+	}
+	if _, err := b.Engine().EndorseServiceClaim(a.Self(), "ServiceName:"+uid, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Engine().EndorseServiceClaim(a.Self(), "label:site=home", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Store().SetPeerLabels(a.Self(), "reviewed=yes"); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, b, object.KindNodePolicy, "node", map[string]any{
+		"accept": []any{map[string]any{"name": "attesters", "kinds": []string{"Program"}, "from": map[string]any{"keys": []string{a.Self()}}}},
+		"inbound": selector.PeerRules{{Address: "caller@laptop", Node: &selector.NodeSelector{
+			Labels: "reviewed=yes", Endorsed: "label:site=home", By: "rule:attesters",
+		}}},
+	})
+	verified := true
+	allow := selector.PeerRules{{Labels: "app=call", Name: "call*", Protocol: "echo/1",
+		Verified: &verified, ServiceName: uid, Node: &selector.NodeSelector{Keys: []string{a.Self()}}}}
+	if err := a.reg.Add(Spec{ID: "caller", Labels: map[string]string{"app": "call"}, Reach: rules("echo@server"), ServiceName: uid}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.reg.Add(Spec{ID: "echo", Allow: allow, Protocols: []string{"echo/1"}, ServiceName: uid}); err != nil {
+		t.Fatal(err)
+	}
+	seen := make(chan inbound, 4)
+	serveIn(t, b, "echo", echoAll(seen))
+	present(t, b, "echo")
+	waitDir(t, a, "echo@server", true)
+	waitDir(t, b, "caller@laptop", false)
+	testwait.For(t, "claim and named endorser", func() bool {
+		ok, _ := b.Engine().MatchesNode(selector.NodeSelector{Endorsed: "label:site=home", By: "rule:attesters"}, a.Self())
+		return ok
+	})
+	c, err := openStream(a.sock("caller"), "echo@server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := roundTrip(t, c, "verified"); got != "echo:verified" {
+		t.Fatal(got)
+	}
+	if in := <-seen; in.Key != a.Self() || in.Verified != "notes#"+uid {
+		t.Fatalf("caller facts: %+v", in)
+	}
+	query := func(uid string) []Entry {
+		var out struct{ Services []Entry }
+		rule := selector.PeerRule{Address: "echo@*", Protocol: "echo/1", ServiceName: uid,
+			Verified: &verified, Node: &selector.NodeSelector{Keys: []string{b.Self()}}}
+		httpGetJSON(t, a.sock("caller"), "/v1/service/query?"+rule.Query().Encode(), &out)
+		return out.Services
+	}
+	testwait.For(t, "verified query match", func() bool { return len(query(uid)) == 1 })
+	if len(query(other.Object.Metadata.UID)) != 0 {
+		t.Fatal("another founder's same-name ServiceName verified")
+	}
+	wire := http.Header{}
+	wire.Set(HeaderTo, "echo@server")
+	wire.Set(HeaderFrom, "caller@laptop")
+	wire.Set(HeaderCallerKey, b.Self())
+	wire.Set(HeaderVerified, "forged#"+uid)
+	c, err = a.OpenStream(ctx, b.Self(), wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip(t, c, "ignored headers")
+	if in := <-seen; in.Key != a.Self() || in.Verified != "notes#"+uid {
+		t.Fatalf("peer supplied the caller facts: %+v", in)
+	}
+	refused := func(from string) {
+		t.Helper()
+		wire.Set(HeaderFrom, from)
+		c, err := a.OpenStream(ctx, b.Self(), wire)
+		if c != nil {
+			c.Close()
+		}
+		wantErr(t, err, 403, "refused")
+	}
+	refused("admin@laptop")
+	refused("caller@server")
+	refused("-@box.laptop")
+	held, err := openStream(a.sock("caller"), "echo@server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	_ = held.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok deadline passed to product code, scaled
+	if _, err := b.Engine().EndorseServiceClaim(a.Self(), "ServiceName:"+uid, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Read(make([]byte, 1)); err == nil {
+		t.Fatal("verified stream was still open after revocation")
+	} else if err, ok := err.(net.Error); ok && err.Timeout() {
+		t.Fatal("verified stream did not close on revocation")
+	}
+	refused("caller@laptop")
+	testwait.For(t, "revoked query match removed", func() bool { return len(query(uid)) == 0 })
+}

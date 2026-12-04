@@ -1,0 +1,524 @@
+openapi: 3.1.0
+info:
+  title: Warren supervisor API
+  version: "2"
+  description: |
+    Warren and the supervisor each serve a private local socket. The v1 URL
+    prefix identifies the HTTP surface, independently of the negotiated
+    `contract` version.
+
+    Every refusal is `{error, detail}` with the code also in
+    `X-Warren-Error`. A body that is not valid JSON is `400 bad-request`, and
+    one over the endpoint's limit is `413 too-large`. On supervisor.sock,
+    every endpoint but the handshake needs the session header of a
+    handshake made with the seed token on the same connection; without it
+    the answer is `403 supervisor`. The callbacks (verify-intent, copy,
+    drain, verify-ready, probe, verify-confirmation, verify-restored,
+    settled, rollback-check, rollback-pin) answer `409 unmanaged` when
+    Warren is not run by a managing supervisor and `409 attempt` when the
+    event does not match the attempt.
+paths:
+  /v1/supervisor/handshake:
+    post:
+      x-warren-socket: supervisor.sock
+      summary: Authenticate the supervisor on this HTTP connection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Handshake"}
+            example: {name: exec, version: "2", backend: exec, contract: 2, features: [instances]}
+      responses:
+        "200":
+          description: Authenticated. The session header is bound to this connection.
+          headers:
+            X-Warren-Supervisor-Session:
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [contract, mesh, launch]
+                properties:
+                  contract: {const: 2}
+                  mesh: {type: string}
+                  launch: {type: string}
+                  independent: {type: boolean}
+        "400":
+          description: "`handshake`: an invalid name, backend or version; or `bad-request` for a body that is not JSON."
+          $ref: "#/components/responses/Error"
+        "403":
+          description: "`supervisor`: the seed token did not match, and the supervisor is not an independent one Warren accepts."
+          $ref: "#/components/responses/Error"
+        "426":
+          description: "`unsupported`: contract 2 required."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/desired:
+    get:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Read the complete desired Program set.
+      responses:
+        "200":
+          description: Desired programs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [programs]
+                properties:
+                  programs:
+                    type: array
+                    items: {$ref: "#/components/schemas/Program"}
+        "403": {$ref: "#/components/responses/Session"}
+        "503":
+          description: "`not-ready`: Warren is starting; reconciliation has not produced a set."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/status:
+    put:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Report the complete status of managed program instances, including those that ended and were not yet accepted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instances]
+              properties:
+                instances:
+                  type: array
+                  items: {$ref: "#/components/schemas/InstanceStatus"}
+            example: {instances: []}
+      responses:
+        "204": {description: Status recorded.}
+        "400":
+          description: "`status`: an invalid instance status (a missing list, an unknown state, stopping or ended without an instance, a duplicate instance or two current instances of one program); or `bad-request`."
+          $ref: "#/components/responses/Error"
+        "403": {$ref: "#/components/responses/Session"}
+  /v1/supervisor/instance:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Register an instance directory, check readiness or select the current instance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Instance"}
+            example: {program: echo, instance: i2, launch: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+      responses:
+        "200":
+          description: Registered. Ready is the instance's Presence or socket check.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready]
+                properties:
+                  ready: {type: boolean}
+        "400":
+          description: "`instance`: the program is not desired, or the instance or launch is malformed; or `bad-request`."
+          $ref: "#/components/responses/Error"
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`instance`: Warren cannot take instances, or the instance conflicts with an existing launch."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/verify-intent:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Verify the exact journaled local intent.
+      requestBody: {$ref: "#/components/requestBodies/Event"}
+      responses:
+        "204": {description: Intent verified.}
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`attempt`: Intent mismatch. Or `unmanaged`: Warren is not run by a managing supervisor."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/copy:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Export a consistent DB and journal copy for the attempt.
+      requestBody: {$ref: "#/components/requestBodies/Event"}
+      responses:
+        "204": {description: The isolated upgrade check can run.}
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`attempt`: Attempt or state mismatch. Or `unmanaged`: Warren is not run by a managing supervisor."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/drain:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Request orderly shutdown of the checked predecessor.
+      requestBody: {$ref: "#/components/requestBodies/Event"}
+      responses:
+        "204": {description: Shutdown scheduled.}
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`attempt`: Attempt mismatch. Or `unmanaged`: Warren is not run by a managing supervisor."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/verify-ready:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Verify that the candidate generation was committed and its sockets are up.
+      requestBody: {$ref: "#/components/requestBodies/Event"}
+      responses:
+        "204": {description: Candidate ready.}
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`attempt`: Candidate not ready. Or `unmanaged`: Warren is not run by a managing supervisor."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/probe:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Check that the candidate is still making progress during probation.
+      requestBody: {$ref: "#/components/requestBodies/Event"}
+      responses:
+        "204": {description: Candidate is responsive.}
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`attempt`: Candidate failed or is stalled. Or `unmanaged`: Warren is not run by a managing supervisor."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/verify-confirmation:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Verify the attempt confirmation in the journal.
+      requestBody: {$ref: "#/components/requestBodies/Event"}
+      responses:
+        "204": {description: Confirmation verified.}
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`attempt`: Confirmation mismatch. Or `unmanaged`: Warren is not run by a managing supervisor."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/verify-restored:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Verify that restore and any inverse generation are durable.
+      requestBody: {$ref: "#/components/requestBodies/Event"}
+      responses:
+        "204": {description: Restore verified.}
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`attempt`: Restore incomplete. Or `unmanaged`: Warren is not run by a managing supervisor."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/settled:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Finish journal and pin cleanup after a durable seed decision.
+      requestBody: {$ref: "#/components/requestBodies/Event"}
+      responses:
+        "204": {description: Cleanup complete.}
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`attempt`: Settlement mismatch. Or `unmanaged`: Warren is not run by a managing supervisor."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/rollback-check:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Refuse open guards and export the snapshot and journal for inspection.
+      requestBody: {$ref: "#/components/requestBodies/Event"}
+      responses:
+        "204": {description: The isolated replay check can run.}
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`attempt`: Rollback unavailable. Or `unmanaged`: Warren is not run by a managing supervisor."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/rollback-pin:
+    post:
+      x-warren-socket: supervisor.sock
+      security: [{session: []}]
+      summary: Pin the checked snapshot while the supervisor records the rollback.
+      requestBody: {$ref: "#/components/requestBodies/Event"}
+      responses:
+        "204": {description: Snapshot pinned.}
+        "403": {$ref: "#/components/responses/Session"}
+        "409":
+          description: "`attempt`: Rollback unavailable. Or `unmanaged`: Warren is not run by a managing supervisor."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/health:
+    get:
+      x-warren-socket: lifecycle.sock
+      security: [{operator: []}]
+      summary: Verify the running Warren and complete a seed-authenticated handshake.
+      responses:
+        "204": {description: Verified.}
+        "403": {$ref: "#/components/responses/Operator"}
+        "409":
+          description: "`attempt`: Warren is not yet available, or its launch does not match."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/logs:
+    get:
+      x-warren-socket: lifecycle.sock
+      security: [{operator: []}]
+      parameters:
+        - {name: program, in: query, schema: {type: string}}
+        - {name: instance, in: query, schema: {type: string}}
+        - {name: since, in: query, schema: {type: string, format: date-time}}
+        - {name: tail, in: query, schema: {type: integer, minimum: 0, maximum: 10000, default: 100}}
+        - {name: follow, in: query, schema: {type: boolean, default: false}}
+      responses:
+        "200":
+          description: Local log lines, with program and instance prefixes.
+          content:
+            text/plain:
+              schema: {type: string}
+        "400":
+          description: "`logs`: an invalid program or instance (or an instance without a program), a tail outside 0 through 10000, or a since that is not RFC 3339."
+          $ref: "#/components/responses/Error"
+        "403": {$ref: "#/components/responses/Operator"}
+  /v1/supervisor/stop:
+    post:
+      x-warren-socket: lifecycle.sock
+      security: [{operator: []}]
+      summary: Stop the supervisor session.
+      responses:
+        "204": {description: Shutdown scheduled.}
+        "403": {$ref: "#/components/responses/Operator"}
+        "409":
+          description: "`attempt`: an attempt is open."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/intent:
+    post:
+      x-warren-socket: lifecycle.sock
+      security: [{launch: []}]
+      summary: Record an attempt matching the current Warren's durable intent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Intent"}
+      responses:
+        "204": {description: Attempt recorded.}
+        "400": {$ref: "#/components/responses/Error"}
+        "403":
+          description: "`launch`: X-Warren-Launch is not the current Warren's launch."
+          $ref: "#/components/responses/Error"
+        "409":
+          description: "`attempt`: the intent is invalid, stale or already open."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/event:
+    post:
+      x-warren-socket: lifecycle.sock
+      security: [{launch: []}]
+      summary: Acknowledge a single transition for the authorized launch and attempt.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AttemptEvent"}
+            example: {digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", phase: migration-may-have-run, snapshot: "0000000000000001"}
+      responses:
+        "204": {description: Event accepted and recorded if needed.}
+        "400": {$ref: "#/components/responses/Error"}
+        "403":
+          description: "`launch`: no attempt is open, or X-Warren-Launch is not the attempt's launch."
+          $ref: "#/components/responses/Error"
+        "409":
+          description: "`attempt`: the event does not match the phase or deadline."
+          $ref: "#/components/responses/Error"
+  /v1/supervisor/rollback:
+    post:
+      x-warren-socket: lifecycle.sock
+      security: [{operator: []}]
+      summary: Check and schedule a local database rollback.
+      description: The body is read strictly; a field this document does not list is `400 bad-request`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                snapshot: {type: string, pattern: "^[a-f0-9]{16}$"}
+                previous: {type: boolean}
+            example: {snapshot: "0000000000000001", previous: true}
+      responses:
+        "204": {description: Restore decision recorded.}
+        "400":
+          description: "`bad-request`: the body is not valid JSON or has a field this document does not list."
+          $ref: "#/components/responses/Error"
+        "403": {$ref: "#/components/responses/Operator"}
+        "409":
+          description: "`attempt`: the rollback is unavailable or incompatible."
+          $ref: "#/components/responses/Error"
+components:
+  headers:
+    XWarrenError:
+      description: The error code, the same as `error` in the body.
+      schema: {type: string}
+  responses:
+    Error:
+      description: "The request was refused (`bad-request` for a body that is not valid JSON, `too-large` for one over the limit)."
+      headers:
+        X-Warren-Error: {$ref: "#/components/headers/XWarrenError"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Session:
+      description: "`supervisor`: no seed-token handshake on this connection, or the session header does not match it."
+      headers:
+        X-Warren-Error: {$ref: "#/components/headers/XWarrenError"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Operator:
+      description: "`operator`: X-Warren-Supervisor-Token is not the seed token."
+      headers:
+        X-Warren-Error: {$ref: "#/components/headers/XWarrenError"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  securitySchemes:
+    operator: {type: apiKey, in: header, name: X-Warren-Supervisor-Token}
+    launch: {type: apiKey, in: header, name: X-Warren-Launch}
+    session: {type: apiKey, in: header, name: X-Warren-Supervisor-Session}
+  requestBodies:
+    Event:
+      required: true
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Event"}
+  schemas:
+    Error:
+      description: Every refusal. The code is also in the X-Warren-Error header.
+      type: object
+      required: [error, detail]
+      properties:
+        error: {type: string, description: "The code, for example handshake, supervisor, unsupported, not-ready, status, instance, attempt, unmanaged, operator, launch, logs, bad-request, too-large."}
+        detail: {type: string, description: What is wrong, for people.}
+    Handshake:
+      type: object
+      required: [name, contract, backend]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 64}
+        version: {type: string, maxLength: 64}
+        contract: {type: integer, enum: [2]}
+        backend: {type: string, minLength: 1, maxLength: 64}
+        features: {type: array, items: {type: string}}
+        token: {type: string}
+    Binary:
+      type: object
+      required: [path, sha256]
+      properties:
+        path: {type: string}
+        sha256: {type: string, pattern: "^[a-f0-9]{64}$"}
+    Program:
+      type: object
+      required: [name, spec, digest, binary]
+      properties:
+        name: {type: string}
+        digest: {type: string}
+        binary: {$ref: "#/components/schemas/Binary"}
+        serial: {type: boolean}
+        spec: {$ref: "#/components/schemas/ProgramSpec"}
+        secretEnv:
+          type: object
+          additionalProperties: {type: string}
+          description: >-
+            Values of the Program's `as: env` secrets, set in the process
+            environment on top of spec.env. Never written to disk or logged;
+            digest covers their epochs, not the values.
+    ProgramSpec:
+      type: object
+      properties:
+        path: {type: string}
+        artifact: {type: string}
+        args: {type: array, items: {type: string}}
+        env: {type: object, additionalProperties: {type: string}}
+        workdir: {type: string}
+        restart: {type: string}
+        stopTimeout: {type: string}
+        replace:
+          type: object
+          properties:
+            ready: {type: string, enum: [presence, socket, started]}
+            grace: {type: string}
+        enabled: {type: boolean, default: true}
+        secrets:
+          type: array
+          items:
+            type: object
+            required: [name, from, as]
+            properties:
+              name: {type: string}
+              from: {type: string}
+              as: {type: string, enum: [file, api, env]}
+              onChange: {type: string, enum: [restart, notify]}
+    Instance:
+      type: object
+      required: [program, instance, launch]
+      properties:
+        program: {type: string}
+        instance: {type: string, pattern: "^i[1-9][0-9]*$"}
+        launch: {type: string, pattern: "^[a-f0-9]{64}$"}
+        current: {type: boolean}
+    InstanceStatus:
+      type: object
+      required: [program, state]
+      properties:
+        program: {type: string}
+        instance: {type: string}
+        launch: {type: string}
+        state:
+          type: string
+          enum: [starting, running, stopping, ended, stopped, failed]
+          description: "An instance is starting, running, stopping (its stop is in progress), ended (its process is gone and its stop completed; reported until Warren answers 204 to a report that carries it), or failed (not inspectable and not reported before). Warren removes an instance directory only on ended. An entry without an instance is starting, stopped (disabled) or failed; stopping and ended need an instance."
+        current: {type: boolean}
+        pid: {type: integer, minimum: 0}
+        since: {type: string, format: date-time}
+        restarts: {type: integer, minimum: 0}
+        digest: {type: string}
+        problem: {type: string, description: Warren's refusal of this instance's registration, if any.}
+        error: {type: string, description: "Why the supervisor could not supervise the program on its last pass (a backend error), set on each of the program's entries, its instances keeping their last reported status. The other programs are supervised as usual."}
+        lastExit:
+          type: object
+          properties:
+            code: {type: integer}
+            signal: {type: string}
+            at: {type: string, format: date-time}
+            reason: {type: string, description: "Set when the supervisor ended the process for a cause of its own, or when the process exited while no supervisor watched it and its status is unknown (no code and no signal then)."}
+    Intent:
+      type: object
+      required: [digest, binary, preGen]
+      properties:
+        digest: {type: string, pattern: "^sha256:[a-f0-9]{64}$"}
+        binary: {$ref: "#/components/schemas/Binary"}
+        preGen: {type: integer, minimum: 0}
+    Event:
+      type: object
+      required: [digest, phase]
+      properties:
+        digest: {type: string, pattern: "^sha256:[a-f0-9]{64}$"}
+        phase: {type: string, description: "The attempt phase the callback is about, for example intent, migration-may-have-run, ready, confirmed, restored, rollback, failed or rolled-back."}
+        snapshot: {type: string, pattern: "^[a-f0-9]{16}$"}
+        intent: {$ref: "#/components/schemas/Intent"}
+    AttemptEvent:
+      description: A transition Warren reports to its supervisor during an attempt.
+      type: object
+      required: [digest, phase]
+      properties:
+        digest: {type: string, pattern: "^sha256:[a-f0-9]{64}$", description: The attempt's digest.}
+        phase:
+          type: string
+          enum: [migration-may-have-run, ready, confirmed, restored]
+          description: |
+            `migration-may-have-run`: the candidate may change the database
+            now; `snapshot` names the snapshot taken before. `ready`: the
+            candidate committed and its sockets are up. `confirmed`: the
+            attempt's principal confirmed it in the window. `restored`: a
+            restore (and any inverse generation) is durable.
+        snapshot:
+          type: string
+          pattern: "^[a-f0-9]{16}$"
+          description: Only with `migration-may-have-run`; any other phase with a snapshot is `409 attempt`.

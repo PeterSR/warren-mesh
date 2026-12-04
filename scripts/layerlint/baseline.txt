@@ -1,0 +1,17 @@
+# Layer violations that already existed. This list may only shrink: a new
+# violation fails, and so does a line here that no longer occurs.
+# Format: <package> -> <imported package>
+
+# The selector syntax's name grammar lives in internal/grammar, which also
+# holds the core's other name rules. Fixed by moving the shared grammar down
+# into lib or exposing it from the SDK.
+sdk/selector -> internal/grammar
+
+# The supervisor contract validates program and instance names with the same
+# grammar.
+sdk/supervisor -> internal/grammar
+
+# DefaultStateBase and the default directories come from internal/platform,
+# which mixes OS calls with Warren's directory layout. Goes away when
+# platform is split (OS part to lib, directory layout to vocabulary).
+sdk/supervisor -> internal/platform

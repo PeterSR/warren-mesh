@@ -1,0 +1,17 @@
+# Who may change this node from outside, for `warren apply -f`. The rule
+# named admin lets one key (replace it with your workstation's, which
+# `warren status` there shows) change everything and read logs and status;
+# members whose label role=ops this node's own endorsements vouch for may
+# deploy Programs and Services. Without a NodePolicy no remote change is
+# accepted.
+apiVersion: warren/v1
+kind: NodePolicy
+metadata: {name: node}
+spec:
+  accept:
+    - name: admin
+      kinds: ["*"]
+      from: {keys: ["ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]}
+    - name: ops
+      kinds: [Program, Service]
+      from: {endorsed: "label:role=ops"}

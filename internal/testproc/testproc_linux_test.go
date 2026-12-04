@@ -1,0 +1,123 @@
+package testproc
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/testwait"
+)
+
+// TestKilledOwnerLeavesNoChildren runs a helper test binary that starts a
+// child (attached) and a grandchild in its own process group, then kills the
+// helper with SIGKILL, so no cleanup runs. The child must die with it, and
+// the watchdog must take the grandchild and the directory.
+func TestKilledOwnerLeavesNoChildren(t *testing.T) {
+	if dir := os.Getenv("TESTPROC_HELPER"); dir != "" {
+		helper(t, dir)
+		return
+	}
+	parent := t.TempDir()
+	helperCmd := exec.Command(os.Args[0], "-test.run=^TestKilledOwnerLeavesNoChildren$")
+	helperCmd.Env = append(os.Environ(), "TESTPROC_HELPER="+parent)
+	if err := helperCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pidsFile := ""
+	testwait.For(t, "helper started its processes", func() bool {
+		m, _ := filepath.Glob(filepath.Join(parent, "run-*", "pids"))
+		if len(m) == 1 {
+			pidsFile = m[0]
+			raw, _ := os.ReadFile(pidsFile)
+			return strings.Count(string(raw), "\n") == 2
+		}
+		return false
+	})
+	raw, _ := os.ReadFile(pidsFile)
+	f := strings.Fields(string(raw))
+	child, _ := strconv.Atoi(f[0])
+	grandchild, _ := strconv.Atoi(f[1])
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL); _ = syscall.Kill(grandchild, syscall.SIGKILL) })
+
+	_ = helperCmd.Process.Kill()
+	_ = helperCmd.Wait()
+	testwait.For(t, "attached child gone", func() bool { return gone(child) })
+	testwait.For(t, "grandchild gone", func() bool { return gone(grandchild) })
+	testwait.For(t, "directory removed", func() bool {
+		m, _ := filepath.Glob(filepath.Join(parent, "run-*"))
+		return len(m) == 0
+	})
+}
+
+// TestSweepTakesDeadOwnersProcesses covers a run whose watchdog died too:
+// the next run's Sweep kills what runs under a directory with a dead owner
+// and leaves a live owner's directory alone.
+func TestSweepTakesDeadOwnersProcesses(t *testing.T) {
+	parent := t.TempDir()
+	dead := filepath.Join(parent, "run-dead")
+	live := filepath.Join(parent, "run-live")
+	for dir, owner := range map[string]string{dead: "1 1", live: selfIdentity()} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ownerFile), []byte(owner), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(dir string) *exec.Cmd {
+		cmd := exec.Command("sleep", "300")
+		cmd.Env = []string{"HOME=" + dir}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = cmd.Wait() }()
+		t.Cleanup(func() { _ = cmd.Process.Kill() })
+		return cmd
+	}
+	orphan, kept := start(dead), start(live)
+	Sweep(parent, "run-")
+	testwait.For(t, "orphan swept", func() bool { return gone(orphan.Process.Pid) })
+	if gone(kept.Process.Pid) {
+		t.Fatal("a live owner's process was killed")
+	}
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Fatalf("dead owner's directory left: %v", err)
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Fatalf("live owner's directory removed: %v", err)
+	}
+}
+
+func helper(t *testing.T, parent string) {
+	dir, _, err := MkdirOwned(parent, "run-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command("sleep", "300")
+	child.Env = []string{"HOME=" + dir}
+	Attach(child)
+	grandchild := exec.Command("sleep", "300")
+	grandchild.Env = []string{"HOME=" + dir}
+	grandchild.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := grandchild.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pids := strconv.Itoa(child.Process.Pid) + "\n" + strconv.Itoa(grandchild.Process.Pid) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "pids"), []byte(pids), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Minute) // testwait:ok the helper process must stay alive until the test kills it
+}
+
+func gone(pid int) bool {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	return err != nil || strings.Contains(string(raw), ") Z ")
+}

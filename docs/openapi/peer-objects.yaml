@@ -1,0 +1,511 @@
+openapi: 3.1.0
+info:
+  title: Warren signed-object peer protocol
+  version: '1'
+  description: |
+    Peers use mutual Ed25519 TLS on every raw link pipe. The first
+    request is HTTP/1.1. On a paired session each pipe then carries HTTP/2
+    with prior knowledge. The opener is the client on the parent. The answerer
+    is the client on the reverse pipe. Retiring either pipe retires the pair.
+    Peers ignore extra JSON fields. Objects preserve the exact signed bytes.
+
+    A link plugin delivers every incoming connection to this engine. Besides
+    the endpoints below, a peer session serves what the host adds for active
+    members: the service directory in peer.yaml.
+servers:
+  - url: http://warren
+    description: HTTP inside an authenticated TLS pipe.
+paths:
+  /v1/peer/open:
+    post:
+      operationId: openObjectPeer
+      summary: Open a parent peer pipe, join through an authorized sponsor, or open a service stream.
+      description: |
+        The request and response carry canonical membership paths of at most
+        64 signed member endorsements. The mesh pins the UID and exact digest
+        of its genesis endorsement. The proof never supersedes newer local
+        evidence. The first request has a 16 KiB header limit, 1 MiB JSON
+        limit and 10 second deadline. Peer opens require Upgrade warren-peer.
+
+        A join names the mesh of its invite. A join through admission plugins
+        alone may leave `mesh` empty: the joiner then takes the mesh of the
+        sponsor its own admission accepted.
+
+        A `stream` open (Upgrade warren-stream) comes from an active member on
+        a direct route and carries its target in the headers `X-Warren-To`
+        (`service@node` or `service@child.node`), `X-Warren-From` (the caller address), `X-Warren-Protocol`
+        and `X-Warren-Stream` (16 hex digits). It is answered `101` with
+        Upgrade warren-stream, after which the connection is the raw bytes of
+        the stream, or with a refusal of the service layer (`400 bad-request`
+        for a bad `X-Warren-To` or `X-Warren-Protocol`, `400 unsupported` when
+        the target does not speak the protocol, `403 refused`, `404
+        no-target`, `429 busy`, `502 offline`); any status of 400
+        or above from the target's in.sock passes through with its code. A
+        node whose NodePolicy has `listen: false` refuses peer, join and
+        stream opens alike (`403 refused`). `503 not-available`: the
+        committed NodePolicy cannot be read now, or a join's invite could not
+        be marked used; retry. `503 busy`: the body is above 128 KiB and the
+        node's 8 MiB shared by such bodies of unproven channels is spent;
+        retry. The caller
+        address must refer to the TLS key, its member name, or a child on that
+        node. Remote admin callers are refused. A
+        stream is closed when its peer stops being an active member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OpenRequest'}
+            example: {purpose: peer, mesh: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, chain: []}
+      responses:
+        '101':
+          description: |
+            peer: the parent switches to HTTP/2 while the opener pairs the
+            second pipe; the headers below are sent. stream: the connection
+            becomes the stream, with Upgrade warren-stream and none of the
+            other headers.
+          headers:
+            Connection:
+              schema: {type: string, const: Upgrade}
+            Upgrade:
+              schema: {type: string, enum: [warren-peer, warren-stream]}
+            X-Warren-Mesh:
+              schema: {type: string}
+            X-Warren-Chain:
+              description: Standard base64 of the answerer's JSON membership path.
+              schema: {type: string}
+            X-Warren-Reverse:
+              description: Single-use nonce for the reverse pipe of this parent session.
+              schema: {type: string, minLength: 26, maxLength: 128}
+        '200':
+          description: The sponsor's join evidence. Its final member endorsement includes the admitted name.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Admission'}
+        '400': {$ref: '#/components/responses/Refusal'}
+        '403': {$ref: '#/components/responses/Refusal'}
+        '404': {$ref: '#/components/responses/Refusal'}
+        '409': {$ref: '#/components/responses/Refusal'}
+        '429': {$ref: '#/components/responses/Refusal'}
+        '502': {$ref: '#/components/responses/Refusal'}
+        '503': {$ref: '#/components/responses/Refusal'}
+  /v1/peer/reverse-open:
+    post:
+      operationId: pairReversePipe
+      summary: Pair the second authenticated TLS pipe with a live parent session.
+      description: |
+        Send Upgrade warren-peer. Both claimed keys must match the TLS
+        identities. The mesh and nonce must match the live parent. The nonce
+        is consumed before copying any application traffic. The answerer then
+        uses this pipe as its HTTP/2 client.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReverseRequest'}
+            example:
+              mesh: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              opener: 'ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+              answerer: 'ed25519:BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+              nonce: ABCDEFGHIJKLMNOPQRSTUVWXYZ
+      responses:
+        '101':
+          description: Roles swap on the reverse HTTP/2 pipe.
+          headers:
+            Connection:
+              schema: {type: string, const: Upgrade}
+            Upgrade:
+              schema: {type: string, const: warren-peer}
+        '400': {$ref: '#/components/responses/Refusal'}
+        '403': {$ref: '#/components/responses/Refusal'}
+  /v1/peer/objects:
+    get:
+      operationId: syncObjects
+      summary: Pull an export page from a live parent or reverse HTTP/2 pipe.
+      description: |
+        Pages contain at most 128 objects and 1 MiB of JSON. Scan again with
+        next while more is true, including after a page empty due to filtering.
+        A changed epoch restarts the scan at zero. Checkpoint only after applying
+        the whole page. Full scans also begin at zero. A targeted refetch needs
+        both key and signer and does not change the sequential cursor. When a
+        target has pruned its own tombstone, refetching that identity from
+        the target returns its base marker in place of an envelope.
+      parameters:
+        - name: since
+          in: query
+          description: Last durably processed export revision.
+          schema: {type: integer, minimum: 0, default: 0}
+        - name: epoch
+          in: query
+          description: Export epoch associated with since.
+          schema: {type: string, maxLength: 128}
+        - name: wait
+          in: query
+          description: Long-poll timeout in seconds.
+          schema: {type: integer, minimum: 0, maximum: 25, default: 0}
+        - name: key
+          in: query
+          description: Exact identity for a refetch, in Kind/scope/name form.
+          schema: {type: string, maxLength: 256}
+        - name: signer
+          in: query
+          description: Exact signing key for a refetch.
+          schema: {type: string}
+      responses:
+        '200':
+          description: Bounded export page, with server receive and send wall timestamps.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ObjectPage'}
+              example: {epoch: edf0.abc.0.1, visibility: mesh, next: 7, more: false, objects: [], received: 100, sent: 110}
+        '400': {$ref: '#/components/responses/Refusal'}
+        '403': {$ref: '#/components/responses/Refusal'}
+        '503': {$ref: '#/components/responses/Refusal'}
+  /v1/peer/requests/{digest}:
+    get:
+      operationId: getRequestOutcome
+      summary: Get the target's stored decision for a request signed by the caller.
+      description: |
+        Available on either authenticated pipe of the session, including the
+        reverse pipe to a dial-only target. Request envelopes propagate through
+        object sync. The caller must be an active member and the signer of the
+        request. A missing, undecided, retired or another signer's digest gives
+        the same 404. A retained final decision is returned on replay.
+      parameters:
+        - name: digest
+          in: path
+          required: true
+          schema: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+      responses:
+        '200':
+          description: The target's request outcome.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RequestOutcome'}
+              example:
+                digest: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+                outcome: committed
+                gen: 12
+                at: 1796155200000000000
+        '400': {$ref: '#/components/responses/Refusal'}
+        '403': {$ref: '#/components/responses/Refusal'}
+        '404': {$ref: '#/components/responses/Refusal'}
+        '503': {$ref: '#/components/responses/Refusal'}
+  /v1/peer/requests:
+    get:
+      operationId: listRequestOutcomes
+      summary: List the target's decisions about requests the caller signed, newest first.
+      description: |
+        At most 200 entries. Only the caller's own requests are listed, on
+        either pipe of the session. A request that committed under a lockout
+        guard stays `committed`; its guard tells whether it was confirmed or
+        rolled back (GET /v1/peer/guards?subject=).
+      responses:
+        '200':
+          description: The caller's request outcomes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requests]
+                properties:
+                  requests:
+                    type: array
+                    maxItems: 200
+                    items: {$ref: '#/components/schemas/RequestOutcome'}
+              example:
+                requests:
+                  - digest: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+                    outcome: committed
+                    gen: 12
+                    at: 1796155200000000000
+        '403': {$ref: '#/components/responses/Refusal'}
+        '503': {$ref: '#/components/responses/Refusal'}
+  /v1/peer/guards:
+    get:
+      operationId: listGuards
+      summary: List the caller's lockout guards on this node.
+      description: |
+        A remote generation that touches plugin roles, NodePolicy or Programs
+        filling plugin roles, and a Warren upgrade, commit under a lockout
+        guard whose principal is the request's or Distribution's signer.
+        Without `subject` the open guards (`committed`, `ready`) are listed;
+        with it, the guards of that request or Distribution digest in any
+        state. The principal's Warren lists its guards on every new session
+        and confirms the ready ones whose subject it signed.
+      parameters:
+        - name: subject
+          in: query
+          schema: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+      responses:
+        '200':
+          description: The caller's guards.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [guards]
+                properties:
+                  guards:
+                    type: array
+                    items: {$ref: '#/components/schemas/Guard'}
+              example:
+                guards:
+                  - id: 14
+                    attempt: abcdefghijklmnopqrstuvwxyz234567
+                    kind: change
+                    subject: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+                    subjectKind: request
+                    state: ready
+                    readyAt: '2026-12-02T10:00:00Z'
+                    confirmDeadline: '2026-12-02T10:02:00Z'
+        '400': {$ref: '#/components/responses/Refusal'}
+        '403': {$ref: '#/components/responses/Refusal'}
+        '503': {$ref: '#/components/responses/Refusal'}
+  /v1/peer/guard/confirm:
+    post:
+      operationId: confirmGuard
+      summary: Confirm a ready lockout guard as its principal.
+      description: |
+        Counts only from the guard's principal, an active member, over a
+        pipe whose session was opened after the guard became ready (the
+        target closes the principal's older sessions at ready and the side
+        that dialled redials at once), and only while the committed
+        NodePolicy still lets the principal change everything the guard
+        changed. `id` and `attempt` must name the exact guard; for a Warren
+        upgrade they are the attempt's pre-generation and digest. Repeating
+        a confirm of a confirmed guard is a no-op. A guard that is not
+        confirmed within its window rolls back.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GuardConfirm'}
+            example: {id: 14, attempt: abcdefghijklmnopqrstuvwxyz234567}
+      responses:
+        '204': {description: The confirm is journaled.}
+        '400': {$ref: '#/components/responses/Refusal'}
+        '403':
+          description: '`not-member`, or `guard-refused`: the principal no longer manages what the guard changed.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '404': {$ref: '#/components/responses/Refusal'}
+        '409':
+          description: '`guard-early`: the guard is not ready, or the pipe was opened before it was.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {$ref: '#/components/responses/Refusal'}
+  /v1/peer/manage/status:
+    get:
+      operationId: remoteStatus
+      summary: Read this node's status (the body of GET /v1/control/status).
+      description: |
+        Authorized on every call for keys the committed NodePolicy grants
+        `status` (or `*`); others get `403 not-granted`, and `503
+        not-available` when the policy cannot be read. A node that serves no
+        remote reads answers `404 not-found`. There are no remote mutations
+        outside requests.
+      responses:
+        '200':
+          description: The node's status, as control.yaml describes it.
+          content:
+            application/json:
+              schema: {type: object}
+              example: {node: server, state: active}
+        '403': {$ref: '#/components/responses/Refusal'}
+        '404': {$ref: '#/components/responses/Refusal'}
+        '503': {$ref: '#/components/responses/Refusal'}
+  /v1/peer/manage/logs:
+    get:
+      operationId: remoteLogs
+      summary: Read program logs through this node's supervisor.
+      description: |
+        Authorized on every call for keys the committed NodePolicy grants
+        `logs` (or `*`); others get `403 not-granted`, and `503
+        not-available` when the policy cannot be read. A node that serves no
+        remote reads answers `404 not-found`. The query is the supervisor
+        API's logs query: a bad one is `400 logs` (or `502 logs` when
+        the node's supervisor refuses it), and `503 logs-unavailable` when
+        the supervisor cannot be reached. A fifth follow stream at once from
+        one caller is `429 too-many-follows`. A follow stream ends
+        as soon as the committed NodePolicy stops granting `logs`, or the
+        session ends.
+      parameters:
+        - {name: program, in: query, schema: {type: string}}
+        - {name: instance, in: query, schema: {type: string}}
+        - {name: since, in: query, schema: {type: string, format: date-time}}
+        - {name: tail, in: query, schema: {type: integer, minimum: 0, maximum: 10000}}
+        - {name: follow, in: query, schema: {type: boolean}}
+      responses:
+        '200':
+          description: Log lines, oldest first.
+          content:
+            text/plain:
+              schema: {type: string}
+              example: "2026-12-02T10:00:00Z\tstarted\n"
+        '400': {$ref: '#/components/responses/Refusal'}
+        '403': {$ref: '#/components/responses/Refusal'}
+        '404': {$ref: '#/components/responses/Refusal'}
+        '429': {$ref: '#/components/responses/Refusal'}
+        '502': {$ref: '#/components/responses/Refusal'}
+        '503': {$ref: '#/components/responses/Refusal'}
+  /v1/peer/leave:
+    post:
+      operationId: acknowledgeLeave
+      summary: Deliver a Leave and its exact inventory on a one-shot authenticated pipe.
+      description: |
+        The TLS key must have signed the Leave and any uploaded inventory.
+        The body is at most 12 MiB. Upload attempts are limited to one
+        per TLS key per second. An unreachable leaver receives a receipt for
+        its already stored Leave alone. The receipt-only body limit is 384 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LeaveRequest'}
+            example: {leave: {payload: e30, sig: AA, opSig: null}, inventory: []}
+      responses:
+        '200':
+          description: The exact Leave reached durable storage, with its inventory if the signer is reachable.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LeaveAck'}
+        '400': {$ref: '#/components/responses/Refusal'}
+        '403': {$ref: '#/components/responses/Refusal'}
+        '409': {$ref: '#/components/responses/Refusal'}
+        '413': {$ref: '#/components/responses/Refusal'}
+        '429': {$ref: '#/components/responses/Refusal'}
+        '503': {$ref: '#/components/responses/Refusal'}
+components:
+  headers:
+    XWarrenError:
+      description: The error code, the same as `error` in the body.
+      schema: {type: string}
+  responses:
+    Refusal:
+      description: The request was refused. X-Warren-Error carries the error code.
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+  schemas:
+    Error:
+      type: object
+      required: [error, detail]
+      properties:
+        error: {type: string}
+        detail: {type: string}
+    OpenRequest:
+      type: object
+      required: [purpose]
+      properties:
+        purpose: {type: string, enum: [peer, join, stream]}
+        mesh: {type: string, maxLength: 128, description: The mesh id. Required for peer and stream; a join may leave it empty.}
+        node: {type: string, maxLength: 64, description: The requested name for join.}
+        chain:
+          type: array
+          maxItems: 64
+          items: {$ref: '#/components/schemas/Envelope'}
+        secret: {type: string, maxLength: 256}
+        address: {type: string, maxLength: 512, description: "For join: the joiner's own address on the link it dialled through. The sponsor keeps it as a route back to the joiner."}
+    ReverseRequest:
+      type: object
+      required: [mesh, opener, answerer, nonce]
+      properties:
+        mesh: {type: string}
+        opener: {type: string}
+        answerer: {type: string}
+        nonce: {type: string, minLength: 26, maxLength: 128}
+    Envelope:
+      type: object
+      required: [payload, sig]
+      properties:
+        payload: {type: string, description: Unpadded base64url of the signed payload bytes.}
+        sig: {type: string, description: Unpadded base64url of the Ed25519 signature.}
+        opSig: {type: [string, 'null']}
+    Admission:
+      type: object
+      required: [mesh, genesis, chain]
+      properties:
+        mesh: {type: string}
+        genesis: {$ref: '#/components/schemas/Envelope'}
+        chain:
+          type: array
+          maxItems: 64
+          items: {$ref: '#/components/schemas/Envelope'}
+    ObjectPage:
+      type: object
+      required: [epoch, visibility, next, more, objects, received, sent]
+      properties:
+        epoch: {type: string, maxLength: 128}
+        visibility: {type: string, enum: [mesh, local-and-caller]}
+        next: {type: integer, minimum: 0}
+        more: {type: boolean}
+        objects:
+          type: array
+          maxItems: 128
+          items: {$ref: '#/components/schemas/Envelope'}
+        received: {type: integer, format: int64, description: Receive wall time in Unix nanoseconds.}
+        sent: {type: integer, format: int64, description: Send wall time in Unix nanoseconds.}
+        pruned:
+          description: Present only in a target's refetch reply for its pruned tombstone.
+          $ref: '#/components/schemas/PrunedBase'
+    PrunedBase:
+      type: object
+      required: [digest, uid, created]
+      properties:
+        digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+        uid: {type: string, pattern: '^[a-z2-7]{32}$'}
+        created: {type: string, pattern: '^[0-9]{20}/[0-9]{5}$'}
+    RequestOutcome:
+      type: object
+      required: [digest, outcome, at]
+      properties:
+        digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+        outcome:
+          type: string
+          enum: [committed, stale-base, not-accepted, unknown-field, uid-mismatch, expired, superseded, held, waiting-for-signer, guard-unavailable]
+          description: |
+            `held` (reason `guard` or `self-update`) and `waiting-for-signer`
+            (a guarded change whose signer has no direct channel to the
+            target) are retried; the others are final. `guard-unavailable` is
+            no longer produced.
+        reason: {type: string, maxLength: 1024}
+        gen: {type: integer, minimum: 1, description: Generation number, present on committed outcomes.}
+        at: {type: integer, format: int64, description: Decision wall time in Unix nanoseconds.}
+    Guard:
+      type: object
+      required: [id, attempt, kind, subject, subjectKind, state]
+      properties:
+        id: {type: integer, minimum: 0, description: The guarded generation (a Warren upgrade's pre-generation).}
+        attempt: {type: string, description: Random per guard (a Warren upgrade's attempt digest).}
+        kind: {type: string, enum: [change, self-update]}
+        subject: {type: string, pattern: '^sha256:[0-9a-f]{64}$', description: The request or Distribution digest.}
+        subjectKind: {type: string, enum: [request, distribution]}
+        state: {type: string, enum: [committed, ready, confirmed, rolled-back]}
+        reason: {type: string, description: Why a guard rolled back.}
+        readyAt: {type: string, format: date-time}
+        confirmDeadline: {type: string, format: date-time}
+    GuardConfirm:
+      type: object
+      required: [id, attempt]
+      properties:
+        id: {type: integer, minimum: 0}
+        attempt: {type: string}
+    LeaveRequest:
+      type: object
+      required: [leave, inventory]
+      properties:
+        leave: {$ref: '#/components/schemas/Envelope'}
+        inventory:
+          type: array
+          maxItems: 2000
+          items: {$ref: '#/components/schemas/Envelope'}
+    LeaveAck:
+      type: object
+      required: [digest]
+      properties:
+        digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}

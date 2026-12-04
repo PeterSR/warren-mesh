@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="380" viewBox="0 0 760 380" role="img" aria-labelledby="t d">
+  <title id="t">A Warren mesh</title>
+  <desc id="d">Three machines, laptop, server and pi, each running warren. They are joined by link plugins over TCP, Tailscale and SSH. Services are addressed as service@node.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 14px; fill: #e6edf3; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+    .s { font-size: 12px; fill: #9198a1; }
+    .ms { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; fill: #9198a1; }
+    .b { font-weight: 600; font-size: 16px; }
+    .svc { fill: #d2a8ff; }
+    .lk { fill: #3fb950; font-weight: 600; font-size: 13px; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#656c76"/>
+    </marker>
+    <marker id="ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#58a6ff"/>
+    </marker>
+  </defs>
+  <g stroke="#3fb950" stroke-width="3" fill="none" stroke-linecap="round">
+    <path d="M260 170 C 360 170, 400 88, 500 88"/>
+    <path d="M260 210 C 360 210, 400 292, 500 292"/>
+    <path d="M620 156 L620 224"/>
+  </g>
+  <rect x="20" y="122" width="240" height="136" rx="10" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="36" y="150" class="b">laptop</text>
+  <rect x="36" y="164" width="208" height="32" rx="6" fill="#0d2847" stroke="#1f6feb" stroke-width="1.5"/>
+  <text x="48" y="185" class="m">warren</text>
+  <text x="232" y="185" class="s" text-anchor="end">node key</text>
+  <rect x="36" y="212" width="112" height="28" rx="14" fill="#271843" stroke="#8957e5" stroke-width="1.5"/>
+  <text x="92.0" y="231" class="m svc" text-anchor="middle">echo@laptop</text>
+  <rect x="500" y="20" width="240" height="136" rx="10" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="516" y="48" class="b">server</text>
+  <rect x="516" y="62" width="208" height="32" rx="6" fill="#0d2847" stroke="#1f6feb" stroke-width="1.5"/>
+  <text x="528" y="83" class="m">warren</text>
+  <text x="712" y="83" class="s" text-anchor="end">node key</text>
+  <rect x="516" y="110" width="88" height="28" rx="14" fill="#271843" stroke="#8957e5" stroke-width="1.5"/>
+  <text x="560.0" y="129" class="m svc" text-anchor="middle">db@server</text>
+  <rect x="612" y="110" width="112" height="28" rx="14" fill="#271843" stroke="#8957e5" stroke-width="1.5"/>
+  <text x="668.0" y="129" class="m svc" text-anchor="middle">files@server</text>
+  <rect x="500" y="224" width="240" height="136" rx="10" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="516" y="252" class="b">pi</text>
+  <rect x="516" y="266" width="208" height="32" rx="6" fill="#0d2847" stroke="#1f6feb" stroke-width="1.5"/>
+  <text x="528" y="287" class="m">warren</text>
+  <text x="712" y="287" class="s" text-anchor="end">node key</text>
+  <rect x="516" y="314" width="100" height="28" rx="14" fill="#271843" stroke="#8957e5" stroke-width="1.5"/>
+  <text x="566.0" y="333" class="m svc" text-anchor="middle">camera@pi</text>
+  <rect x="354.0" y="116" width="52" height="26" rx="13" fill="#0f2d1a" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="380" y="134" class="lk" text-anchor="middle">tcp</text>
+  <rect x="334.0" y="238" width="92" height="26" rx="13" fill="#0f2d1a" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="380" y="256" class="lk" text-anchor="middle">tailscale</text>
+  <rect x="594.0" y="177" width="52" height="26" rx="13" fill="#0f2d1a" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="620" y="195" class="lk" text-anchor="middle">ssh</text>
+  <text x="20" y="334" class="s">Lines are link plugins. They only move bytes.</text>
+  <text x="20" y="354" class="s">Inside every link, the two warrens run TLS 1.3 and check each other's node key.</text>
+</svg>

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="470" viewBox="0 0 760 470" role="img" aria-labelledby="t d">
+  <title id="t">Inside one node</title>
+  <desc id="d">A supervisor runs warren and the programs. warren holds the node key and the signed objects in its store and talks to each program over a unix socket. The warren command talks to it over control.sock.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 14px; fill: #e6edf3; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+    .s { font-size: 12px; fill: #9198a1; }
+    .ms { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; fill: #9198a1; }
+    .b { font-weight: 600; font-size: 16px; }
+    .svc { fill: #d2a8ff; }
+    .lk { fill: #3fb950; font-weight: 600; font-size: 13px; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#656c76"/>
+    </marker>
+    <marker id="ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#58a6ff"/>
+    </marker>
+  </defs>
+  <rect x="10" y="10" width="740" height="450" rx="12" fill="none" stroke="#656c76" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <text x="30" y="38" class="b">laptop</text>
+  <text x="90" y="38" class="s">one user, no root</text>
+  <rect x="30" y="56" width="700" height="48" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="46" y="85" class="b">supervisor</text>
+  <text x="146" y="85" class="ms">warren-systemd or warren-exec</text>
+  <text x="714" y="85" class="s" text-anchor="end">starts at login, runs what warren asks for</text>
+  <rect x="30" y="150" width="316" height="210" rx="10" fill="#0d2847" stroke="#1f6feb" stroke-width="1.5"/>
+  <text x="46" y="178" class="b">warren</text>
+  <text x="46" y="198" class="s">one process per mesh, starts nothing itself</text>
+  <rect x="46" y="214" width="284" height="38" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="58" y="238" class="m">node key</text>
+  <text x="140" y="238" class="s">ed25519, who this machine is</text>
+  <rect x="46" y="260" width="284" height="38" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="58" y="284" class="m">store</text>
+  <text x="140" y="284" class="s">signed objects, SQLite and journal</text>
+  <rect x="46" y="306" width="284" height="38" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="58" y="330" class="m">channels</text>
+  <text x="140" y="330" class="s">TLS 1.3 to the other members</text>
+  <path d="M175 104 L175 148" stroke="#656c76" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+  <text x="183" y="131" class="s">runs</text>
+  <path d="M590 104 L590 148" stroke="#656c76" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+  <text x="598" y="131" class="s">runs</text>
+  <rect x="450" y="150" width="280" height="42" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="466" y="176" class="m">warren-link-tcp</text>
+  <text x="714" y="176" class="s" text-anchor="end">link</text>
+  <path d="M346 171 L450 171" stroke="#656c76" stroke-width="1.5" fill="none"/>
+  <text x="398" y="164" class="ms" text-anchor="middle">link.sock</text>
+  <rect x="450" y="206" width="280" height="42" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="466" y="232" class="m">warren-link-ssh</text>
+  <text x="714" y="232" class="s" text-anchor="end">link</text>
+  <path d="M346 227 L450 227" stroke="#656c76" stroke-width="1.5" fill="none"/>
+  <text x="398" y="220" class="ms" text-anchor="middle">link.sock</text>
+  <rect x="450" y="262" width="280" height="42" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="466" y="288" class="m">warren-update</text>
+  <text x="714" y="288" class="s" text-anchor="end">updates</text>
+  <path d="M346 283 L450 283" stroke="#656c76" stroke-width="1.5" fill="none"/>
+  <text x="398" y="276" class="ms" text-anchor="middle">store.sock</text>
+  <rect x="450" y="318" width="280" height="42" rx="8" fill="#271843" stroke="#8957e5" stroke-width="1.5"/>
+  <text x="466" y="344" class="m svc">socat</text>
+  <text x="714" y="344" class="s" text-anchor="end">your service</text>
+  <path d="M346 339 L450 339" stroke="#656c76" stroke-width="1.5" fill="none"/>
+  <text x="398" y="332" class="ms" text-anchor="middle">service.sock</text>
+  <rect x="30" y="392" width="316" height="48" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="46" y="421" class="b">you</text>
+  <text x="84" y="421" class="ms">warren status, apply, logs</text>
+  <path d="M175 392 L175 362" stroke="#58a6ff" stroke-width="1.5" fill="none" marker-end="url(#ac)"/>
+  <text x="183" y="382" class="ms">control.sock</text>
+  <text x="450" y="410" class="s">Link plugins carry channels</text>
+  <text x="450" y="428" class="s">to the other machines.</text>
+</svg>

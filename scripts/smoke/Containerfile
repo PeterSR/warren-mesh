@@ -1,0 +1,8 @@
+# A disposable machine for scripts/smoke/supervisors: systemd as PID 1
+# and a lingering user, so the smoke test has a real user manager that is
+# not the developer's own.
+FROM registry.fedoraproject.org/fedora:43
+RUN dnf -y install systemd procps-ng util-linux jq && dnf clean all && \
+    useradd -m -u 1000 smoke && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/smoke
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

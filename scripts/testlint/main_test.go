@@ -1,0 +1,221 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func write(t *testing.T, root, name, src string) {
+	t.Helper()
+	p := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLint(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a/bad_test.go", `package a
+
+import (
+	"testing"
+	"time"
+)
+
+func TestX(t *testing.T) {
+	time.Sleep(time.Second)
+	<-time.After(time.Second)
+	_ = time.NewTimer(time.Second)
+	_ = time.Tick(time.Second)
+	_ = time.Now().Add(time.Second)
+}
+`)
+	write(t, root, "a/ok_test.go", `package a
+
+import (
+	"testing"
+	"time"
+)
+
+func TestX(t *testing.T) {
+	time.Sleep(time.Second) // testwait:ok the fake must outlive the probe
+	time.Sleep(time.Second) // testwait:ok
+	time.Sleep(time.Second) // testwait:okay not it
+	// testwait:ok on the line above does not count
+	time.Sleep(time.Second)
+	_ = "time.Sleep(1)" // a string
+	// time.Sleep(1) in a comment
+	_ = time.Now().Add(-time.Hour) // testwait:ok a fixed past instant
+	_ = time.Now()
+	_ = time.Duration(5)
+}
+`)
+	write(t, root, "a/notest.go", "package a\n\nimport \"time\"\n\nfunc f() { time.Sleep(1) }\n")
+	write(t, root, "a/testdata/x_test.go", "package a\n\nimport \"time\"\n\nfunc f() { time.Sleep(1) }\n")
+	write(t, root, "internal/testwait/w_test.go", "package w\n\nimport \"time\"\n\nfunc f() { time.Sleep(1) }\n")
+	write(t, root, "b/alias_test.go", "package b\n\nimport tm \"time\"\n\nfunc f() { tm.Sleep(1) }\n")
+	write(t, root, "b/shadow_test.go", "package b\n\nimport \"time\"\n\nvar _ = time.Second\n\nfunc g() {\n\ttime := struct{ Sleep func(int) }{}\n\ttime.Sleep(1)\n}\n")
+
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"a/bad_test.go:9: time.Sleep(",
+		"a/bad_test.go:10: time.After(",
+		"a/bad_test.go:11: time.NewTimer(",
+		"a/bad_test.go:12: time.Tick(",
+		"a/bad_test.go:13: time.Now().Add(",
+		"a/ok_test.go:10: time.Sleep(",
+		"a/ok_test.go:11: time.Sleep(",
+		"a/ok_test.go:13: time.Sleep(",
+		"b/alias_test.go:5: time.Sleep(",
+	}
+	var norm []string
+	for _, g := range got {
+		g = strings.TrimPrefix(g, root+string(filepath.Separator))
+		norm = append(norm, filepath.ToSlash(g))
+	}
+	// Alias calls are reported by their function, not the alias.
+	if strings.Join(norm, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got:\n%s\nwant:\n%s", strings.Join(norm, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestProdLint(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a/bad.go", `package a
+
+import (
+	"net"
+	"os"
+	"syscall"
+)
+
+func listen(p string) {
+	net.Listen("unix", p)
+	net.ListenUnix("unix", nil)
+	var lc net.ListenConfig
+	lc.Listen(nil, "unixpacket", p)
+	net.Listen("tcp", ":1")
+	syscall.Flock(1, 2)
+}
+
+func read(p string) {
+	if _, err := os.Stat(p); err == nil {
+		os.ReadFile(p)
+		os.OpenFile(p, os.O_RDONLY, 0)
+	}
+	os.ReadFile("other")
+}
+
+func readOnly(p string) { os.ReadFile(p) }
+`)
+	write(t, root, "a/ok.go", `package a
+
+import "net"
+
+func listen(p string) {
+	net.Listen("unix", p) // fsutil:ok a fake outside the core
+	net.Listen("unix", p) // fsutil:ok
+}
+`)
+	write(t, root, "internal/fsutil/raw.go", "package fsutil\n\nimport \"net\"\n\nfunc f() { net.Listen(\"unix\", \"x\") }\n")
+	write(t, root, "scripts/x/raw.go", "package x\n\nimport \"net\"\n\nfunc f() { net.Listen(\"unix\", \"x\") }\n")
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a/bad.go:10:", "a/bad.go:11:", "a/bad.go:13:", "a/bad.go:15:", "a/bad.go:20:", "a/bad.go:21:", "a/ok.go:7:"}
+	if len(got) != len(want) {
+		t.Fatalf("got:\n%s\nwant lines %v", strings.Join(got, "\n"), want)
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(strings.TrimPrefix(got[i], root+"/"), w) {
+			t.Errorf("problem %d: %s, want line %s", i, got[i], w)
+		}
+	}
+}
+
+// The production lint finds a lock through an import alias or an fcntl
+// record lock, a listener whose network is not a literal tcp or udp one, and
+// a stat of a path that the function then opens.
+func TestProdLintBypasses(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "b/bad.go", `package b
+
+import (
+	"net"
+	"os"
+	sys "syscall"
+
+	xunix "golang.org/x/sys/unix"
+)
+
+const network = "unix"
+const inet = "tcp4"
+
+func locks() {
+	sys.Flock(1, 2)
+	sys.FcntlFlock(1, 2, nil)
+	xunix.FcntlFlock(1, 2, nil)
+	xunix.Flock(1, 2)
+}
+
+func listeners(p string, netw string) {
+	n := "unix"
+	net.Listen(n, p)
+	net.Listen(netw, p)
+	net.Listen(network, p)
+	net.ListenPacket("unixgram", p)
+	var lc net.ListenConfig
+	lc.Listen(nil, netw, p)
+	net.Listen(inet, ":1")
+	net.Listen("udp6", ":1")
+	lc.Listen(nil, "tcp", ":1")
+}
+
+func open(p string) {
+	if _, err := os.Lstat(p); err == nil {
+		os.Open(p)
+	}
+	os.Open("other")
+}
+`)
+	write(t, root, "b/ok.go", `package b
+
+import (
+	"net"
+	"time"
+)
+
+type fake struct{ unix func(int) }
+
+func (fake) Flock() {}
+
+func f(x fake) {
+	x.Flock()
+	_ = time.Second
+	net.Dial("unix", "p")
+}
+`)
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{15, 16, 17, 18, 23, 24, 25, 26, 28, 36}
+	if len(got) != len(want) {
+		t.Fatalf("got:\n%s\nwant lines %v", strings.Join(got, "\n"), want)
+	}
+	for i, w := range want {
+		if !strings.Contains(got[i], fmt.Sprintf("b/bad.go:%d:", w)) {
+			t.Errorf("problem %d: %s, want line %d", i, got[i], w)
+		}
+	}
+}

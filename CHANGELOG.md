@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
+follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-04
+
+Initial release.
+
+### Added
+
+- `warren`, one node per machine and mesh, known by an ed25519 key, with mutual TLS 1.3 to every peer and no server in the mesh ([architecture](docs/architecture.md), [design](docs/design.md)).
+- One signed object model, replicated between members and committed through a checksummed journal into SQLite with snapshots and restore ([architecture](docs/architecture.md#objects), [store API](docs/store-api.md)).
+- Several meshes on one machine, each with its own state and runtime directories, sharing one content-addressed binary store ([architecture](docs/architecture.md#on-one-machine)).
+- Membership by one-time invites or admission plugins, and `warren leave` ([architecture](docs/architecture.md#membership), [admission API](docs/admission-api.md)).
+- Services addressed as `service@node` over byte streams, allowed by selectors over endorsed names, keys and labels ([service API](docs/service-api.md)).
+- The lockout guard, which rolls back a remote change that could cut a node off unless its sender confirms it over a fresh channel ([updates](docs/updates.md#the-lockout-guard)).
+- Distributions and Rollouts that deploy objects and signed bundles to selected members, and `warren-update` to fetch them ([updates](docs/updates.md)).
+- Warren upgrades itself under its supervisor, with a database check first and automatic rollback ([updates](docs/updates.md), [supervisor API](docs/supervisor-api.md)).
+- Secrets sealed to each selected member and delivered to programs as files, on `service.sock` or in the environment ([secrets](docs/secrets.md)).
+- `warren install` from signed presets or release bundles, and `warren burrow` to install a member on another machine over SSH ([install](docs/install.md)).
+- Plugins `warren-systemd`, `warren-exec`, `warren-link-tcp`, `warren-link-ssh`, `warren-tailscale`, `warren-update` and `warren-bench`, built on a Go SDK under `sdk/`, with an OpenAPI 3.1 document for every API ([layers](docs/layers.md), [OpenAPI](docs/openapi/README.md)).
+- `warren invite` goes through the link named by `--link`. Without it, the only link that is up and advertises an address is used. A node with several such links (Tailscale and TCP, say) answers 409 and names them, so the caller picks one ([install](docs/install.md)).
+- A sponsor stores the address a joining node announces for itself on the join's link as a durable route back, so a burrowed or invited node can be reached by the node that sponsored it without a `--peer` argument. Only the node that admitted a key keeps the route, and it goes when the node stops being a member ([link API](docs/link-api.md)).
+- Scripts (files starting with `#!`) are refused as a Program or Service executable, because Warren checks a running process by the hash of its executable. `warren artifact add`, `warren bundle` and `warren preset build` refuse them, so does `warren apply` for a path on the applying node, and a node that finds one at a path reports it in `warren status` instead of restarting it. Use the interpreter as the path and the script as an argument ([architecture](docs/architecture.md#services-and-streams)).
+- The supervisor contract reports an instance as `stopping` while its stop is in progress and as `ended` once its process is gone. Warren removes an instance directory only on `ended`, and a deleted program's directory only once none of its instances is left; the supervisor removes nothing in Warren's runtime directory ([supervisor API](docs/supervisor-api.md#instance-states-and-who-removes-what)).
+- Every Status a node publishes about itself has an owner that says, from the store, whether it should still exist, and one sweep retires the rest: the `program.<name>` Status of a deleted Program, the `rollout.<name>.<uid>` Status of a deleted Rollout and a program's own `x.<program>` Statuses. Retired Statuses are not republished and do not hold the node's version quota ([architecture](docs/architecture.md#objects)).
+- A node serves its peers only the artifacts its own mesh names, since the store is shared by every mesh on the machine. A node that fetched a bundle but is in any state short of applied (such as `conflict`, `held`, `waiting-for-signer`, or a core preset waiting for its core binary) does not serve it or the artifacts it already fetched, so with the creator offline those nodes cannot help their peers ([updates](docs/updates.md#the-artifact-store)).
+- Releases for linux, darwin and windows on amd64 and arm64, with presets and bundles signed by minisign release keys built into `warren` ([RELEASING.md](RELEASING.md)).
+
+[Unreleased]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/warren-mesh/warren-mesh/releases/tag/v0.1.0

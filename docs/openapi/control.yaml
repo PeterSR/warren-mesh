@@ -1,0 +1,1341 @@
+openapi: 3.1.0
+info:
+  title: Warren control API
+  version: "2"
+  summary: What the local operator and the warren command line talk to.
+  description: |
+    Served on `control.sock` in the runtime directory of one mesh
+    (`$XDG_RUNTIME_DIR/warren/<mesh>/`), mode 0600: whoever can open the socket
+    is the operator. It is local only; there is no remote control API. A body
+    with a field this document does not list is refused with `400 bad-request`
+    (see README.md in this directory). The prose is in docs/control-api.md.
+
+    A node's state is its committed objects (`Program`, `ExternalProgram`,
+    `Service`, `Child`, `Link`, `Admission`, `Supervisor`, `StoreAccess`,
+    `Node`, `NodePolicy`). `apply`, `delete` and `enabled` change them. Without
+    `node` the change is committed on this node, signed by its key, one
+    generation per object. With `node` (a member's name or key) this node signs
+    one request per object, sends them in order (ExternalPrograms, Programs,
+    Services, Children, Node, plugin roles, NodePolicy last; deletes in
+    reverse) and waits for the other node's decision on each. The answer lists
+    what each object came to, and `stopped` says why a change ended early.
+
+    A node that is in no mesh yet keeps applied objects staged: unsigned, in
+    its own store. They drive its sockets and programs like committed ones (a
+    node needs its link before it can join) and are committed right after
+    `init` or `join`.
+servers:
+  - url: http://warren
+    description: The unix socket control.sock; the host name is not used.
+paths:
+  /v1/control/burrow-invite:
+    post:
+      operationId: controlBurrowInvite
+      summary: Issue or check the one-hour invite for a local burrow attempt.
+      description: |
+        The token is private. With link set, issue or reuse the invite. Without
+        link, report its authenticated redemption. Set finish after proof of
+        membership to stop retaining the redemption beyond its expiry. An
+        invite that expires unredeemed is dropped (found is false); the CLI
+        then starts the attempt over with a new token. code is returned while
+        the invite is usable, or after expiry once a key has redeemed it, so
+        that key can re-run its installer. `active` says the redeeming key
+        is an active member now; `sponsored` says the invite is spent (its key
+        was admitted, or was being signed when the sponsor stopped). The
+        answer carries `Cache-Control: no-store`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BurrowInviteRequest'
+            example: {token: '6a36f64c6b2835257451e767b269a5a46f38fa0ddfe983caee027ef61fdec880', link: tcp, node: beta}
+      responses:
+        '200':
+          description: Current redemption and session state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [found, up, active, sponsored, expired]
+                properties:
+                  code: {type: string}
+                  key: {type: string}
+                  found: {type: boolean}
+                  up: {type: boolean}
+                  active: {type: boolean}
+                  sponsored: {type: boolean}
+                  expired: {type: boolean}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '409':
+          description: "`invite-unavailable`: the sponsor is inactive or its link cannot issue an invite."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: "`invite-unavailable`: the finished redemption could not be dropped."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/control/burrow-proof:
+    post:
+      operationId: controlBurrowProof
+      summary: Prove this node's key to a node that is burrowing this host.
+      description: |
+        The target's installer calls this, with the nonce, target and inviter
+        key `warren burrow` passed to it, once the install is finished, and
+        prints `warren-burrow-proof <key> <signature>`. The signature is
+        ed25519 by this node's key, base64url without padding, over
+        "warren-burrow-proof-v1" 0x00 followed by mesh, target, inviter,
+        nonce and key, each preceded by its length as four big-endian bytes.
+        The mesh is this node's own. The burrower checks it against its own
+        mesh, target, key and nonce. This node answers only while it is an
+        active member with nothing staged. A target that answers 404 here makes
+        the installer fail instead of waiting for a proof.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BurrowProofRequest'
+            example: {nonce: '6a36f64c6b2835257451e767b269a5a46f38fa0ddfe983caee027ef61fdec880', target: admin@host.example, inviter: 'ed25519:5Ewvb6VcOJcF4n-AtBkO0DHlW5u0E2grNFwjb9kQ7jA'}
+      responses:
+        '200':
+          description: The proof.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key, mesh, signature]
+                properties:
+                  key: {type: string}
+                  mesh: {type: string}
+                  signature: {type: string}
+        '400':
+          description: Invalid nonce, target or inviter.
+        '409':
+          description: This node is not an active member with its install committed (`not-ready`).
+  /v1/control/manage/status:
+    get:
+      operationId: controlRemoteStatus
+      summary: Read a member's status through an authenticated peer session.
+      description: |
+        A refusal from the target passes through with its status and code:
+        `403 not-granted` (its committed NodePolicy does not grant `status`),
+        `503 not-available` (its policy cannot be read), `404 not-found` (it
+        serves no remote reads).
+      parameters:
+        - name: node
+          in: query
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        '200':
+          description: The target status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/PassedThrough'
+        '503':
+          $ref: '#/components/responses/PassedThrough'
+        '502':
+          $ref: '#/components/responses/Offline'
+  /v1/control/manage/logs:
+    get:
+      operationId: controlRemoteLogs
+      summary: Read or follow a member's supervisor logs.
+      description: |
+        A refusal from the target passes through with its status and code:
+        `403 not-granted` (its committed NodePolicy does not grant `logs`),
+        `503 not-available` (its policy cannot be read), `404 not-found` (it
+        serves no remote reads), `429 too-many-follows` (a fifth follow stream
+        from this node), `400 logs` (a bad query), `502 logs` (its supervisor
+        refused the read, for example a bad query) and `503 logs-unavailable`
+        (its supervisor cannot be reached).
+      parameters:
+        - name: node
+          in: query
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 64}
+        - name: program
+          in: query
+          schema: {type: string}
+        - name: instance
+          in: query
+          schema: {type: string}
+        - name: since
+          in: query
+          schema: {type: string}
+        - name: tail
+          in: query
+          schema: {type: integer}
+        - name: follow
+          in: query
+          schema: {type: boolean}
+      responses:
+        '200':
+          description: Log text. A follow closes when the target withdraws access.
+          content:
+            text/plain:
+              schema: {type: string}
+        '400':
+          description: "`bad-request`: `node` does not name a member; or `logs` passed through from the target (a bad query)."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/PassedThrough'
+        '429':
+          $ref: '#/components/responses/PassedThrough'
+        '503':
+          $ref: '#/components/responses/PassedThrough'
+        '502':
+          description: "`offline`: no peer channel is available; or `logs` passed through from the target."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/control/endorse:
+    post:
+      operationId: controlEndorse
+      summary: Grant or revoke a local label or ServiceName endorsement.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndorseRequest'
+            example: {subject: server, claim: 'label:site=home'}
+      responses:
+        '200':
+          description: The local endorsement change.
+        '400':
+          description: The subject or claim is invalid.
+        '404':
+          description: No member has that name.
+        '409':
+          description: The node cannot sign.
+        '507':
+          $ref: '#/components/responses/InsufficientStorage'
+
+  /v1/control/rollout/skip:
+    post:
+      operationId: controlRolloutSkip
+      summary: Let one of this node's Rollouts continue past a node.
+      description: |
+        `warren rollout skip`. A wave opens when every key of the earlier
+        waves has healthy evidence for the attempt or is in `skip`; missing
+        evidence (a sleeping laptop, a departed node) stalls it. This signs a
+        new version of the Rollout with the node's key added to `skip`. Only
+        `paused` and `skip` change within an attempt.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RolloutSkipRequest'
+            example: {rollout: web, node: server}
+      responses:
+        '200':
+          description: The new Rollout version.
+        '400':
+          description: The request is invalid.
+        '404':
+          description: No member has that name.
+        '409':
+          description: No such Rollout of this node, or the node cannot sign.
+        '507':
+          $ref: '#/components/responses/InsufficientStorage'
+
+  /v1/control/status:
+    get:
+      operationId: controlStatus
+      summary: What this node is, who it reaches, what it runs.
+      responses:
+        '200':
+          description: The status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+              example:
+                node: laptop
+                key: "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM"
+                mesh: jmvrog2qyvqdjlkr2y2pk2dobzvvxdmf
+                state: active
+                members: 2
+                peers:
+                  - {key: "ed25519:Q0xJbmNvbXBsZXRlRXhhbXBsZUtleUZvckRvY3NPbmx5", name: server, active: true, up: true, labels: {role: server}, offset: 12ms, rtt: 3ms, lastSeen: "2026-12-01T20:00:03Z", clock: ok}
+                links:
+                  ts: {program: tailscale, up: true, name: laptop, address: "100.64.0.10:7778"}
+                routes:
+                  - {link: ts, name: server, address: "100.64.0.11:7778", member: server, status: up}
+                supervisor: systemd
+                programs:
+                  - {name: bench, state: running, since: "2026-12-01T20:00:00Z", supervisor: systemd, instance: i1, pid: 4242, enabled: true, roles: ["service:bench"]}
+                generation: 7
+                staged: 0
+                staleBy: []
+                secrets: []
+                store: {bytes: 20480, limit: 67108864, versions: 31, parked: 0}
+  /v1/control/init:
+    post:
+      operationId: controlInit
+      summary: Start a new mesh with this node as its first member.
+      description: |
+        Signs the genesis endorsement; its uid is the mesh id. The staged
+        objects are then committed. The body may be left out.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitRequest'
+            example: {node: laptop}
+      responses:
+        '201':
+          description: The mesh was made.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mesh, node, key]
+                properties:
+                  mesh: {type: string}
+                  node: {type: string}
+                  key: {type: string}
+              example: {mesh: jmvrog2qyvqdjlkr2y2pk2dobzvvxdmf, node: laptop, key: "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM"}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/control/invites:
+    post:
+      operationId: controlInvite
+      summary: Make an invite code for a new node.
+      description: |
+        The code names the mesh, this node's key and a route to it through one
+        of its links, and carries a one-time secret. The first key that redeems
+        it may redeem it again until it expires. The body may be left out.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteRequest'
+            example: {node: server, ttl: 30m, link: ts}
+      responses:
+        '201':
+          description: The code. It is shown once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code]
+                properties:
+                  code: {type: string}
+              example: {code: "wrn1.eyJtZXNoIjoiam12cm9nMnF5dnFkamxrcjJ5MnBrMmRvYnp2dnhkbWYiLCJjb21wb25lbnQiOiJ0cyIsImFkZHJlc3MiOiIxMDAuNjQuMC4xMDo3Nzc4IiwiaW52aXRlciI6ImVkMjU1MTk6empEV1ZtMCIsInNlY3JldCI6IjAxMjM0NTY3ODlhYmNkZWYifQ"}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/control/join:
+    post:
+      operationId: controlJoin
+      summary: Join an existing mesh, with an invite code or through admission plugins.
+      description: |
+        The call waits up to `wait` (default 2 minutes) for a link. With a
+        code, the node reached must prove the inviter's key and the mesh of
+        the code. Without one, an admission plugin on each side must accept
+        the other. The staged objects are committed after the join. The body
+        may be left out.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRequest'
+            example: {code: "wrn1.eyJtZXNoIjoiam12cm9nMnF5dnFkamxrcjJ5MnBrMmRvYnp2dnhkbWYiLCJjb21wb25lbnQiOiJ0cyIsImFkZHJlc3MiOiIxMDAuNjQuMC4xMDo3Nzc4IiwiaW52aXRlciI6ImVkMjU1MTk6empEV1ZtMCIsInNlY3JldCI6IjAxMjM0NTY3ODlhYmNkZWYifQ", node: server, wait: 1m}
+      responses:
+        '200':
+          description: This node joined.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mesh, node]
+                properties:
+                  mesh: {type: string}
+                  node: {type: string}
+              example: {mesh: jmvrog2qyvqdjlkr2y2pk2dobzvvxdmf, node: server}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/control/leave:
+    post:
+      operationId: controlLeave
+      summary: Leave the mesh and wipe this node's key and state.
+      description: |
+        Publishing freezes, the node signs its Leave and sends it, with the
+        versions it lists, to peers until one answers that it stored them
+        durably. Only then are the programs stopped and the key, database and
+        journal removed; Warren ends and its supervisor starts it again with a
+        new key and no mesh. Without an acknowledgement the answer is `409`
+        and the state is kept: calling again (or a restart) sends the same
+        signed Leave. A node whose key is already known to have left only
+        wipes.
+      responses:
+        '200':
+          description: The node left and its state is wiped.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [left]
+                properties:
+                  left: {type: string}
+              example: {left: "this node left the mesh; its key and state are wiped and Warren restarts with a new key and no mesh"}
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/control/members:
+    get:
+      operationId: controlMembers
+      summary: The keys with a membership path, as this node sees them.
+      responses:
+        '200':
+          description: The members.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [members]
+                properties:
+                  members:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Member'
+              example:
+                members:
+                  - {key: "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM", name: laptop, active: true, left: false}
+  /v1/control/peers:
+    get:
+      operationId: controlPeers
+      summary: The other members, with this node's labels for them and their clocks.
+      responses:
+        '200':
+          description: The peers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [peers]
+                properties:
+                  peers:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Peer'
+              example:
+                peers:
+                  - {key: "ed25519:Q0xJbmNvbXBsZXRlRXhhbXBsZUtleUZvckRvY3NPbmx5", name: server, active: true, up: true, labels: {}, offset: 12ms, rtt: 3ms, lastSeen: "2026-12-01T20:00:03Z", clock: ok}
+  /v1/control/peers/{key}/labels:
+    put:
+      operationId: controlPeerLabels
+      summary: Replace this node's own labels for a member.
+      description: |
+        Local labels are kept in this node's store and are neither signed nor
+        synced. An empty map removes them.
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The member's key, or its name.
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelsRequest'
+            example: {labels: {role: server}}
+      responses:
+        '200':
+          description: The labels were stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key, labels]
+                properties:
+                  key: {type: string}
+                  labels:
+                    type: object
+                    additionalProperties: {type: string}
+              example: {key: "ed25519:Q0xJbmNvbXBsZXRlRXhhbXBsZUtleUZvckRvY3NPbmx5", labels: {role: server}}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/control/clock/reset:
+    post:
+      operationId: controlClockReset
+      summary: Set the clock floor to the wall time.
+      description: |
+        For a node in `clock-ahead`: its clock floor is more than two minutes
+        ahead of the wall clock (the wall clock was stepped back), so it signs
+        nothing. The reset journals a floor equal to the wall time.
+      responses:
+        '200':
+          description: The floor was reset.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [clock]
+                properties:
+                  clock: {type: string}
+              example: {clock: "the clock floor is now the wall time"}
+  /v1/control/objects:
+    get:
+      operationId: controlObjects
+      summary: Read objects.
+      parameters:
+        - name: kind
+          in: query
+          description: Only this kind (any letter case).
+          schema: {type: string}
+        - name: name
+          in: query
+          description: Only this name.
+          schema: {type: string}
+        - name: node
+          in: query
+          description: |
+            Left out: this node's committed objects, or its staged ones while
+            it is in no mesh. A member's name or key: that member's committed
+            objects as this node has them. `*`: every stored version of every
+            kind and signer, requests included.
+          schema: {type: string}
+      responses:
+        '200':
+          description: The objects, by kind, name and signer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [objects]
+                properties:
+                  objects:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/StoredObject'
+              example:
+                objects:
+                  - object:
+                      apiVersion: warren/v1
+                      kind: Program
+                      metadata: {name: bench, scope: "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM", created: "01764582011123456789/00000", uid: q7k2f9aaaaaaaaaaaaaaaaaaaaaaaaaa}
+                      spec: {path: /usr/local/bin/warren-bench, args: [serve]}
+                    digest: "sha256:6052a63225e7eeb4ec1872febde4fd90f03416f33107134f6df250b240963bd6"
+                    signer: "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM"
+                    seq: 12
+        '404':
+          description: >-
+            `no-target`: there is no such member for `node`. Any other
+            failure of the read, a store read error included, is also
+            reported as `404 no-target`, so read `detail` before taking it for
+            a wrong name.
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/control/apply:
+    post:
+      operationId: controlApply
+      summary: Apply objects to this node, or request them on another.
+      description: |
+        Every object is validated before anything is changed: its structure,
+        names, selectors, unknown spec fields, that a role's program exists
+        (or is in the same call), one Service per program, and the socket
+        paths. `Program/warren` is Warren's own and is refused. Without `node`,
+        ServiceName, Distribution and Rollout objects of this node are applied
+        too; with `node`, only node-scoped kinds. The body is at most 8 MiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplyRequest'
+            example:
+              objects:
+                - kind: Program
+                  metadata: {name: bench}
+                  spec: {path: /usr/local/bin/warren-bench, args: [serve]}
+                - kind: Service
+                  metadata: {name: bench, labels: {app: bench}}
+                  spec: {program: bench, protocols: [bench/1], allow: ["bench@*"]}
+      responses:
+        '200':
+          $ref: '#/components/responses/Changes'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '507':
+          $ref: '#/components/responses/InsufficientStorage'
+  /v1/control/delete:
+    post:
+      operationId: controlDelete
+      summary: Delete objects, or everything a key deployed.
+      description: |
+        Give `objects`, or `by`. A delete is a signed tombstone. Without
+        `node`, `objects` may also name this node's own ServiceNames,
+        Secrets, Distributions and Rollouts. `by` (a key, or a member's name) deletes every committed object whose deployer
+        (`warren/by`) is that key: on this node as one generation, on another
+        node as one request per object. Deleting a Distribution makes every
+        node remove what it owns there, unless `orphan` is set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteRequest'
+            example:
+              objects:
+                - {kind: Service, name: bench}
+                - {kind: Program, name: bench}
+      responses:
+        '200':
+          $ref: '#/components/responses/Changes'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '507':
+          $ref: '#/components/responses/InsufficientStorage'
+  /v1/control/gc:
+    post:
+      operationId: controlGC
+      summary: Collect garbage now, as the loop does hourly.
+      description: >-
+        Removes extracted bundles no committed Program or applied (current or
+        pinned) Distribution version names, rewrites this mesh's reference
+        list in <lib>/refs/<mesh>, and collects the artifact store:
+        unreferenced artifacts older than 7 days, then more unreferenced ones,
+        oldest first, while the store is above 5 GiB.
+      responses:
+        '200':
+          description: What was removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bundles, artifacts, kept, bytes]
+                properties:
+                  bundles: {type: array, items: {type: string}}
+                  artifacts: {type: array, items: {type: string}}
+                  kept: {type: integer}
+                  bytes: {type: integer}
+              example: {bundles: [], artifacts: [], kept: 3, bytes: 1048576}
+        '500':
+          description: >-
+            `unavailable`: the collection failed, for example because an
+            extracted bundle's manifest or the supervisor seed could not be
+            read. The collection fails closed and removes nothing that round.
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /v1/control/enabled:
+    post:
+      operationId: controlEnabled
+      summary: Stop or start a Program by changing only its spec.enabled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnabledRequest'
+            example: {program: bench, enabled: false}
+      responses:
+        '200':
+          $ref: '#/components/responses/Changes'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '507':
+          $ref: '#/components/responses/InsufficientStorage'
+  /v1/control/secrets:
+    post:
+      operationId: controlSecret
+      summary: Create or change one of this node's Secrets.
+      description: |
+        This node seals the values: a fresh epoch and data key whenever
+        values are given (or a recipient goes away), the data key sealed to
+        every active member the `nodes` select and to this node. While it
+        runs, the node keeps the recipients equal to the selected members on
+        its own. Values never leave this node in plaintext and are never
+        logged. A `to` entry that names no member is `400 bad-request`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SecretRequest'
+            example: {name: db, to: [server], programs: [bench], data: {password: aHVudGVyMg==}}
+      responses:
+        '200':
+          $ref: '#/components/responses/Changes'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '507':
+          $ref: '#/components/responses/InsufficientStorage'
+  /v1/control/secrets/reveal:
+    post:
+      operationId: controlSecretReveal
+      summary: Decrypt a Secret this node created or was sealed.
+      description: |
+        For the local operator. Values are base64 (standard). The answer
+        carries `Cache-Control: no-store`. `403 not-recipient`: this node's key
+        does not open it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevealRequest'
+            example: {name: db}
+      responses:
+        '200':
+          description: The values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Revealed'
+              example: {name: db, from: "ed25519:tQdqhHSoMtruTdW0BAmDtmI7XzRKylfU1u5Lrz8lnm4", epoch: AAECAwQFBgcICQoLDA0ODw, data: {password: aHVudGVyMg==}}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '403':
+          $ref: '#/components/responses/NotRecipient'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  headers:
+    XWarrenError:
+      description: The error code, the same as `error` in the body.
+      schema:
+        type: string
+  responses:
+    Changes:
+      description: What each object came to, in the order the changes were made.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ChangeList'
+          example:
+            changes:
+              - {kind: Program, name: bench, outcome: committed, digest: "sha256:6052a63225e7eeb4ec1872febde4fd90f03416f33107134f6df250b240963bd6", generation: 8}
+    BadRequest:
+      description: "`bad-request`: a body, header or parameter is not valid. `detail` says which. Applying objects also answers `bad-request` when the node cannot read its own committed state to check the set, so a `detail` that names a store or I/O error is the node's failure, not the caller's. Typed refusals with `500 internal` for such failures are planned."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: "`too-large`: the body is over the limit of this endpoint."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Refused:
+      description: "`refused`: the caller may not do this."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: "`no-target`: there is no such thing."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: "`conflict`: the state of the node does not allow this. A change that fails inside the node for a reason with no code of its own, an internal store failure included, is also answered `conflict`, so read `detail`. Typed refusals with `500 internal` for such failures are planned."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InsufficientStorage:
+      description: "`conflict`: the change would take the store over its limit."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotRecipient:
+      description: "`not-recipient`: this node's key does not open the Secret."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Offline:
+      description: "`offline`: no peer channel to the target is available."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PassedThrough:
+      description: The target's refusal, with its status and code, passed through. The operation's description lists them.
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    BurrowInviteRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token: {type: string, pattern: '^[0-9a-f]{64}$', maxLength: 64}
+        link: {type: string, maxLength: 24}
+        node: {type: string, maxLength: 24}
+        finish: {type: boolean}
+    BurrowProofRequest:
+      type: object
+      additionalProperties: false
+      required: [nonce, target, inviter]
+      properties:
+        nonce: {type: string, pattern: '^[0-9a-f]{64}$', maxLength: 64}
+        target: {type: string, minLength: 1, maxLength: 512}
+        inviter: {type: string, maxLength: 51}
+    Error:
+      description: Every refusal. The code is also in the X-Warren-Error header.
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          description: The code, for example bad-request, too-large, refused, no-target, conflict, not-recipient, not-ready, invite-unavailable, offline, internal, unavailable.
+        detail:
+          type: string
+          description: What is wrong, for people.
+    Status:
+      type: object
+      required: [node, key, mesh, state, members, peers, links, routes, supervisor, programs, generation, staged, staleBy, store]
+      properties:
+        node: {type: string, description: This node's name in the mesh; empty before init or join.}
+        key: {type: string}
+        mesh: {type: string, description: The mesh id; empty before init or join.}
+        state:
+          type: string
+          enum: [no-mesh, active, leaving, left, clock-ahead, not-member, failed]
+          description: |
+            `leaving`: the Leave is signed and waits for a peer's
+            acknowledgement. `left`: this key is known to have left (for
+            example after a restored backup) and `leave` wipes. `clock-ahead`:
+            nothing is signed until the wall clock passes the floor or the
+            clock is reset.
+        detail: {type: string}
+        members: {type: integer, minimum: 0, description: Active members.}
+        peers:
+          type: array
+          items:
+            $ref: '#/components/schemas/Peer'
+        links:
+          type: object
+          description: By Link name.
+          additionalProperties:
+            type: object
+            required: [program, up]
+            properties:
+              program: {type: string}
+              up: {type: boolean}
+              name: {type: string}
+              address: {type: string}
+              capabilities: {type: array, items: {type: string}}
+        routes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Route'
+        supervisor: {type: string, description: The name the registered supervisor gave, or empty.}
+        programs:
+          type: array
+          items:
+            $ref: '#/components/schemas/Program'
+        generation: {type: integer, minimum: 0, description: The newest generation of committed changes.}
+        staged: {type: integer, minimum: 0, description: Objects waiting for init or join to be committed.}
+        staleBy:
+          type: array
+          description: |
+            Committed objects whose deploying key the committed NodePolicy no
+            longer accepts. They keep running; `delete` with `by` removes them.
+          items:
+            $ref: '#/components/schemas/Deployment'
+        nameConflicts:
+          type: object
+          description: Names more than one active member holds; such a name matches nothing.
+          additionalProperties:
+            type: array
+            items: {type: string}
+        stateRegressed: {type: integer, minimum: 0, description: Own versions this node did not know and overrode.}
+        secrets:
+          type: array
+          description: |
+            Every entry of a committed Program's `secrets` and what this node
+            delivers for it. `kept` is an epoch received before the creator
+            lost membership or acceptance; it stays until the entry or the
+            Program goes, or `delete` with `by` names the creator.
+          items:
+            $ref: '#/components/schemas/SecretStatus'
+        guards:
+          type: array
+          description: |
+            Open lockout guards: remote generations that touched plugin roles,
+            NodePolicy or Programs filling plugin roles, waiting to become
+            ready or for their principal's confirm. Remote commits are held
+            meanwhile.
+          items:
+            type: object
+            required: [id, attempt, kind, subject, subjectKind, state]
+            properties:
+              id: {type: integer}
+              attempt: {type: string}
+              kind: {type: string, enum: [change, self-update]}
+              subject: {type: string}
+              subjectKind: {type: string, enum: [request, distribution]}
+              state: {type: string, enum: [committed, ready, confirmed, rolled-back]}
+              reason: {type: string}
+              readyAt: {type: string}
+              confirmDeadline: {type: string}
+        store:
+          type: object
+          required: [bytes, limit, versions, parked]
+          properties:
+            bytes: {type: integer}
+            limit: {type: integer}
+            versions: {type: integer}
+            parked: {type: integer}
+    SecretStatus:
+      type: object
+      required: [program, secret, from, as, onChange, state]
+      properties:
+        program: {type: string}
+        secret: {type: string}
+        from: {type: string}
+        as: {type: string, enum: [file, api, env]}
+        onChange: {type: string, enum: [restart, notify]}
+        state: {type: string, enum: [delivered, kept, unavailable, refused, undecryptable, write-failed]}
+        reason: {type: string}
+        epoch: {type: string}
+    SecretRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string, maxLength: 63}
+        nodes:
+          type: array
+          description: Restricted node selectors (keys or endorsed claims; platform only narrows).
+          items: {}
+        to:
+          type: array
+          maxItems: 256
+          description: Member names or keys; resolved to one selector with their keys.
+          items: {type: string, maxLength: 324}
+        endorsed:
+          type: array
+          maxItems: 256
+          description: Claims (member, ServiceName:<uid>, label:<k>=<v>); one selector each.
+          items: {type: string, maxLength: 324}
+        programs:
+          type: array
+          maxItems: 256
+          description: Programs the Secret may be delivered to. Left out keeps the current list.
+          items: {type: string}
+        data:
+          type: object
+          maxProperties: 256
+          description: Values, base64 (standard). Left out keeps the current values; given, they are a new epoch with a fresh data key.
+          additionalProperties: {type: string, contentEncoding: base64}
+    RevealRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string, maxLength: 63}
+        from: {type: string, maxLength: 64, description: The creator, a member name or key; empty is this node.}
+    Revealed:
+      type: object
+      required: [name, from, epoch, data]
+      properties:
+        name: {type: string}
+        from: {type: string}
+        epoch: {type: string}
+        data: {type: object, additionalProperties: {type: string, contentEncoding: base64}}
+    Route:
+      type: object
+      required: [link, name, address, status]
+      properties:
+        link: {type: string}
+        name: {type: string}
+        address: {type: string}
+        member: {type: string, description: The name of the member the route led to.}
+        status:
+          type: string
+          enum: ["", up, no warren, not member, self, lost]
+    Member:
+      type: object
+      required: [key, name, active, left]
+      properties:
+        key: {type: string}
+        name: {type: string, description: Empty for a key without a name, or with a name another active member also holds.}
+        active: {type: boolean}
+        left: {type: boolean}
+    Peer:
+      type: object
+      required: [key, name, active, up, labels]
+      properties:
+        key: {type: string}
+        name: {type: string}
+        active: {type: boolean}
+        left: {type: boolean}
+        up: {type: boolean, description: A peer session is up, in either dialling direction.}
+        labels:
+          type: object
+          description: This node's own labels for the key.
+          additionalProperties: {type: string}
+        offset: {type: string, description: "The peer's clock minus this node's, as last measured during sync. Diagnostics only."}
+        rtt: {type: string}
+        lastSeen: {type: string}
+        clock:
+          type: string
+          enum: [ok, warning, error]
+          description: "`warning` from 2 s of offset, `error` from 30 s."
+    Program:
+      type: object
+      required: [name, state, enabled]
+      properties:
+        name: {type: string}
+        state:
+          type: string
+          description: |
+            What the supervisor reports (`starting`, `running`, `stopped`,
+            `failed`), or `pending` (no supervisor report for this spec yet),
+            `waiting-artifact`, `external` (an ExternalProgram), or `failed`
+            with `detail` for a Program that cannot be handed to the supervisor.
+        since: {type: string}
+        detail: {type: string}
+        supervisor: {type: string}
+        instance: {type: string}
+        pid: {type: integer}
+        restarts: {type: integer}
+        lastExit:
+          type: [object, "null"]
+          properties:
+            code: {type: integer}
+            signal: {type: string}
+            at: {type: string}
+        enabled: {type: boolean}
+        external: {type: boolean}
+        roles:
+          type: array
+          description: "The roles the program fills, as `service:<name>`, `link:<name>`, `admission:<name>`, `supervisor:<name>`, `store:<name>`."
+          items: {type: string}
+        instances:
+          type: array
+          items:
+            type: object
+            properties:
+              program: {type: string}
+              instance: {type: string}
+              state: {type: string}
+              current: {type: boolean}
+              pid: {type: integer}
+              since: {type: string}
+              restarts: {type: integer}
+              digest: {type: string}
+              problem:
+                type: string
+                description: "Warren's refusal of this instance's registration (the full text; the mesh Status carries only the code `register-refused`)."
+    Deployment:
+      type: object
+      required: [identity, digest, uid, by]
+      properties:
+        identity:
+          type: object
+          properties:
+            Kind: {type: string}
+            Scope: {type: string}
+            Name: {type: string}
+        digest: {type: string}
+        uid: {type: string}
+        by: {type: string, description: The key that deployed the object.}
+    StoredObject:
+      type: object
+      required: [object]
+      properties:
+        object:
+          type: object
+          description: The object as signed (or as staged).
+        digest: {type: string}
+        signer: {type: string}
+        seq: {type: integer}
+        staged: {type: boolean}
+        request: {type: boolean, description: A request (signed by another key than the target), not committed state.}
+        local: {type: boolean, description: "This node's own object as its operator applied it: staged, or committed by this node with no other author (`warren/by`), request or bundle. `warren add` changes only these."}
+    ChangeList:
+      type: object
+      required: [changes]
+      properties:
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Change'
+        stopped:
+          type: string
+          description: Why the change ended before every object was done; the changes listed before it stand.
+    Change:
+      type: object
+      required: [kind, name, outcome]
+      properties:
+        kind: {type: string}
+        name: {type: string}
+        outcome:
+          type: string
+          description: |
+            `committed`, `staged` (this node is in no mesh yet), `unchanged`,
+            or for a change on another node that node's decision: `committed`,
+            `stale-base`, `not-accepted`, `unknown-field`, `uid-mismatch`,
+            `expired`, `guard-unavailable`,
+            `superseded`, `held`, `waiting-for-signer`, or `undecided` when no
+            decision arrived.
+        reason: {type: string}
+        digest: {type: string, description: The committed version, or the request sent.}
+        generation: {type: integer}
+        guard:
+          type: string
+          enum: [committed, ready, confirmed, rolled-back]
+          description: |
+            For a change on another node that committed under a lockout
+            guard: `confirmed` (this node's Warren confirmed it over a fresh
+            pipe), `rolled-back`, or still `committed` or `ready` when the
+            wait ended.
+    RolloutSkipRequest:
+      type: object
+      additionalProperties: false
+      required: [rollout, node]
+      properties:
+        rollout: {type: string, maxLength: 63, description: The Rollout's name (its Distribution's).}
+        node: {type: string, maxLength: 64, description: A member name or a key (a departed node by key).}
+    InitRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        node:
+          type: string
+          maxLength: 24
+          description: This node's name, a DNS label. Left out, a link's own name, then the host name.
+    InviteRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        node:
+          type: string
+          maxLength: 24
+          description: The name the new node must take. Left out, it chooses its own.
+        link:
+          type: string
+          maxLength: 24
+          description: The Link whose route goes in the code. Left out, the only link that is up and advertises an address; with several, the answer is 409 conflict and names the links that advertise an address; with none, it names the links that are up. The caller can then set this field.
+        ttl:
+          type: string
+          maxLength: 32
+          description: How long the code is valid, 1m to 24h. Default 15m.
+    JoinRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        code: {type: string, maxLength: 4096}
+        node:
+          type: string
+          maxLength: 24
+          description: This node's name. Left out, the invite's, then its link's own name.
+        wait: {type: string, maxLength: 32}
+        link: {type: string, maxLength: 24}
+        address: {type: string, maxLength: 512}
+        keepRoute: {type: boolean}
+    LabelsRequest:
+      type: object
+      additionalProperties: false
+      required: [labels]
+      properties:
+        labels:
+          type: object
+          maxProperties: 64
+          additionalProperties: {type: string}
+
+    EndorseRequest:
+      type: object
+      additionalProperties: false
+      required: [subject, claim]
+      properties:
+        subject: {type: string, minLength: 1, maxLength: 64}
+        claim: {type: string, minLength: 1, maxLength: 324}
+        revoke: {type: boolean}
+    Manifest:
+      description: An object as an operator writes it. Warren computes scope, created, uid and owners.
+      type: object
+      additionalProperties: false
+      required: [kind, metadata]
+      properties:
+        apiVersion:
+          type: string
+          description: "`warren/v1`, or `plugin.warren/v1` for Link, Admission, Supervisor and StoreAccess. Left out, the kind's group."
+        kind:
+          type: string
+          enum: [Program, ExternalProgram, Service, Child, Link, Admission, Supervisor, StoreAccess, Node, NodePolicy, ServiceName, Distribution, Rollout]
+        metadata:
+          type: object
+          additionalProperties: false
+          required: [name]
+          properties:
+            name: {type: string, maxLength: 63}
+            scope: {type: string, description: The target's key; may be left out.}
+            labels:
+              type: [object, "null"]
+              additionalProperties: {type: string}
+            annotations:
+              type: [object, "null"]
+              description: The `warren/` prefix is reserved (`warren/guard` excepted).
+              additionalProperties: {type: string}
+        spec:
+          type: [object, "null"]
+          description: The kind's spec. A field the kind does not have is refused.
+    ApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [objects]
+      properties:
+        node:
+          type: string
+          maxLength: 64
+          description: A member's name or key. Left out, this node.
+        objects:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/Manifest'
+    DeleteRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        node: {type: string, maxLength: 64}
+        objects:
+          type: array
+          maxItems: 256
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, name]
+            properties:
+              kind: {type: string}
+              name: {type: string, maxLength: 63}
+        by:
+          type: string
+          maxLength: 64
+          description: A key, or a member's name.
+        orphan:
+          type: boolean
+          description: Delete Distributions (only) with warren/orphan, so nodes keep what they own.
+    EnabledRequest:
+      type: object
+      additionalProperties: false
+      required: [program, enabled]
+      properties:
+        node: {type: string, maxLength: 64}
+        program: {type: string, maxLength: 24}
+        enabled: {type: boolean}

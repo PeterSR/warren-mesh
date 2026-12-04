@@ -1,0 +1,24 @@
+/warren
+/warren-*
+!/warren-*/
+/bin/
+/testlint
+/layerlint
+/dist/
+/cmd/*/warren
+/cmd/*/warren-*
+!/cmd/*/warren-*.warren.yaml
+
+# Test and coverage output
+*.test
+*.out
+*.prof
+coverage.*
+cover.html
+
+# Editors and operating systems
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~

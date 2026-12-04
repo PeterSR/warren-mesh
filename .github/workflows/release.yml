@@ -1,0 +1,179 @@
+# Publishes a draft release when a v* tag is pushed: tests, goreleaser builds, then minisign signing.
+# The process, the keys and the repository settings are described in RELEASING.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+
+  release:
+    needs: [test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the draft release and its assets
+      id-token: write # keyless signing and attestations
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # A fixed Go, so a release can be rebuilt bit for bit. Raise it with each Go patch release.
+          go-version: "1.26.11"
+          # A release is built from a clean module and build cache.
+          cache: false
+      - name: check the tag
+        run: |
+          # Semantic Versioning 2.0.0, with an optional prerelease and no build metadata.
+          id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          if ! printf '%s' "$GITHUB_REF_NAME" | grep -Eq "^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-$id(\.$id)*)?\$"; then
+            echo "::error::$GITHUB_REF_NAME is not a version tag such as v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+      - name: trusted release keys
+        # WARREN_RELEASE_TRUSTED_INDEXES selects WARREN_RELEASE_PUBLIC_KEY_<n>; the signing key
+        # must be among them. Public keys are repository variables, not secrets.
+        env:
+          VARS_JSON: ${{ toJSON(vars) }}
+          SIGNING_INDEX: ${{ vars.WARREN_RELEASE_SIGNING_INDEX }}
+        run: |
+          # scripts/release/keys refuses any value with a character outside a strict set
+          # (no newline, CR or space), so this one line cannot add others.
+          keys=$(go run ./scripts/release/keys --signing-index "$SIGNING_INDEX")
+          printf 'WARREN_RELEASE_KEYS=%s\n' "$keys" >> "$GITHUB_ENV"
+      - name: release notes from CHANGELOG.md
+        run: go run ./scripts/changelog "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+      - name: the version in the code is the tag's
+        # The binaries report sdk/version.Version, so a tag on a commit
+        # that still has the old one would ship binaries that name it.
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          got="$(go run ./cmd/warren version)"
+          if [ "$got" != "$want" ]; then
+            echo "::error::the tag $GITHUB_REF_NAME says $want, but warren version says $got; set Version in sdk/version/version.go"
+            exit 1
+          fi
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.2
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.52.0
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.18.2
+          args: release --clean --release-notes ${{ runner.temp }}/notes.md
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: warren trusts the release keys
+        # The keys warren reports must be exactly the trusted ones.
+        env:
+          VARS_JSON: ${{ toJSON(vars) }}
+        run: |
+          warren=$(jq -r '.[] | select(.type == "Binary" and .name == "warren-linux-amd64") | .path' dist/artifacts.json)
+          go run ./scripts/release/keys --check "$warren"
+      - name: the install script installs this release
+        # site/install.sh is served from main and downloads the latest release by asset name,
+        # so it runs here against the files just built, signature check included. dist/ keeps
+        # each binary in its build directory, so the files are first laid out as the release
+        # names them.
+        run: |
+          files="$RUNNER_TEMP/release-files"
+          mkdir -p "$files"
+          jq -r '.[] | select(.type == "Binary") | "\(.path)\t\(.name)"' dist/artifacts.json |
+            while IFS="$(printf '\t')" read -r path name; do cp "$path" "$files/$name"; done
+          cp dist/checksums.txt dist/checksums.txt.sigstore.json "$files/"
+          (cd "$files" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &)
+          sleep 1
+          bin="$RUNNER_TEMP/install-check"
+          WARREN_BASE_URL=http://127.0.0.1:8765 WARREN_BIN_DIR="$bin" WARREN_REQUIRE_SIGNATURE=1 sh site/install.sh
+          test "$("$bin/warren" version)" = "${GITHUB_REF_NAME#v}"
+      - name: attest the binaries
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+
+  sign:
+    needs: [release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The environment holds WARREN_RELEASE_PRIVATE_KEY_<n>, waits for its reviewer and admits
+    # only v* tags.
+    environment: release
+    permissions:
+      contents: write # read the draft release and add assets to it
+      id-token: write # attestations
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The signing scripts are Go programs. The same fixed Go as the release job.
+          go-version: "1.26.11"
+          cache: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.2
+      - name: download and check the release binaries
+        # The binaries come from the draft the release job made; its cosign-signed checksums,
+        # by this workflow on this tag, must hold for every one of them.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bins="$RUNNER_TEMP/bins"
+          mkdir -p "$bins"
+          # Every asset: checksums.txt lists them all, and a narrower pattern can miss one
+          # (warren.exe-windows-amd64.sbom.json once did), which fails the check below.
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$bins"
+          cosign verify-blob "$bins/checksums.txt" --bundle "$bins/checksums.txt.sigstore.json" \
+            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          (cd "$bins" && sha256sum -c --strict checksums.txt)
+          chmod +x "$bins/warren-linux-amd64"
+      - name: sign the presets and bundles
+        # The released warren signs, then verifies every signature with only the keys built into
+        # it, so a signing key this release does not trust fails here.
+        env:
+          RELEASE_KEY: ${{ secrets[format('WARREN_RELEASE_PRIVATE_KEY_{0}', vars.WARREN_RELEASE_SIGNING_INDEX)] }}
+          VARS_JSON: ${{ toJSON(vars) }}
+          SIGNING_INDEX: ${{ vars.WARREN_RELEASE_SIGNING_INDEX }}
+        run: |
+          set -eu
+          # The key goes to a private file before anything else runs, and
+          # leaves the environment, so no child process inherits it.
+          key="$RUNNER_TEMP/release.key"
+          trap 'rm -f "$key"' EXIT
+          if [ -z "$RELEASE_KEY" ]; then
+            echo "::error::the release environment has no private key for WARREN_RELEASE_SIGNING_INDEX"
+            exit 1
+          fi
+          (umask 077 && printf '%s\n' "$RELEASE_KEY" > "$key")
+          unset RELEASE_KEY
+          go run ./scripts/release/keys --signing-index "$SIGNING_INDEX" > /dev/null
+          bins="$RUNNER_TEMP/bins"
+          go run ./scripts/release/sign "$bins/warren-linux-amd64" "$bins" "${GITHUB_REF_NAME#v}" "$key" "$RUNNER_TEMP/signed"
+      - name: add them to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP"/signed/*
+      - name: attest the presets and bundles
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/signed/*

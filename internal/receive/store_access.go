@@ -1,0 +1,199 @@
+package receive
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/store"
+)
+
+var ErrStoreAccess = errors.New("store access is not granted")
+
+// StoreRole identifies the committed grant behind one program's store.sock.
+type StoreRole struct {
+	Name, UID, Program string
+}
+
+type storeAccess struct {
+	Program         string
+	Read, Write     []string
+	Apply, Children bool
+}
+
+func (e *Engine) storeGrant(role StoreRole) (storeAccess, error) {
+	var grant storeAccess
+	if e.fault != nil {
+		return grant, e.fault
+	}
+	if e.departure != "" || !e.view.Active(e.Self()) {
+		return grant, ErrStoreAccess
+	}
+	v, err := e.committedVersion(object.KindStoreAccess, role.Name)
+	if err != nil {
+		return grant, err
+	}
+	if v == nil || v.Object.Metadata.UID != role.UID || object.UnknownFields(&v.Object) != nil {
+		return grant, ErrStoreAccess
+	}
+	if err := json.Unmarshal(v.Object.Spec, &grant); err != nil {
+		return grant, err
+	}
+	if grant.Program != role.Program {
+		return grant, ErrStoreAccess
+	}
+	for _, kind := range []string{object.KindProgram, object.KindExternalProgram} {
+		v, err := e.committedVersion(kind, role.Program)
+		if err != nil {
+			return grant, err
+		}
+		if v != nil {
+			return grant, nil
+		}
+	}
+	return grant, ErrStoreAccess
+}
+
+func (e *Engine) committedVersion(kind, name string) (*object.Version, error) {
+	id := object.Identity{Kind: kind, Name: name, Scope: e.Self()}
+	row, err := e.db.Committed(id.Key())
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	v, err := e.db.Blob(row.Digest)
+	if err == nil && v.Deleted {
+		return nil, nil
+	}
+	return v, err
+}
+
+// StoreView is the current view of live objects for this role. The signal
+// is obtained in the same critical section, so watches cannot miss a change.
+func (e *Engine) StoreView(role StoreRole, kind, scope string) ([]*object.Version, <-chan struct{}, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	grant, err := e.storeGrant(role)
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []*object.Version
+	kinds := slices.Clone(grant.Read)
+	slices.Sort(kinds)
+	for _, k := range slices.Compact(kinds) {
+		if kind != "" && kind != k {
+			continue
+		}
+		rows, err := e.db.ByKind(k)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, row := range rows {
+			if row.Tomb || (scope != "" && scope != row.Signer) ||
+				(object.NodeScoped(k) && row.Signer != e.Self()) {
+				continue
+			}
+			v, err := e.db.Blob(row.Digest)
+			if err != nil {
+				return nil, nil, err
+			}
+			visible, err := e.visibleStoreObject(v)
+			if err != nil {
+				return nil, nil, err
+			}
+			if visible {
+				out = append(out, v)
+			}
+		}
+	}
+	return out, e.changed, nil
+}
+
+func (e *Engine) visibleStoreObject(v *object.Version) (bool, error) {
+	switch v.Role() {
+	case object.RoleCommitted:
+		current, err := e.committedVersion(v.Object.Kind, v.Object.Metadata.Name)
+		return err == nil && current != nil && v.Digest == current.Digest, err
+	case object.RoleWish:
+		return e.view.Allows(v) && object.UnknownFields(&v.Object) == nil, nil
+	case object.RoleFact:
+		if v.Object.Kind == object.KindLeave {
+			return e.view.Reachable(v.Signer) && !e.departures[v.Signer].Equivocated, nil
+		}
+		if !e.view.Allows(v) {
+			return false, nil
+		}
+		if v.Object.Kind == object.KindEndorsement {
+			body, err := v.EndorsementBody()
+			if err != nil {
+				return false, err
+			}
+			if decided, err := e.db.ExpiryDecided(v.Digest.String()); decided || err != nil {
+				return false, err
+			}
+			if uid, ok := strings.CutPrefix(body.Claim, "ServiceName:"); ok {
+				owner, err := e.serviceNameClaim(v.Signer, uid)
+				return owner.UID != "" && slices.Contains(v.Object.Metadata.Owners, owner), err
+			}
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// StoreCanApply checks the permission separately from distribution apply,
+// whose implementation is supplied by the bundle reconciler.
+func (e *Engine) StoreCanApply(role StoreRole) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	grant, err := e.storeGrant(role)
+	if err == nil && !grant.Apply {
+		err = ErrStoreAccess
+	}
+	return err
+}
+
+func (e *Engine) StorePublish(role StoreRole, o object.Object, deleted bool) (*object.Version, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	grant, err := e.storeGrant(role)
+	if err != nil {
+		return nil, err
+	}
+	if o.Metadata.Scope != e.Self() {
+		return nil, ErrStoreAccess
+	}
+	switch o.Kind {
+	case object.KindStatus:
+		name, err := object.ParseStatusName(o.Metadata.Name)
+		if err != nil || deleted || name.Program != role.Program || !slices.Contains(grant.Write, object.KindStatus) {
+			return nil, ErrStoreAccess
+		}
+	case object.KindChild:
+		if !grant.Children {
+			return nil, ErrStoreAccess
+		}
+		current, err := e.committedVersion(object.KindChild, o.Metadata.Name)
+		if err != nil {
+			return nil, err
+		}
+		// A program only changes the Children it made itself: those made
+		// by an operator or another program are not its to rewrite.
+		if current != nil && current.Object.Metadata.Annotations[object.AnnBy] != "local:"+role.Program {
+			return nil, ErrStoreAccess
+		}
+		if deleted && current == nil {
+			return nil, store.ErrNotFound
+		}
+	default:
+		return nil, ErrStoreAccess
+	}
+	if err := e.canSign(); err != nil {
+		return nil, err
+	}
+	return e.publishAs(o, deleted, "local:"+role.Program)
+}

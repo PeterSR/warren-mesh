@@ -1,0 +1,219 @@
+openapi: 3.1.0
+info:
+  title: Warren link plugin dial socket (dial.sock)
+  version: "1"
+  summary: How Warren asks a link plugin for a channel.
+  description: |
+    Served by the link plugin on `dial.sock`, beside `link.sock` in the
+    program directory; the plugin listens on it before it reports routes.
+    Warren is the client. The prose is in docs/link-api.md.
+
+    The request is HTTP `CONNECT`, which OpenAPI 3.1 has no operation for, so
+    it is written as the `x-connect` entry of the path item (and the tests read
+    it from there). The path is the address: the plugin accepts any address
+    Warren gives it, also one it did not list.
+
+    The request has no body. After `200` the connection is raw bytes to the
+    remote end in both directions. Warren bounds the whole exchange with a
+    30 second deadline; the plugin should give up on its own dial sooner (10
+    seconds by default in sdk/link, which the plugins that ship use).
+
+    A plugin that advertises the `bootstrap` capability on its routes request
+    also serves the two /v1/bootstrap operations here (sdk/link/bootstrap).
+    The plugin tells them from a CONNECT by the request line.
+servers:
+  - url: http://warren
+    description: The unix socket dial.sock, served by the plugin.
+paths:
+  /{address}:
+    x-connect:
+      operationId: dialConnect
+      summary: Open a channel to the address, a network address the plugin understands.
+      description: "`CONNECT <address> HTTP/1.1` with `Host: <address>`."
+      parameters:
+        - name: address
+          in: path
+          required: true
+          description: Opaque to Warren; 1 to 512 bytes, without spaces or control characters (Warren refuses such an address before it connects).
+          schema: {type: string, minLength: 1, maxLength: 512}
+      responses:
+        '200':
+          description: The plugin reached the address. The connection is now raw bytes both ways.
+        '400':
+          description: "`bad-request`: the request is not a CONNECT (or a bootstrap request, when the plugin serves bootstrap)."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: bad-request, detail: "want CONNECT <address>"}
+        '502':
+          description: "`not-sent`: nothing reached the other end."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: not-sent, detail: connection refused}
+        '504':
+          description: "`not-sent` after a timeout."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/bootstrap/probe:
+    post:
+      operationId: bootstrapProbe
+      summary: Probe a target through a link advertising bootstrap.
+      description: The link assigns meaning to the target. The body is at most 4096 bytes; the probe gets at most 30 seconds.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              required: [target]
+              properties:
+                target: {type: string, minLength: 1, maxLength: 512, description: Without NUL, CR or LF.}
+            example: {target: operator@host.example}
+      responses:
+        '200':
+          description: The target OS and architecture.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [platform]
+                properties:
+                  platform: {type: string, pattern: '^[a-z0-9_]+/[a-z0-9_]+$'}
+              example: {platform: linux/amd64}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '502':
+          description: "`probe-failed`: the platform could not be determined."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: probe-failed, detail: bootstrap platform probe failed}
+  /v1/bootstrap/run:
+    post:
+      operationId: bootstrapRun
+      summary: Upload verified files and run a command on the target.
+      description: |
+        Send the JSON `request` part first (at most 128 KiB), then the
+        uncompressed `archive` tar part with exactly the listed regular files
+        and nothing after its terminator but zero padding; no other part.
+        Paths are flat, lowercase, portable names: besides the pattern, a path
+        must not end in a dot or be a Windows device name (con, prn, aux, nul,
+        com0 to com9, lpt0 to lpt9, also with an extension), and is listed
+        once. Each mode and SHA256 must match the JSON metadata. Archive file
+        data is limited to 1 GiB. If set, stdinFile names an uploaded file
+        other than the command, up to 64 KiB, delivered as command input. The
+        first command element names an uploaded file of mode 448 (0700). The
+        command gets at most 10 minutes.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [request, archive]
+              properties:
+                request:
+                  $ref: '#/components/schemas/BootstrapRun'
+                archive:
+                  type: string
+                  format: binary
+            encoding:
+              request: {contentType: application/json}
+              archive: {contentType: application/x-tar}
+      responses:
+        '200':
+          description: |
+            Streams command output. The X-Warren-Bootstrap-Exit trailer is
+            ok or failed. A missing trailer means the reply was interrupted.
+          headers:
+            Trailer:
+              schema: {type: string, const: X-Warren-Bootstrap-Exit}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+components:
+  headers:
+    XWarrenError:
+      description: The error code, the same as `error` in the body.
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: "`bad-request`: a body, header or parameter is not valid. `detail` says which."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: "`too-large`: the body is over the limit of this endpoint."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    BootstrapRun:
+      type: object
+      additionalProperties: true
+      required: [target, files, command]
+      properties:
+        target: {type: string, minLength: 1, maxLength: 512}
+        files:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            type: object
+            additionalProperties: true
+            required: [path, sha256, mode]
+            properties:
+              path: {type: string, pattern: '^[a-z0-9]([a-z0-9._-]{0,98}[a-z0-9_-])?$'}
+              sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+              mode: {type: integer, enum: [384, 448]}
+        command:
+          type: array
+          minItems: 1
+          maxItems: 128
+          items: {type: string, maxLength: 4096, pattern: '^[ -~]*$', description: Printable ASCII only.}
+        stdinFile: {type: string, maxLength: 100, description: The path of an uploaded file other than the command.}
+    Error:
+      description: Every refusal. The code is also in the X-Warren-Error header.
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          description: "The code: bad-request, too-large, not-sent or probe-failed."
+        detail:
+          type: string
+          description: What is wrong, for people.

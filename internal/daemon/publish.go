@@ -1,0 +1,249 @@
+package daemon
+
+import (
+	"encoding/json"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/receive"
+	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/version"
+)
+
+// Status facts this node publishes about itself:
+// `program.<name>` for every Program, at most once per 10 s with changes
+// coalesced, and `node.summary` whenever it changes. Status is signed like
+// every object but not journaled. What is retired is the owners' to say
+// (status_owners.go), not a memory of what was published here.
+
+// programStatusInterval is the least time between two published versions of
+// one program's Status.
+var programStatusInterval = 10 * time.Second
+
+// maxSummaryList bounds each list in node.summary; the body stays far below
+// 128 KiB and says how many entries it left out.
+const maxSummaryList = 200
+
+type published struct {
+	body string
+	at   time.Time
+}
+
+// ProgramStatus is a program as `warren status` and `Status/<self>/program.<name>`
+// show it. The Status body carries the same fields.
+type ProgramStatus struct {
+	Name       string              `json:"name,omitempty"`
+	State      string              `json:"state"`
+	Since      string              `json:"since,omitempty"`
+	Detail     string              `json:"detail,omitempty"`
+	Supervisor string              `json:"supervisor,omitempty"`
+	Instance   string              `json:"instance,omitempty"`
+	PID        int                 `json:"pid,omitempty"`
+	Restarts   int                 `json:"restarts,omitempty"`
+	LastExit   *supervisor.Exit    `json:"lastExit,omitempty"`
+	Enabled    bool                `json:"enabled"`
+	External   bool                `json:"external,omitempty"`
+	Roles      []string            `json:"roles,omitempty"`
+	Instances  []supervisor.Status `json:"instances,omitempty"`
+}
+
+// Programs is every reconciled program with its status, by name.
+func (d *Daemon) Programs() []ProgramStatus {
+	st := d.sup.Status()
+	instances := d.sup.Instances()
+	sup := d.sup.Supervisor()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := []ProgramStatus{}
+	for _, p := range d.programs {
+		ps := ProgramStatus{Name: p.Name, Enabled: p.Enabled, External: p.External, Roles: p.Roles}
+		for _, instance := range instances {
+			if instance.ID == p.Name && instance.Instance != "" {
+				instance.Launch = ""
+				ps.Instances = append(ps.Instances, instance)
+			}
+		}
+		slices.SortFunc(ps.Instances, func(a, b supervisor.Status) int { return strings.Compare(a.Instance, b.Instance) })
+		s, reported := st[p.Name]
+		switch {
+		case p.Name == "warren" && d.managed != nil:
+			ps.State, ps.Supervisor, ps.Instance, ps.PID = supervisor.StateRunning, sup, "i1", os.Getpid()
+		case p.External:
+			ps.State = "external"
+		case p.Problem == "waiting-artifact":
+			ps.State = "waiting-artifact"
+		case p.Problem != "":
+			ps.State, ps.Detail = "failed", p.Problem
+		case sup == "":
+			ps.State, ps.Detail = "pending", "no supervisor is connected"
+		case !reported || s.Spec != p.Digest:
+			ps.State = "pending"
+		default:
+			ps.State, ps.Supervisor, ps.Instance = s.State, sup, s.Instance
+			ps.PID, ps.Restarts, ps.LastExit = s.PID, s.Restarts, s.LastExit
+			if s.Error != "" {
+				ps.Detail = s.Error
+			} else if s.State != supervisor.StateRunning && s.LastExit != nil {
+				ps.Detail = s.LastExit.Reason
+			}
+			if !s.Since.IsZero() {
+				ps.Since = s.Since.UTC().Format(time.RFC3339)
+			}
+		}
+		out = append(out, ps)
+	}
+	slices.SortFunc(out, func(a, b ProgramStatus) int {
+		if a.Name < b.Name {
+			return -1
+		}
+		return 1
+	})
+	return out
+}
+
+func statusObject(self, name string, body any) object.Object {
+	raw, _ := json.Marshal(body)
+	return object.Object{APIVersion: object.GroupWarren, Kind: object.KindStatus,
+		Metadata: object.Metadata{Scope: self, Name: name}, Body: raw}
+}
+
+// publish signs the Status facts that changed. It is called from the
+// daemon's loop only.
+func (d *Daemon) publish() {
+	e := d.node.Engine()
+	st := e.State()
+	if st.Mesh == "" || st.Departing || st.ClockAhead || !st.Members.Active(d.node.Self()) {
+		return
+	}
+	now := time.Now()
+	self := d.node.Self()
+	live := map[string]bool{}
+	for _, ps := range d.Programs() {
+		name := "program." + ps.Name
+		live[name] = true
+		ps.Name, ps.Roles = "", nil
+		ps.PID = 0 // a pid means nothing off this machine
+		for i := range ps.Instances {
+			ps.Instances[i].PID = 0
+			// The full refusal text stays local (control API, logs).
+			if ps.Instances[i].Problem != "" {
+				ps.Instances[i].Problem = "register-refused"
+			}
+		}
+		raw, _ := json.Marshal(ps)
+		d.mu.Lock()
+		last := d.pub[name]
+		d.mu.Unlock()
+		if last.body == string(raw) || now.Sub(last.at) < programStatusInterval {
+			continue
+		}
+		if _, err := e.Publish(statusObject(self, name, ps), false); err != nil {
+			d.log.Debug("publish status", "name", name, "err", err)
+			continue
+		}
+		d.mu.Lock()
+		d.pub[name] = published{string(raw), now}
+		d.mu.Unlock()
+	}
+	// A program that is gone: its Status goes too, as does every other
+	// Status of this node that no owner wants.
+	d.sweepStatus()
+	summary := d.Summary()
+	raw, _ := json.Marshal(summary)
+	d.mu.Lock()
+	same := d.summary == string(raw)
+	d.mu.Unlock()
+	if same {
+		return
+	}
+	if _, err := e.Publish(statusObject(self, "node.summary", summary), false); err != nil {
+		d.log.Debug("publish node.summary", "err", err)
+		return
+	}
+	d.mu.Lock()
+	d.summary = string(raw)
+	d.mu.Unlock()
+}
+
+// Summary is the body of Status `node.summary`: what peers need to know of
+// this node to select it and to see how it is managed.
+type Summary struct {
+	State      string        `json:"state"`
+	Platform   string        `json:"platform"`
+	Version    string        `json:"version"`
+	Links      []SummaryLink `json:"links"`
+	LinksMore  int           `json:"linksOmitted,omitempty"`
+	Generation uint64        `json:"generation"`
+	Policy     SummaryPolicy `json:"policy"`
+	SelfUpdate any           `json:"selfUpdate"`
+}
+
+// SummaryLink is one Link in the summary.
+type SummaryLink struct {
+	Name    string `json:"name"`
+	Program string `json:"program"`
+	Up      bool   `json:"up"`
+	Address string `json:"address,omitempty"`
+}
+
+// SummaryPolicy is the committed NodePolicy's accept rules and the
+// committed objects whose deploying key they no longer accept.
+type SummaryPolicy struct {
+	Accept      []json.RawMessage    `json:"accept"`
+	AcceptMore  int                  `json:"acceptOmitted,omitempty"`
+	StaleBy     []receive.Deployment `json:"staleBy"`
+	StaleByMore int                  `json:"staleByOmitted,omitempty"`
+}
+
+// Summary builds the node summary from the committed state.
+func (d *Daemon) Summary() Summary {
+	s := Summary{State: "running", Platform: runtime.GOOS + "/" + runtime.GOARCH, Version: version.Version,
+		Links: []SummaryLink{}, Policy: SummaryPolicy{Accept: []json.RawMessage{}, StaleBy: []receive.Deployment{}}}
+	s.Generation, _ = d.node.Store().LastGen()
+	d.recMu.Lock()
+	programs := map[string]string{}
+	for id, prog := range d.run.links {
+		programs[id] = prog
+	}
+	d.recMu.Unlock()
+	servers := d.node.Links()
+	for id, prog := range programs {
+		l := SummaryLink{Name: id, Program: prog}
+		if srv := servers[id]; srv != nil {
+			self, up := srv.Up()
+			l.Up, l.Address = up, self.Address
+		}
+		s.Links = append(s.Links, l)
+	}
+	slices.SortFunc(s.Links, func(a, b SummaryLink) int {
+		if a.Name < b.Name {
+			return -1
+		}
+		return 1
+	})
+	if n := len(s.Links) - maxSummaryList; n > 0 {
+		s.Links, s.LinksMore = s.Links[:maxSummaryList], n
+	}
+	if v, err := d.committed(object.KindNodePolicy, object.FixedName); err == nil {
+		var spec struct {
+			Accept []json.RawMessage `json:"accept"`
+		}
+		if json.Unmarshal(v.Object.Spec, &spec) == nil && spec.Accept != nil {
+			s.Policy.Accept = spec.Accept
+		}
+	}
+	if n := len(s.Policy.Accept) - maxSummaryList; n > 0 {
+		s.Policy.Accept, s.Policy.AcceptMore = s.Policy.Accept[:maxSummaryList], n
+	}
+	if stale, err := d.node.Engine().StaleBy(); err == nil && stale != nil {
+		s.Policy.StaleBy = stale
+	}
+	if n := len(s.Policy.StaleBy) - maxSummaryList; n > 0 {
+		s.Policy.StaleBy, s.Policy.StaleByMore = s.Policy.StaleBy[:maxSummaryList], n
+	}
+	return s
+}

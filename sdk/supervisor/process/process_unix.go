@@ -1,0 +1,523 @@
+//go:build unix
+
+package process
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/internal/procobs"
+	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+)
+
+type execBackend struct {
+	dir string
+	mu  sync.Mutex
+	// waiters lets Stop wait for Start's exit recorder before the launch
+	// files are removed, so a late .exit write cannot leak a file.
+	waiters map[string]chan struct{}
+	// born and stopAt use the monotonic clock. A launch helper waits at most
+	// 5s for its lock, so a .stop with no .pid is garbage once 15s have
+	// passed since this process wrote it, or, for one an earlier supervisor
+	// left, since this process started. Wall-clock file times are never used.
+	born   time.Time
+	stopAt map[string]time.Time
+	swept  bool
+}
+
+const helperWindow = 15 * time.Second
+
+// processRecord is what the launch helper records before it execs the
+// program: its pid, its start identity and the boot it runs in (procobs).
+// BootID is empty in a record an earlier version wrote.
+type processRecord struct {
+	PID      int
+	Identity string
+	BootID   string `json:",omitempty"`
+	Since    time.Time
+}
+
+// New is the backend for the mesh of seed. Launch records live in
+// `<state>/exec-launches`.
+func New(seed supervisor.Seed) supervisor.Backend {
+	return &execBackend{dir: filepath.Join(seed.StateDir, "exec-launches"), waiters: map[string]chan struct{}{}, stopAt: map[string]time.Time{}, born: time.Now()}
+}
+
+func (b *execBackend) base(l supervisor.Launch) string { return filepath.Join(b.dir, l.Nonce) }
+
+func processLock(ctx context.Context, base string) (*os.File, error) {
+	return fsutil.LockFile(ctx, base+".lock")
+}
+
+// Start launches l as a new process and returns once it is recorded.
+func (b *execBackend) Start(ctx context.Context, l supervisor.Launch) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := l.Binary.Verify(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(b.dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(l.Log), 0o700); err != nil {
+		return err
+	}
+	log, err := os.OpenFile(l.Log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	base := b.base(l)
+	args := append([]string{LaunchCommand, base, l.Binary.Path, l.Binary.SHA256}, l.Args...)
+	cmd := exec.Command(exe, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.Env = l.Dir, log, log, processEnv(l)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	b.mu.Lock()
+	b.waiters[l.Nonce] = done
+	b.mu.Unlock()
+	go func() {
+		defer func() {
+			b.mu.Lock()
+			delete(b.waiters, l.Nonce)
+			b.mu.Unlock()
+		}()
+		_ = cmd.Wait()
+		if exitRecorded != nil {
+			exitRecorded()
+		}
+		exit := supervisor.Exit{At: time.Now()}
+		status := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		if status.Signaled() {
+			exit.Signal = status.Signal().String()
+		} else {
+			code := cmd.ProcessState.ExitCode()
+			exit.Code = &code
+		}
+		data, _ := json.Marshal(exit)
+		_ = fsutil.WriteAtomic(base+".exit", data, 0o600)
+		close(done)
+	}()
+	// The launcher records identity before exec. Wait for either its
+	// record or exit so a following Inspect cannot mistake a launch in
+	// progress for a failed process.
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(base + ".pid"); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-done:
+			return nil
+		case <-tick.C:
+		}
+	}
+}
+
+// exitRecorded is a test seam: it runs after the exit recorder has reaped
+// a launch and before it writes the status.
+var exitRecorded func()
+
+func processEnv(l supervisor.Launch) []string {
+	env := l.Environment()
+	for _, name := range []string{"PATH", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "TMPDIR", "GOTMPDIR", "LANG"} {
+		if _, ok := env[name]; !ok {
+			if value, ok := os.LookupEnv(name); ok {
+				env[name] = value
+			}
+		}
+	}
+	out := make([]string, 0, len(env))
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+func launchProcess(args []string) error {
+	if len(args) < 3 || !supervisor.ValidNonce(os.Getenv("WARREN_LAUNCH")) ||
+		filepath.Base(args[0]) != os.Getenv("WARREN_LAUNCH") {
+		return errors.New("invalid launch invocation")
+	}
+	base, path, digest := args[0], args[1], args[2]
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lock, err := processLock(ctx, base)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if _, err := os.Stat(base + ".stop"); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("launch was retired")
+	}
+	pid := os.Getpid()
+	identity, err := procobs.Identity(pid)
+	if err != nil {
+		return err
+	}
+	boot, _ := procobs.BootID()
+	raw, err := json.Marshal(processRecord{PID: pid, Identity: identity, BootID: boot, Since: time.Now()})
+	if err != nil {
+		return err
+	}
+	if err := fsutil.WriteAtomic(base+".pid", raw, 0o600); err != nil {
+		return err
+	}
+	return ExecLogged(supervisor.Binary{Path: path, SHA256: digest}, args[3:])
+}
+
+// Inspect finds the process of l, matching its full identity. The verdict
+// is procobs.Observe's (see observe_unix.go): Launching while the launch
+// helper holds the launch lock, Exited from a process handle, and every
+// other read only counts if the process is alive after it.
+func (b *execBackend) Inspect(ctx context.Context, l supervisor.Launch) (supervisor.Process, error) {
+	if err := ctx.Err(); err != nil {
+		return supervisor.Process{}, err
+	}
+	base := b.base(l)
+	record, ok, err := readRecord(base)
+	if err != nil {
+		return supervisor.Process{}, err
+	}
+	if !ok {
+		// Never launched, or the helper ended before it recorded itself
+		// (Start returns only once it has recorded or ended, and then the
+		// exit is written).
+		exit, _ := readExit(base)
+		return supervisor.Process{Exit: exit}, nil
+	}
+	spec := procobs.Spec{PID: record.PID, Start: record.Identity, Boot: record.BootID, LaunchLock: base + ".lock",
+		Image: acceptImage(l.Binary.SHA256), Exit: b.exitStatus(base, l.Nonce)}
+	if record.BootID == "" {
+		// A record from before boot ids were recorded: only the environment
+		// tells a process that took the same pid and start time after a
+		// reboot from the launch's.
+		spec.Env = launchEnv(l)
+	}
+	obs, err := procobs.Observe(ctx, spec)
+	return toProcess(obs, err, record.Since)
+}
+
+// exitRecordWait bounds how long Inspect waits for this supervisor's exit
+// recorder to write the status of a launch it found exited.
+const exitRecordWait = 5 * time.Second
+
+// exitStatus is the status of the launch at base once it has exited. When
+// this supervisor started it, its exit recorder reaps it and only then
+// writes the status: wait for that, so an exit is never reported without
+// its status (an on-failure program that exited 0 would be restarted). For
+// a launch an earlier supervisor started, the status is what that one
+// recorded, or unknown.
+func (b *execBackend) exitStatus(base, nonce string) func(context.Context) (*procobs.Exit, error) {
+	return func(ctx context.Context) (*procobs.Exit, error) {
+		b.mu.Lock()
+		done := b.waiters[nonce]
+		b.mu.Unlock()
+		if done != nil {
+			t := time.NewTimer(exitRecordWait)
+			defer t.Stop()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-t.C:
+				return nil, errors.New("the launch exited and its status is not recorded yet")
+			}
+		}
+		exit, err := readExit(base)
+		if exit == nil || err != nil {
+			return nil, nil
+		}
+		return &procobs.Exit{Code: exit.Code, Signal: exit.Signal, At: exit.At}, nil
+	}
+}
+
+func readRecord(base string) (processRecord, bool, error) {
+	var record processRecord
+	raw, err := os.ReadFile(base + ".pid")
+	if errors.Is(err, os.ErrNotExist) {
+		return record, false, nil
+	}
+	if err != nil {
+		return record, false, err
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return record, false, err
+	}
+	if record.PID <= 1 {
+		return record, false, errors.New("invalid recorded pid")
+	}
+	return record, true, nil
+}
+
+func readExit(base string) (*supervisor.Exit, error) {
+	raw, err := os.ReadFile(base + ".exit")
+	if err != nil {
+		return nil, err
+	}
+	var exit supervisor.Exit
+	if err := json.Unmarshal(raw, &exit); err != nil {
+		return nil, err
+	}
+	return &exit, nil
+}
+
+// openRecord opens a handle on the recorded process of the launch at base.
+// procobs.ErrGone says it has exited (or the record is from an earlier
+// boot).
+func openRecord(base string) (*procobs.Handle, error) {
+	record, ok, err := readRecord(base)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, procobs.ErrGone
+	}
+	if record.BootID != "" {
+		if boot, err := procobs.BootID(); err == nil && boot != record.BootID {
+			return nil, procobs.ErrGone
+		}
+	}
+	return procobs.Open(record.PID, record.Identity)
+}
+
+// Stop ends the process of l, after grace for it to exit on its own.
+func (b *execBackend) Stop(ctx context.Context, l supervisor.Launch, grace time.Duration) error {
+	if !supervisor.ValidNonce(l.Nonce) {
+		return nil
+	}
+	base := b.base(l)
+	if err := os.MkdirAll(b.dir, 0o700); err != nil {
+		return err
+	}
+	b.sweep()
+	b.mu.Lock()
+	_, inFlight := b.waiters[l.Nonce]
+	b.mu.Unlock()
+	if !inFlight && !exists(base+".pid") && !exists(base+".exit") && !exists(base+".lock") && !exists(base+".stop") {
+		// Nothing ever launched under this nonce.
+		return nil
+	}
+	wait, cancel := context.WithTimeout(ctx, stopWait(grace))
+	defer cancel()
+	lock, err := processLock(wait, base)
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	at, known := b.stopAt[l.Nonce]
+	if !known {
+		at = b.born
+	}
+	b.mu.Unlock()
+	stale := time.Since(at) > helperWindow
+	if !exists(base + ".stop") {
+		err = fsutil.WriteAtomic(base+".stop", nil, 0o600)
+		b.mu.Lock()
+		b.stopAt[l.Nonce] = time.Now()
+		b.mu.Unlock()
+		stale = false
+	}
+	lock.Close()
+	if err != nil {
+		return err
+	}
+	proc, err := b.inspectToStop(wait, l)
+	if err != nil {
+		return err
+	}
+	if !proc.Running {
+		return b.finishStop(wait, base, l, stale)
+	}
+	// The launch's process leads its own process group, and the whole
+	// group is signalled. A process that left that group (setsid or
+	// setpgid) is signalled alone, through its handle: its pid and start
+	// time are proven, the group it joined is not the launch's. Members
+	// left in the launch's group are ended by finishStop, which checks each
+	// one.
+	signal := func(sig syscall.Signal) error {
+		h, err := openRecord(base)
+		if errors.Is(err, procobs.ErrGone) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		if err := h.SignalGroup(sig); err != nil && !errors.Is(err, procobs.ErrGone) {
+			return fmt.Errorf("pid %d: %w", h.PID(), err)
+		}
+		return nil
+	}
+	if grace > 0 {
+		_ = signal(syscall.SIGTERM)
+	}
+	deadline := time.Now().Add(grace)
+	for proc.Running {
+		if !time.Now().Before(deadline) {
+			if err := signal(syscall.SIGKILL); err != nil {
+				return err
+			}
+		}
+		select {
+		case <-wait.Done():
+			return wait.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+		proc, err = b.inspectToStop(wait, l)
+		if err != nil {
+			return err
+		}
+	}
+	return b.finishStop(wait, base, l, stale)
+}
+
+// stopWait bounds a stop: grace for the process to end on its own, then
+// 5 seconds to kill it and remove the records. The sum saturates instead of
+// overflowing into a negative timeout.
+func stopWait(grace time.Duration) time.Duration {
+	const extra = 5 * time.Second
+	if grace > math.MaxInt64-extra {
+		return math.MaxInt64
+	}
+	return grace + extra
+}
+
+// inspectToStop is Inspect for Stop: a process of the launch that runs
+// another image than its binary, or whose image cannot be read, is running,
+// to be ended like any other.
+func (b *execBackend) inspectToStop(ctx context.Context, l supervisor.Launch) (supervisor.Process, error) {
+	proc, err := b.Inspect(ctx, l)
+	if (errors.Is(err, supervisor.ErrImageMismatch) || errors.Is(err, supervisor.ErrUnverifiable)) && proc.PID > 1 {
+		return supervisor.Process{PID: proc.PID, Since: proc.Since, Running: true}, nil
+	}
+	return proc, err
+}
+
+// finishStop kills any orphaned group and then deletes the launch records.
+// The records stay when the helper may still be about to start (no .pid
+// yet and the .stop is fresh), because .stop is what retires it.
+func (b *execBackend) finishStop(ctx context.Context, base string, l supervisor.Launch, stale bool) error {
+	if err := b.stopOrphanGroup(base, l); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	done := b.waiters[l.Nonce]
+	b.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	lock, err := processLock(ctx, base)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if _, err := os.Stat(base + ".pid"); errors.Is(err, os.ErrNotExist) && !stale {
+		if _, err := os.Stat(base + ".exit"); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	b.mu.Lock()
+	delete(b.stopAt, l.Nonce)
+	b.mu.Unlock()
+	for _, ext := range []string{".pid", ".exit", ".stop", ".lock"} {
+		if err := os.Remove(base + ext); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// sweep removes .stop and .lock pairs that earlier supervisors left for
+// launches that never recorded a process, once no helper can still be pending.
+func (b *execBackend) sweep() {
+	b.mu.Lock()
+	if b.swept || time.Since(b.born) <= helperWindow {
+		b.mu.Unlock()
+		return
+	}
+	b.swept = true
+	b.mu.Unlock()
+	entries, err := os.ReadDir(b.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		nonce, ok := strings.CutSuffix(e.Name(), ".stop")
+		if !ok {
+			continue
+		}
+		b.mu.Lock()
+		_, inFlight := b.waiters[nonce]
+		b.mu.Unlock()
+		base := filepath.Join(b.dir, nonce)
+		if inFlight || exists(base+".pid") || exists(base+".exit") {
+			continue
+		}
+		_ = os.Remove(base + ".stop")
+		_ = os.Remove(base + ".lock")
+	}
+}
+
+// stopOrphanGroup kills what is left of the launch's process group once its
+// leader has exited: members that hold the launch's environment (its
+// program's children) prove the group is still the launch's.
+func (b *execBackend) stopOrphanGroup(base string, l supervisor.Launch) error {
+	record, ok, err := readRecord(base)
+	if err != nil || !ok {
+		return err
+	}
+	pids, err := procobs.GroupMembers(record.PID)
+	if err != nil {
+		return err
+	}
+	for _, pid := range pids {
+		h, err := procobs.Open(pid, "")
+		if err != nil {
+			continue
+		}
+		ours, err := h.HasEnv(launchEnv(l))
+		h.Close()
+		if err == nil && ours {
+			// The group has a member, so its id cannot have been taken.
+			if err := syscall.Kill(-record.PID, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
+				return err
+			}
+			return nil
+		}
+	}
+	return nil
+}

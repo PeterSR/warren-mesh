@@ -1,0 +1,124 @@
+openapi: 3.1.0
+info:
+  title: Warren inbound stream protocol (in.sock)
+  version: "1"
+  summary: What Warren asks of a service when someone opens a stream to it.
+  description: |
+    A service with inbound `stream` listens on `in.sock` in its instance
+    directory (`$WARREN_PROGRAM_DIR/$WARREN_INSTANCE`) and makes the socket
+    itself. For every stream Warren connects and sends one request. This is
+    the reverse of the service API: here the service is the server. A Child
+    can serve the same request on `serve/<service>.sock`. A service answers
+    `101` to take the stream, or an error status of 400 or above with a JSON
+    `{error, detail}` body and the code in `X-Warren-Error`, which Warren
+    passes on to the caller; a status below 400 other than 101 counts as
+    `502`. Warren waits at most 10 seconds for the
+    answer and has already checked `allow` and the protocol.
+
+    The service API (service.yaml) ignores unknown fields in a body, like every
+    plugin-facing API. This protocol has no body at all.
+
+    A service with inbound `raw` has no in.sock and no request: Warren connects
+    to the `listen` path and copies bytes at once.
+servers:
+  - url: http://warren
+    description: The unix socket in.sock in the instance directory ($WARREN_PROGRAM_DIR/$WARREN_INSTANCE), served by the service.
+paths:
+  /v1/stream:
+    post:
+      operationId: inStream
+      summary: A stream has been opened to this service.
+      parameters:
+        - name: Connection
+          in: header
+          required: true
+          schema: {type: string, const: Upgrade}
+        - name: Upgrade
+          in: header
+          required: true
+          schema: {type: string, const: warren-stream}
+        - name: X-Warren-From
+          in: header
+          required: true
+          description: The caller address, including the child form or local operator form when applicable.
+          schema: {type: string}
+        - name: X-Warren-Caller-Key
+          in: header
+          required: true
+          description: Hosting node key, authenticated by TLS for a remote caller.
+          schema: {type: string}
+        - name: X-Warren-Caller-Labels
+          in: header
+          description: JSON service labels asserted by the hosting node.
+          schema: {type: string}
+        - name: X-Warren-Verified
+          in: header
+          description: ServiceName name and full uid joined by "#" when both hosts hold the callee's pinned claim.
+          schema: {type: string}
+        - name: X-Warren-To
+          in: header
+          required: true
+          description: The address that was reached (this service on this node).
+          schema: {type: string}
+        - name: X-Warren-Protocol
+          in: header
+          description: The protocol that was asked for, or the service's first.
+          schema: {type: string, minLength: 1, maxLength: 64, pattern: '^[\x21-\x2b\x2d-\x7e]+$'}
+        - name: X-Warren-Stream
+          in: header
+          description: The stream id, 16 lower case hex digits, made by the Warren that opened the stream. It names no payload and is logged at every hop.
+          schema: {type: string, pattern: '^[0-9a-f]{16}$'}
+      responses:
+        '101':
+          description: The service takes the stream; the connection is now raw bytes both ways.
+          headers:
+            Connection:
+              schema: {type: string, const: Upgrade}
+            Upgrade:
+              schema: {type: string, const: warren-stream}
+        '400':
+          description: "`bad-request`: there was no `Upgrade: warren-stream`. The body is JSON and the code is in X-Warren-Error, as for every refusal."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '4XX':
+          description: The service refuses the stream. Warren passes the status and the code on to the caller.
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '5XX':
+          description: The service cannot take the stream.
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  headers:
+    XWarrenError:
+      description: The error code, the same as `error` in the body.
+      schema:
+        type: string
+  responses:
+  schemas:
+    Error:
+      description: Every refusal. The code is also in the X-Warren-Error header.
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          description: The code, for example bad-request, too-large, refused, no-target, conflict, busy.
+        detail:
+          type: string
+          description: What is wrong, for people.

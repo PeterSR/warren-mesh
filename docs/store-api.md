@@ -1,0 +1,109 @@
+# The store API
+
+A program with a committed `plugin.warren/v1` StoreAccess role connects to
+`$WARREN_PROGRAM_DIR/store.sock` and sends HTTP/1.1. Warren associates the
+socket with the role's uid and checks the current grant for every operation.
+Requests use JSON and errors carry `X-Warren-Error`. The OpenAPI document,
+[store.yaml](openapi/store.yaml), describes the request and response shapes.
+The Go client is [sdk/store](../sdk/store). An unknown path is `404 unknown`.
+
+```yaml
+apiVersion: plugin.warren/v1
+kind: StoreAccess
+metadata: {name: runner}
+spec:
+  program: runner
+  read: [Child, ServiceName, Status]
+  write: [Status]
+  children: true
+```
+
+## Read and watch
+
+`GET /v1/store/objects?kind=&scope=&since=` returns a snapshot of the
+listed kinds the role can read. The `kind` and full key `scope` filters
+further narrow that grant. The view includes live, valid mesh wishes and
+facts, and this node's committed objects. A request to change an object,
+another node's committed workload, a tombstone, and a staged object are
+outside the view.
+
+The response has an opaque `version`, a `reset` flag, and an `objects` array
+whose entries contain `object`, `digest`, `signer`, and `seq`. With
+`reset: true`, replace the previous view with that array. With `reset: false`,
+keep it. Supply the returned version as `since` to resume the same view.
+A stale or unknown version gets a fresh snapshot, which also removes objects
+that have left the view.
+
+`GET /v1/store/watch` accepts the same filters and cursor. It waits up to 25
+seconds for the visible snapshot to change. A change to an object outside
+the view leaves the cursor unchanged. Revoking the role ends an outstanding
+watch and denies access through connections using its old uid.
+
+## Publish Status
+
+`PUT /v1/store/objects` takes a `warren/v1` Status manifest. The grant
+must contain `write: [Status]`. Its scope may be left out; only this node's
+key is accepted. Its name must be `x.<program>.<name>[.<uid>]`, where
+`<program>` is the program behind the socket. Anything else is
+`403 refused`.
+
+```json
+{"apiVersion":"warren/v1","kind":"Status","metadata":{"name":"x.runner.ready"},"body":{"state":"ready"}}
+```
+
+Warren computes the uid and signs the Status. The endpoint accepts only Status.
+A program cannot delete its Statuses; Warren tombstones them once the node
+has no Program or ExternalProgram of that name any more, committed or
+staged.
+
+## Manage children
+
+A role with `children: true` may create, update and delete local Child
+objects. `PUT /v1/store/children/<name>` takes `{"spec":{...}}` with the
+Child's `services` and `reach`. `DELETE` on the same path takes no body.
+Changes are attributed to `local:<program>`, and a program may change or
+delete only the Children it created (`403 refused` otherwise; deleting a Child
+that does not exist is `404 no-target`). The runner can mount
+`children/<name>/` read-only and bind its `serve/` directory read-write
+inside the sandbox. See the [service API](service-api.md#children).
+
+## Apply Distributions and move artifacts
+
+These need `apply: true`. They are what the update plugin uses
+([updates.md](updates.md)).
+
+`POST /v1/store/apply` takes `{"distribution":"sha256:..."}`, the digest of a
+Distribution version. Warren reconciles every Distribution that concerns
+this node now (unless nothing changed since its last reconcile: no change to
+the store, local or received from a peer, and no artifact uploaded; its loop
+picks up anything else within seconds, and every 20 s it ignores the "nothing
+changed" check and reconciles in full, so a change the check does not see is
+late by at most that long) and answers with its decision about that version (`state`,
+`detail`, `conflicts`, `generation`) and with `artifacts`: everything the
+node still needs, each with its `sha256`, a file `name` and, when a bundle
+names them, `urls`. An unknown digest is `404 no-target`.
+
+`GET /v1/store/artifacts/sha256:<hex>` streams an artifact from the node's
+content-addressed store (`HEAD` says whether it is there). Whoever receives
+the bytes verifies the hash. The store is shared by every mesh on the
+machine, so only an artifact this node's mesh names is answered: one its
+refs list (committed Programs, applied bundles and what they name, the
+pinned predecessor's Programs, the seed's binaries and those of an open
+supervisor switch), one a Program it requested on another node names, and the
+bundles of its own Distributions with what those bundles name. Any other
+digest is `404 no-target`, the same answer as for one that is not stored,
+so the answer never tells whether another mesh holds it. This does not hide
+an artifact from a member that the node's NodePolicy trusts to commit
+Programs or apply Distributions on it: if that member knows another mesh's
+exact sha256 and names it, the node treats it as present, which tells the
+member the machine holds it, and serves it to the member's mesh. Warren
+never shares between meshes on its own; sharing on purpose belongs to a
+separate service. An artifact stored
+but not named yet (a bundle fetched for a Distribution not applied yet) is
+answered once it is named.
+
+`PUT /v1/store/artifacts/sha256:<hex>` uploads an artifact the node needs;
+the body is the bytes, at most 1 GiB. Warren hashes them as it writes them to
+a private temporary file and publishes them only when they match (`400
+mismatch` otherwise, and nothing is kept). An artifact the node does not need
+is `409 not-wanted`.

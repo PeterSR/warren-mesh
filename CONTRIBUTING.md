@@ -1,0 +1,67 @@
+# Contributing
+
+Thanks for considering a contribution. You need Go 1.26 or newer.
+
+```
+go test -race -short ./...           # the fast run, CI on pull requests and main
+go test -race -timeout 40m ./...     # the full run, end-to-end meshes included
+gofmt -l .                           # must print nothing
+go vet ./...
+GOOS=darwin go vet ./... && GOOS=windows go vet ./...
+go run ./scripts/xbuild              # all six release platforms build
+go run ./scripts/notices -check      # THIRD_PARTY_NOTICES covers every linked module
+go run ./scripts/testlint            # no sleeps or fixed deadlines in tests
+go run ./scripts/layerlint           # packages import only their own layer or lower
+```
+
+A new package has to be placed in a layer (`scripts/layerlint/layers.txt`; see
+the Layers section of `docs/architecture.md`).
+
+CI also runs `go mod tidy -diff`, staticcheck, govulncheck, golangci-lint
+and actionlint (see `.github/workflows/test.yml`).
+
+The OpenAPI documents under `docs/openapi` are the contracts. Tests hold every
+handler against its document: the routes, the examples, and the request bodies
+broken one rule at a time. A change to an API changes its document with it.
+The plugins under `cmd/` other than `cmd/warren` import only the SDK under
+`sdk/`, never `internal/`; a test checks it.
+
+Two smoke tests need more than Go: `go run ./scripts/release/dryrun` runs the
+release pipeline with throwaway keys (goreleaser), and
+`go run ./scripts/smoke/supervisors` installs and runs both supervisors in a
+disposable container (podman). Tests that need a real systemd user manager run
+only with `WARREN_TEST_SYSTEMD=1`, which the container sets.
+
+## Tests
+
+A failing test is a bug: in the product or in the test. CI never retries one,
+and a flake is fixed, not rerun.
+
+- Wait on the exact condition the next step needs, with `internal/testwait`
+  (`testwait.For`, `testwait.Recv`), not on a proxy for it (a channel is up,
+  but is the peer's name known yet?) and not on a fixed time.
+- No `time.Sleep`, `time.After`, `time.NewTimer`, `time.Tick` or
+  `time.Now().Add` to synchronise. `go run ./scripts/testlint` refuses them
+  in `*_test.go` files, and CI runs it.
+- The timeout of a wait is a safety net, 60 seconds by default, scaled by
+  `WARREN_TEST_TIMEOUT_SCALE`. Never shorten it to make a test faster, and
+  never lengthen it to make a flake go away.
+- The rare legitimate use (a fake program that must stay alive, a delay the
+  test measures, a short check that something does not happen) carries a
+  trailing `// testwait:ok <reason>` comment on the same line.
+
+## File system primitives
+
+Production code goes through `internal/fsutil` for the few things that are
+easy to do almost right: `fsutil.ListenUnix` for a Unix socket (it is placed
+whole, so a client that sees the path can connect, and closing it never
+unlinks a newer socket), `fsutil.Lock` and `fsutil.TryLockFile` for a lock
+file (one wait and cancel behaviour), and `fsutil.ReadSmall` for a small file
+(checked once it is open, so a replaced path cannot be misread). `go run
+./scripts/testlint` refuses a raw Unix listener, `syscall.Flock`,
+`LockFileEx`, and an `os.Stat` of a path the same function then reads with
+`os.ReadFile`, outside `internal/fsutil`. The rare legitimate use carries a
+trailing `// fsutil:ok <reason>` comment on the same line.
+
+Keep to the existing style: plain Go with short comments that say why. Report
+security problems as described in SECURITY.md, not as issues.

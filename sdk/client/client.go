@@ -1,0 +1,416 @@
+// Package client is the Go client of Warren's service API
+// (docs/service-api.md): a program run by Warren finds its sockets in
+// WARREN_PROGRAM_DIR, says it is present, finds other services, opens
+// streams to them, takes streams opened to it and reads its secrets.
+package client
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+)
+
+// Client talks to one program's service socket.
+type Client struct {
+	dir      string
+	instance string
+	hc       *http.Client
+}
+
+// DefaultInstance is the instance directory used when WARREN_INSTANCE is
+// not set (a program started by hand).
+const DefaultInstance = "i1"
+
+// New uses the program directory dir; "" means WARREN_PROGRAM_DIR. The
+// instance directory inside it, where in.sock goes, is WARREN_INSTANCE.
+func New(dir string) (*Client, error) {
+	if dir == "" {
+		dir = os.Getenv("WARREN_PROGRAM_DIR")
+	}
+	if dir == "" {
+		return nil, errors.New("client: WARREN_PROGRAM_DIR is not set")
+	}
+	instance := os.Getenv("WARREN_INSTANCE")
+	if instance == "" || strings.ContainsAny(instance, `/\`) {
+		instance = DefaultInstance
+	}
+	sock := filepath.Join(dir, "service.sock")
+	c := &Client{dir: dir, instance: instance}
+	c.hc = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", sock)
+	}}}
+	return c, nil
+}
+
+// Error is a refusal from Warren.
+type Error struct {
+	Status int
+	Code   string `json:"error"`
+	Detail string `json:"detail"`
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("warren: %d %s: %s", e.Status, e.Code, e.Detail) }
+
+func readErr(resp *http.Response) error {
+	e := &Error{Status: resp.StatusCode}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	_ = json.Unmarshal(b, e)
+	if e.Code == "" {
+		e.Code = resp.Header.Get("X-Warren-Error")
+	}
+	return e
+}
+
+func (c *Client) getJSON(ctx context.Context, path string, out any) error {
+	req, _ := http.NewRequestWithContext(ctx, "GET", "http://warren"+path, nil)
+	req.Header.Set("X-Warren-Instance", c.instance)
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return readErr(resp)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// Self is who this component is.
+type Self struct {
+	Name        string            `json:"name"`
+	Node        string            `json:"node"`
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+	Protocols   []string          `json:"protocols"`
+}
+
+// Self asks Warren who this component is.
+func (c *Client) Self(ctx context.Context) (Self, error) {
+	var s Self
+	return s, c.getJSON(ctx, "/v1/service/self", &s)
+}
+
+// Service is one entry of the directory.
+type Service struct {
+	Address     string            `json:"address"`
+	Name        string            `json:"name"`
+	Node        string            `json:"node"`
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+	Protocols   []string          `json:"protocols"`
+	Up          bool              `json:"up"`
+}
+
+// Query filters the directory.
+type Query struct {
+	Selector string // Kubernetes-style label selector, e.g. "app=notes"
+	Name     string
+	Node     string
+	Protocol string // a protocol the service offers
+}
+
+func (q Query) values() url.Values {
+	v := url.Values{}
+	if q.Selector != "" {
+		v.Set("selector", q.Selector)
+	}
+	if q.Name != "" {
+		v.Set("name", q.Name)
+	}
+	if q.Node != "" {
+		v.Set("node", q.Node)
+	}
+	if q.Protocol != "" {
+		v.Set("protocol", q.Protocol)
+	}
+	return v
+}
+
+// Find returns the matching services and the directory version.
+func (c *Client) Find(ctx context.Context, q Query) ([]Service, string, error) {
+	var out struct {
+		Version  string    `json:"version"`
+		Services []Service `json:"services"`
+	}
+	err := c.getJSON(ctx, "/v1/service/query?"+q.values().Encode(), &out)
+	return out.Services, out.Version, err
+}
+
+// Watch calls f with the matching services now and after every directory
+// change, until ctx ends.
+func (c *Client) Watch(ctx context.Context, q Query, f func([]Service)) error {
+	since := ""
+	for ctx.Err() == nil {
+		v := q.values()
+		v.Set("watch", "1")
+		v.Set("since", since)
+		var out struct {
+			Version  string    `json:"version"`
+			Services []Service `json:"services"`
+		}
+		if err := c.getJSON(ctx, "/v1/service/query?"+v.Encode(), &out); err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			select {
+			case <-time.After(time.Second):
+			case <-ctx.Done():
+			}
+			continue
+		}
+		if out.Version != since {
+			since = out.Version
+			f(out.Services)
+		}
+	}
+	return ctx.Err()
+}
+
+// retryable says whether a refusal from Warren is worth trying again: 5xx
+// (Warren or the target is busy or going away), 404 (the endpoint or target
+// is not there yet, as when Warren is restarting), 408 and 429. Every other
+// 4xx is a mistake in the request and would fail the same way forever.
+func retryable(status int) bool {
+	return status >= 500 || status == 404 || status == 408 || status == 429
+}
+
+// Present keeps this service present (up) until ctx ends, renewing the
+// presence if Warren restarts. protocols may be nil (the component's own).
+// A network error (Warren is not there), 5xx, 404, 408 or 429 are retried
+// every second. Any other 4xx (a bad protocol list, say) cannot get better
+// by asking again: Present returns it as an *Error.
+func (c *Client) Present(ctx context.Context, protocols []string) error {
+	body := "{}"
+	if protocols != nil {
+		b, _ := json.Marshal(map[string]any{"protocols": protocols})
+		body = string(b)
+	}
+	for ctx.Err() == nil {
+		req, _ := http.NewRequestWithContext(ctx, "PUT", "http://warren/v1/service/presence", strings.NewReader(body))
+		req.Header.Set("X-Warren-Instance", c.instance)
+		resp, err := c.hc.Do(req)
+		if err == nil {
+			if resp.StatusCode >= 400 && !retryable(resp.StatusCode) {
+				e := readErr(resp)
+				resp.Body.Close()
+				return e
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+		}
+	}
+	return ctx.Err()
+}
+
+// Dial opens a stream to the service at address ("svc@node"), speaking
+// protocol ("" for the target's first). Cancelling ctx, or its deadline,
+// abandons the open and closes the connection.
+func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", filepath.Join(c.dir, "service.sock"))
+	if err != nil {
+		return nil, err
+	}
+	req, _ := http.NewRequest("POST", "http://warren/v1/service/streams", nil)
+	req.Header.Set("X-Warren-Instance", c.instance)
+	req.Header.Set("X-Warren-To", address)
+	if protocol != "" {
+		req.Header.Set("X-Warren-Protocol", protocol)
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "warren-stream")
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	fail := func(err error) (net.Conn, error) {
+		stop()
+		conn.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	if err := req.Write(conn); err != nil {
+		return fail(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		return fail(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		defer resp.Body.Close()
+		return fail(readErr(resp))
+	}
+	if !stop() {
+		conn.Close() // ctx ended just as the 101 came
+		return nil, ctx.Err()
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return wrap(conn, br), nil
+}
+
+// Redial keeps one stream to address open: it dials, calls use with the
+// stream, and when use returns (the stream ended, or Warren restarted and cut
+// it) dials again after a backoff that grows from 100 ms to 30 s and starts
+// over once a stream has held for 10 s. A Warren restart cuts every stream,
+// so a long-lived stream needs this or its own copy of it. use owns the
+// stream and should close it. Redial returns when ctx ends, or when Warren
+// refuses the open for a reason that will not change (a 4xx other than 404,
+// 408 and 429: bad address, or this service is not allowed to open it).
+func (c *Client) Redial(ctx context.Context, address, protocol string, use func(net.Conn) error) error {
+	const minWait, maxWait = 100 * time.Millisecond, 30 * time.Second
+	wait := minWait
+	for ctx.Err() == nil {
+		start := time.Now()
+		conn, err := c.Dial(ctx, address, protocol)
+		if err != nil {
+			var e *Error
+			if errors.As(err, &e) && !retryable(e.Status) {
+				return err
+			}
+		} else {
+			_ = use(conn)
+			conn.Close()
+		}
+		if time.Since(start) > 10*time.Second {
+			wait = minWait
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
+		wait = min(wait*2, maxWait)
+	}
+	return ctx.Err()
+}
+
+// Stream is a stream opened to this service.
+type Stream struct {
+	net.Conn
+	From      string // caller, "svc@node"
+	To        string
+	Protocol  string
+	Labels    map[string]string // service labels asserted by the hosting node
+	CallerKey string            // the Warren-authenticated hosting key
+	Verified  string            // the shared ServiceName as name#uid, if verified
+	ID        string            // Warren's stream id, for logs; may be empty
+}
+
+// streamPattern is the one request Warren sends on in.sock
+// (docs/openapi/instream.yaml).
+const streamPattern = "POST /v1/stream"
+
+// Listen takes streams opened to this service: it serves in.sock in the
+// instance directory and calls handle for each, in its own goroutine. The
+// handler owns the stream. It returns when ctx ends.
+func (c *Client) Listen(ctx context.Context, handle func(*Stream)) error {
+	return c.ListenFunc(ctx, nil, handle)
+}
+
+// ListenFunc is Listen where accept may refuse a stream before it is
+// handed over. accept sees the caller and the protocol and answers a status
+// and detail: 0 (or below 400) takes the stream, a 4xx or 5xx refuses it, and
+// the caller gets that status, the code "refused" and the detail. accept may
+// be nil.
+func (c *Client) ListenFunc(ctx context.Context, accept func(from, protocol string) (status int, detail string), handle func(*Stream)) error {
+	p := filepath.Join(c.dir, c.instance, "in.sock")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	ln, err := fsutil.ListenUnix(p)
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc(streamPattern, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "warren-stream") {
+			refuse(w, 400, "bad-request", "want Upgrade: warren-stream")
+			return
+		}
+		from, proto := r.Header.Get("X-Warren-From"), r.Header.Get("X-Warren-Protocol")
+		if accept != nil {
+			if status, detail := accept(from, proto); status >= 400 {
+				refuse(w, status, "refused", detail)
+				return
+			}
+		}
+		raw, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		// Bytes the caller sent right behind its request may already sit in
+		// the server's buffer.
+		hj := raw
+		if brw != nil && brw.Reader.Buffered() > 0 {
+			hj = wrap(raw, brw.Reader)
+		}
+		if _, err := io.WriteString(hj, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n"); err != nil {
+			hj.Close()
+			return
+		}
+		var labels map[string]string
+		_ = json.Unmarshal([]byte(r.Header.Get("X-Warren-Caller-Labels")), &labels)
+		go handle(&Stream{Conn: hj, Labels: labels, From: from, To: r.Header.Get("X-Warren-To"), Protocol: proto, CallerKey: r.Header.Get("X-Warren-Caller-Key"), Verified: r.Header.Get("X-Warren-Verified"), ID: r.Header.Get("X-Warren-Stream")})
+	})
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	stop := context.AfterFunc(ctx, func() { srv.Close() })
+	defer stop()
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// refuse answers an error as the contract writes them: the code in
+// X-Warren-Error and a JSON body.
+func refuse(w http.ResponseWriter, status int, code, detail string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Warren-Error", code)
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "detail": detail})
+}
+
+// CloseWrite half-closes a stream (or any conn that supports it).
+func CloseWrite(c net.Conn) error {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	if s, ok := c.(*Stream); ok {
+		return CloseWrite(s.Conn)
+	}
+	return c.Close()
+}
+
+type bufConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+func (b *bufConn) CloseWrite() error          { return CloseWrite(b.Conn) }
+
+func wrap(c net.Conn, br *bufio.Reader) net.Conn {
+	if br.Buffered() == 0 {
+		return c
+	}
+	return &bufConn{Conn: c, r: io.MultiReader(br, c)}
+}

@@ -1,0 +1,187 @@
+openapi: 3.1.0
+info:
+  title: Warren link API (link.sock)
+  version: "1"
+  summary: What a link plugin tells Warren, and the channels it hands over.
+  description: |
+    Served by Warren on `link.sock` in the program directory of a program
+    that fills a Link role. The plugin is the client. A plugin-facing API: a body with a field this document does not list is ignored (plugins are deployed over the mesh at different versions), while the fields it lists are still validated.
+
+    The other half, Warren asking the plugin for a channel, is dial.yaml. The
+    prose is in docs/link-api.md.
+servers:
+  - url: http://warren
+    description: The unix socket link.sock in the program directory.
+paths:
+  /v1/link/config:
+    get:
+      operationId: linkConfig
+      summary: Read the opaque Link spec.config and spec.shared at handshake.
+      description: |
+        A plugin reads each key from one section only. Each section is a JSON
+        object of at most 64 KiB. A change to either section restarts a
+        managed link.
+      responses:
+        '200':
+          description: The configured data of both sections, each an empty object when unset.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [config, shared]
+                properties:
+                  config:
+                    type: object
+                    description: This node's own values.
+                  shared:
+                    type: object
+                    description: Values every node of the mesh must carry identically. Burrow copies the sponsor's to the target, and a joined node is warned when its own differs from its sponsor's.
+              example:
+                config: {}
+                shared: {port: 7779}
+  /v1/link/routes:
+    put:
+      operationId: linkPutRoutes
+      summary: "Report self and the whole route list. A held request: the link is up while one is open."
+      description: |
+        Warren answers `200` with the headers only and keeps the response open.
+        The link is up while at least one routes request is held, and down when
+        none is. A change is sent as a new request on a new connection; the
+        plugin closes the older one when Warren has answered. Warren uses the
+        routes, self and capabilities from the newest request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PutRoutesRequest'
+            example:
+              self: {name: laptop, address: "100.64.0.10:7778"}
+              routes:
+                - {name: server, address: "100.64.0.11:7778"}
+      responses:
+        '200':
+          description: Accepted; the response is held open and has no body.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+  /v1/link/channels:
+    post:
+      operationId: linkIncomingChannel
+      summary: Hand Warren a channel someone else opened to this machine. Upgrades to raw bytes.
+      description: |
+        No body. After the 101 the connection carries raw bytes in both
+        directions, which the plugin copies to and from the network unchanged.
+      parameters:
+        - name: Connection
+          in: header
+          required: true
+          schema: {type: string, const: Upgrade}
+        - name: Upgrade
+          in: header
+          required: true
+          description: Without it the answer is 400.
+          schema: {type: string, const: warren-channel}
+        - name: X-Warren-Link-Address
+          in: header
+          description: "Where the channel came from on the network, shown to admission plugins. It also counts the channel against the per-address limit of channels in handshake, by IP without the port (IPv6 grouped by /64) or, for any other address, the address without its port. A loopback address or none counts only against the link's limit."
+          schema: {type: string, maxLength: 512}
+      responses:
+        '101':
+          description: The connection is now the channel.
+          headers:
+            Connection:
+              schema: {type: string, const: Upgrade}
+            Upgrade:
+              schema: {type: string, const: warren-channel}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: "`no-target`: the link is not up (no routes request is held)."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: "`busy`: 64 incoming channels of this link are already in Warren's handshake, or 8 from the same address (an IPv6 /64) and 32 more waiting, or the channel waited 3 s for one of its address's 8."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  headers:
+    XWarrenError:
+      description: The error code, the same as `error` in the body.
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: "`bad-request`: a body, header or parameter is not valid. `detail` says which."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: "`too-large`: the body is over 1 MiB."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      description: Every refusal. The code is also in the X-Warren-Error header.
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          description: "The code: bad-request, too-large, no-target or busy."
+        detail:
+          type: string
+          description: What is wrong, for people.
+    Place:
+      description: Like Route, but the address may be empty.
+      type: object
+      additionalProperties: true
+      properties:
+        name: {type: string, maxLength: 253, description: A hint, the machine's name on this network.}
+        address: {type: string, maxLength: 512, description: Opaque to Warren; only ever handed back to the plugin.}
+    Route:
+      type: object
+      additionalProperties: true
+      required: [address]
+      properties:
+        name: {type: string, maxLength: 253, description: A hint, the machine's name on this network.}
+        address: {type: string, minLength: 1, maxLength: 512, description: Opaque to Warren; only ever handed back to the plugin.}
+    PutRoutesRequest:
+      type: object
+      additionalProperties: true
+      required: [routes]
+      properties:
+        self:
+          description: This machine on the network. Its name is the default node name; its address goes into invite codes.
+          $ref: '#/components/schemas/Place'
+        capabilities:
+          type: array
+          maxItems: 32
+          description: Optional capability names, such as bootstrap (dial.yaml). Warren uses the list of the newest request.
+          items: {type: string, minLength: 1, maxLength: 64}
+        routes:
+          type: array
+          maxItems: 1024
+          description: The whole list. It may be empty.
+          items:
+            $ref: '#/components/schemas/Route'

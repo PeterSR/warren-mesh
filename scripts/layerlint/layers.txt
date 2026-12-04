@@ -1,0 +1,74 @@
+# Package layers. See scripts/layerlint/main.go and docs/architecture.md
+# ("Layers") for the rules and for how to place a new package.
+#
+# Format: <package, relative to the module> <layer>. A key ending in /...
+# places a subtree; the longest matching key wins.
+#
+# lib: works unchanged in another project; imports nothing of the module
+# outside lib. No baseline, ever.
+internal/fsutil lib
+internal/h2c lib
+internal/hlc lib
+internal/openapitest lib
+internal/semver lib
+internal/termsafe lib
+internal/testproc lib
+internal/testwait lib
+internal/upgrade lib
+
+# framework: engines and mechanisms with no Warren nouns; imports lib only.
+internal/procobs framework
+
+# vocabulary: names Warren's domain nouns; no long-lived runtime state.
+# internal/platform still mixes OS calls with Warren's directory layout; it
+# is placed here until it is split (see docs/architecture.md, "Layers").
+internal/apierr vocabulary
+internal/burrowproof vocabulary
+internal/grammar vocabulary
+internal/invite vocabulary
+internal/member vocabulary
+internal/nodekey vocabulary
+internal/object vocabulary
+internal/platform vocabulary
+internal/seal vocabulary
+sdk vocabulary
+sdk/admission vocabulary
+sdk/client vocabulary
+sdk/fetch vocabulary
+sdk/link vocabulary
+sdk/selector vocabulary
+sdk/store vocabulary
+sdk/version vocabulary
+
+# engine: Warren subsystems with state and I/O. Never imports composition.
+internal/admission engine
+internal/artifact engine
+internal/bundle engine
+internal/linkapi engine
+internal/mesh engine
+internal/peer engine
+internal/preset engine
+internal/receive engine
+internal/store engine
+internal/supapi engine
+internal/svc engine
+sdk/link/bootstrap engine
+sdk/link/tcplink engine
+sdk/supervisor engine
+sdk/supervisor/process engine
+
+# composition: wires the engines. Frozen: no new caches, loops or change
+# fingerprints here; mechanisms go in framework packages.
+internal/daemon composition
+
+# cmd: programs. Plugins (cmd/ other than cmd/warren) may not import
+# internal/ at all.
+cmd/... cmd
+scripts/... cmd
+
+# test-only: test harnesses, fakes and end to end tests. Importable only from
+# test files and other test-only packages.
+internal/e2e/... test-only
+scripts/installtest test-only
+cmd/warren-tailscale/internal/tailscale/fakets test-only
+cmd/warren-tailscale/internal/tslink/warrenfake test-only

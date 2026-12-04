@@ -1,0 +1,107 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The release workflow runs these checks before it publishes anything.
+  workflow_call:
+  # A weekly run, so govulncheck notices new advisories without a change.
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        # The oldest Go that go.mod allows, and the newest.
+        go: ["1.26", stable]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+      - run: go test -race -short ./...
+
+  full:
+    # Every test at full length, including the end-to-end meshes and the
+    # supervisor self-update faults, which -short skips or shortens.
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: go test -race -timeout 40m ./...
+
+  one-cpu:
+    # The process-heavy packages on one CPU, without -race, because the races
+    # that hid longest (a child not yet exec'd, a link not yet up) only show
+    # when the scheduler has a single CPU to interleave processes on. The full
+    # one-CPU suite runs nightly in flake-hunt.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: build the test binaries on all CPUs
+        run: go test -count=1 -run '^$' ./internal/procobs/... ./sdk/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/... > /dev/null
+      - name: the process-heavy packages on one CPU
+        env:
+          WARREN_TEST_TIMEOUT_SCALE: "4"
+        run: GOMAXPROCS=1 taskset -c 0 go test -short -count=1 -shuffle=on -timeout 25m ./internal/procobs/... ./sdk/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/...
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # golangci-lint must be able to read the export data of the Go
+          # it runs with, so the lint tools follow the release toolchain.
+          go-version: "1.26.11"
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: go mod tidy
+        run: go mod tidy -diff
+      - name: test waits
+        run: go run ./scripts/testlint
+      - name: package layers
+        run: go run ./scripts/layerlint
+      - run: go vet ./...
+      - name: go vet for darwin and windows
+        run: GOOS=darwin go vet ./... && GOOS=windows go vet ./...
+      - name: build all six platforms
+        run: go run ./scripts/xbuild
+      - name: third-party notices cover every linked module
+        run: go run ./scripts/notices -check
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      - name: golangci-lint
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2 run ./...
+      - name: actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: shellcheck the install script
+        run: shellcheck site/install.sh
+      - name: goreleaser check
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.18.2
+          args: check

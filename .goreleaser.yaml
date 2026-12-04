@@ -1,0 +1,148 @@
+# Release builds: raw binaries for six platforms, checksums, SBOMs and the draft GitHub release.
+# .github/workflows/release.yml runs this on a v* tag; RELEASING.md describes the process. The
+# signed presets and release bundles are made afterwards from these binaries by
+# scripts/release/sign, in the workflow's signing job.
+#
+# WARREN_RELEASE_KEYS must be set: the release public keys warren trusts, comma separated
+# (scripts/release/keys builds it from the repository variables). It may be empty only for a
+# local snapshot that signs nothing.
+version: 2
+
+project_name: warren
+
+builds:
+  - id: warren
+    main: ./cmd/warren
+    binary: warren
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/warren-mesh/warren-mesh/internal/bundle.trustedReleaseKeys={{ .Env.WARREN_RELEASE_KEYS }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+  - id: warren-exec
+    main: ./cmd/warren-exec
+    binary: warren-exec
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    mod_timestamp: "{{ .CommitTimestamp }}"
+  - id: warren-systemd
+    main: ./cmd/warren-systemd
+    binary: warren-systemd
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    mod_timestamp: "{{ .CommitTimestamp }}"
+  - id: warren-link-tcp
+    main: ./cmd/warren-link-tcp
+    binary: warren-link-tcp
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    mod_timestamp: "{{ .CommitTimestamp }}"
+  - id: warren-link-ssh
+    main: ./cmd/warren-link-ssh
+    binary: warren-link-ssh
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    mod_timestamp: "{{ .CommitTimestamp }}"
+  - id: warren-tailscale
+    main: ./cmd/warren-tailscale
+    binary: warren-tailscale
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    mod_timestamp: "{{ .CommitTimestamp }}"
+  - id: warren-update
+    main: ./cmd/warren-update
+    binary: warren-update
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  # The presets name each binary by its release asset URL,
+  # <binary>-<os>-<arch>[.exe] (internal/preset), so the binaries are released as they are.
+  - id: binaries
+    formats: [binary]
+    name_template: "{{ .Binary }}-{{ .Os }}-{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+sboms:
+  - id: binaries
+    artifacts: binary
+    documents:
+      - "{{ .Binary }}-{{ .Os }}-{{ .Arch }}.sbom.json"
+
+signs:
+  # Keyless, with the workflow's GitHub OIDC identity. The bundle holds the signature and the
+  # certificate; cosign verify-blob checks it (RELEASING.md). This is extra evidence: Warren
+  # itself trusts only the minisign signatures of the presets and bundles.
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - --yes
+      - --bundle=${signature}
+      - ${artifact}
+    output: true
+
+release:
+  github:
+    owner: warren-mesh
+    name: warren-mesh
+  # A tag such as v0.1.0-rc.1 makes a prerelease.
+  prerelease: auto
+  # A draft: the signing job adds the presets and bundles, then the maintainer reads it and
+  # publishes it.
+  draft: true
+  use_existing_draft: true
+  replace_existing_artifacts: true
+  name_template: "v{{ .Version }}"
+
+# The notes come from CHANGELOG.md (scripts/changelog), passed with --release-notes.
+# changelog.disable must stay unset: it also turns off reading that file.
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot.{{ .ShortCommit }}"

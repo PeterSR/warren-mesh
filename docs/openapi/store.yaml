@@ -1,0 +1,354 @@
+openapi: 3.1.0
+info:
+  title: Warren store API
+  version: "1"
+  description: StoreAccess grants on a program's private store.sock. See docs/store-api.md.
+servers:
+  - url: http://warren
+    description: The Unix socket store.sock in the program directory.
+paths:
+  /v1/store/objects:
+    get:
+      operationId: storeObjects
+      summary: Read the current filtered view or resume it from a cursor.
+      parameters:
+        - {$ref: '#/components/parameters/Kind'}
+        - {$ref: '#/components/parameters/Scope'}
+        - {$ref: '#/components/parameters/Since'}
+      responses:
+        '200': {$ref: '#/components/responses/View'}
+        '400': {$ref: '#/components/responses/BadView'}
+        '403': {$ref: '#/components/responses/Refused'}
+    put:
+      operationId: storePutStatus
+      summary: Publish Status in the calling program's namespace.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StatusInput'}
+            example:
+              apiVersion: warren/v1
+              kind: Status
+              metadata: {name: x.runner.ready}
+              body: {state: ready}
+      responses:
+        '200': {$ref: '#/components/responses/Change'}
+        '400': {description: "Invalid Status manifest (code bad-request)."}
+        '403':
+          $ref: '#/components/responses/Refused'
+          description: >-
+            The committed StoreAccess does not grant `write: [Status]`, the
+            scope is not this node's own key, or the name is outside
+            `x.<program>.` of the calling program (code refused).
+        '409': {$ref: '#/components/responses/Conflict'}
+        '507': {$ref: '#/components/responses/InsufficientStorage'}
+  /v1/store/watch:
+    get:
+      operationId: storeWatch
+      summary: Long-poll the same filtered view as the list.
+      parameters:
+        - {$ref: '#/components/parameters/Kind'}
+        - {$ref: '#/components/parameters/Scope'}
+        - {$ref: '#/components/parameters/Since'}
+      responses:
+        '200': {$ref: '#/components/responses/View'}
+        '400': {$ref: '#/components/responses/BadView'}
+        '403': {$ref: '#/components/responses/Refused'}
+  /v1/store/apply:
+    post:
+      operationId: storeApply
+      summary: Reconcile a Distribution now and report the decision and the artifacts this node needs.
+      description: >-
+        Requires `apply: true`. Warren reconciles every Distribution that
+        concerns this node (unless nothing changed since its last reconcile:
+        no change to the store, local or received from a peer, and no artifact uploaded), then answers with
+        its decision about the version named. One call per pass is enough:
+        `artifacts` covers every Distribution. An inline Distribution is applied by Warren itself; a bundle is
+        applied once its bundle is in the artifact store. `artifacts` lists
+        everything the node still needs (bundles of eligible Distributions,
+        the artifacts their bundles name with URL hints, the artifacts of
+        committed Programs); the update plugin fetches them and uploads them
+        with PUT /v1/store/artifacts/{sha256}.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              required: [distribution]
+              properties:
+                distribution: {type: string, minLength: 1, description: The full digest of a Distribution version.}
+            example: {distribution: "sha256:3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855e"}
+      responses:
+        '200':
+          description: The decision. `state` is one of applied, healthy, conflict, not-accepted, waiting-rollout, waiting-for-signer, waiting-bundle, waiting-artifact, insufficient-space, extract-failed, unmatched, removed, orphaned, stale, unknown-field, refused, held, no-bundle, downgrade, core-unavailable, self-update, rolled-back, failed, not-selected.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApplyResult'}
+              example:
+                distribution: {digest: "sha256:3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855e", uid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, name: bench, creator: "ed25519:AAAA", version: 1.0.0, bundle: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08, format: 1}
+                state: waiting-artifact
+                detail: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+                artifacts: [{sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08, name: bundle.tar.gz}]
+        '400': {description: "Invalid request (code bad-request)."}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {description: "No Distribution version with that digest (code no-target)."}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '507': {$ref: '#/components/responses/InsufficientStorage'}
+  /v1/store/artifacts/{sha256}:
+    parameters:
+      - name: sha256
+        in: path
+        required: true
+        description: "`sha256:<64 lowercase hex>` or the bare hex."
+        schema: {type: string, maxLength: 71}
+    get:
+      operationId: storeGetArtifact
+      summary: Read an artifact from the node's content-addressed store (HEAD answers whether it is there).
+      description: "Requires `apply: true`. The update plugin serves these bytes to other members, which verify the hash themselves. Only an artifact this node's mesh names is answered (its refs, Programs it requested on other nodes, its own Distributions' bundles and what they name); any other digest is 404 like an absent one, so the answer never tells whether another mesh sharing the store holds it."
+      responses:
+        '200':
+          description: The artifact's bytes.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '400': {description: Not a sha256 reference.}
+        '403': {$ref: '#/components/responses/Refused'}
+        '404': {description: "Not in the store, or not named by this node's mesh (code no-target)."}
+        '500': {description: "The artifact could not be read (code unavailable)."}
+    put:
+      operationId: storePutArtifact
+      summary: Upload an artifact this node needs.
+      description: >-
+        Requires `apply: true`. Only an artifact the node wants (one listed by
+        POST /v1/store/apply) is taken. The bytes are hashed as they are
+        written to a private temporary file and published under
+        <lib>/sha256/<hex>/ only when they match; anything else is
+        discarded. At most 1 GiB.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200':
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sha256]
+                properties:
+                  sha256: {type: string}
+              example: {sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08}
+        '400': {description: "The bytes do not hash to the name (code mismatch), or not a sha256 reference."}
+        '403': {$ref: '#/components/responses/Refused'}
+        '409': {description: "This node does not need that artifact (code not-wanted)."}
+        '413': {description: Larger than an artifact may be.}
+  /v1/store/children/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string, maxLength: 24}
+    put:
+      operationId: storePutChild
+      summary: Create or replace the spec of a local Child.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              required: [spec]
+              properties:
+                spec:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    reach: {type: array, items: {$ref: '#/components/schemas/PeerRule'}}
+                    services:
+                      type: array
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [name]
+                        properties:
+                          name: {type: string, maxLength: 24}
+                          protocols: {type: array, items: {type: string}}
+                          allow: {type: array, items: {$ref: '#/components/schemas/PeerRule'}}
+                          inbound: {type: string, enum: [stream, raw]}
+            example:
+              spec:
+                reach: ['notes@server']
+                services: [{name: session, protocols: [session/1], allow: ['notes@*']}]
+      responses:
+        '200': {$ref: '#/components/responses/Change'}
+        '400': {description: "Invalid Child manifest (code bad-request)."}
+        '403':
+          $ref: '#/components/responses/Refused'
+          description: "The committed StoreAccess does not grant `children: true`, or the Child exists and this program did not create it (code refused)."
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Reconcile'}
+        '507': {$ref: '#/components/responses/InsufficientStorage'}
+    delete:
+      operationId: storeDeleteChild
+      summary: Delete a local Child and retire its directories and streams.
+      responses:
+        '200': {$ref: '#/components/responses/Change'}
+        '400': {description: "Invalid Child name (code bad-request)."}
+        '403':
+          $ref: '#/components/responses/Refused'
+          description: "The committed StoreAccess does not grant `children: true`, or this program did not create the Child (code refused)."
+        '404': {description: "The Child does not exist (code no-target)."}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Reconcile'}
+        '507': {$ref: '#/components/responses/InsufficientStorage'}
+components:
+  parameters:
+    Kind:
+      name: kind
+      in: query
+      schema: {type: string}
+    Scope:
+      name: scope
+      in: query
+      description: Exact full scope key.
+      schema: {type: string}
+    Since:
+      name: since
+      in: query
+      description: Opaque version from the same kind and scope view.
+      schema: {type: string, maxLength: 64}
+  responses:
+    View:
+      description: A full replacement snapshot when reset is true. An unchanged view returns an empty list and reset false.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/View'}
+          example: {version: version-token, reset: true, objects: []}
+    Change:
+      description: The published version or committed change.
+      content:
+        application/json:
+          schema: {type: object}
+    Refused:
+      description: The committed StoreAccess does not grant this operation (code refused).
+      headers:
+        X-Warren-Error:
+          schema: {type: string}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    BadView:
+      description: "An unknown kind, a scope that is not a key, or a cursor over 64 bytes (code bad-request)."
+      headers:
+        X-Warren-Error:
+          schema: {type: string}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Conflict:
+      description: "The node cannot sign now, for example it is in no mesh or its clock is ahead (code conflict)."
+      headers:
+        X-Warren-Error:
+          schema: {type: string}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    InsufficientStorage:
+      description: "The change would take the store over its limit (code conflict)."
+      headers:
+        X-Warren-Error:
+          schema: {type: string}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Reconcile:
+      description: "The Child was committed, but Warren could not carry it out (code reconcile)."
+      headers:
+        X-Warren-Error:
+          schema: {type: string}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+  schemas:
+    Error:
+      type: object
+      required: [error, detail]
+      properties:
+        error: {type: string}
+        detail: {type: string}
+    View:
+      type: object
+      required: [version, reset, objects]
+      properties:
+        version: {type: string}
+        reset: {type: boolean}
+        objects:
+          type: array
+          items:
+            type: object
+            required: [object, digest, signer, seq]
+            properties:
+              object: {type: object, description: The signed version's object.}
+              digest: {type: string}
+              signer: {type: string}
+              seq: {type: integer}
+    StatusInput:
+      type: object
+      additionalProperties: true
+      required: [apiVersion, kind, metadata, body]
+      properties:
+        apiVersion: {type: string, enum: [warren/v1]}
+        kind: {type: string, enum: [Status]}
+        metadata:
+          type: object
+          additionalProperties: true
+          required: [name]
+          properties:
+            name: {type: string, maxLength: 128}
+            scope: {type: string, description: Defaults to the local node key.}
+        body:
+          type: object
+          additionalProperties: true
+          required: [state]
+          properties:
+            state: {type: string, minLength: 1, maxLength: 64}
+            since: {type: string, maxLength: 64}
+            detail: {type: string, maxLength: 4096}
+            subject: {type: string, description: A full object digest.}
+    ApplyResult:
+      type: object
+      required: [distribution, state, artifacts]
+      properties:
+        distribution:
+          type: object
+          required: [digest, uid, name, creator]
+          properties:
+            digest: {type: string}
+            uid: {type: string}
+            name: {type: string}
+            creator: {type: string}
+            version: {type: string}
+            bundle: {type: string, description: Hex sha256 of the bundle for this node's platform; absent for inline objects.}
+            format: {type: integer}
+        state: {type: string}
+        detail: {type: string}
+        conflicts: {type: array, items: {type: string}, description: Identity keys that changed or exist outside the Distribution.}
+        generation: {type: integer}
+        artifacts:
+          type: array
+          items:
+            type: object
+            required: [sha256]
+            properties:
+              sha256: {type: string}
+              name: {type: string}
+              urls: {type: array, items: {type: string}}
+    PeerRule:
+      description: An address glob string or a peer rule map, with all fields required to match when set.
+      type: [string, object]

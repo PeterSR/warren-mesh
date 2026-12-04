@@ -1,0 +1,18 @@
+# The objects `warren add warren-bench` applies: the benchmark receiver as a
+# Program and its Service. Other bench services and the local operator may
+# open streams to it. Re-adding changes only what this side wrote
+# (docs/link-api.md).
+apiVersion: warren/v1
+kind: Program
+metadata: {name: bench}
+spec:
+  args: [serve]
+---
+apiVersion: warren/v1
+kind: Service
+metadata: {name: bench}
+spec:
+  program: bench
+  protocols: [bench/1]
+  allow: ["bench@*", "admin@*"]
+  reach: ["bench@*"]

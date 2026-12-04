@@ -1,0 +1,27 @@
+# The objects `warren add warren-update` applies: the update plugin as a
+# Program, its Service (other members' update plugins fetch artifacts from
+# it) and its StoreAccess role (it reads Distributions and Programs and may
+# ask Warren to apply Distributions and take artifacts). Re-adding changes
+# only what this side wrote (docs/link-api.md).
+apiVersion: warren/v1
+kind: Program
+metadata: {name: update}
+spec:
+  args: [serve]
+---
+apiVersion: warren/v1
+kind: Service
+metadata: {name: update}
+spec:
+  program: update
+  protocols: [warren-update/2]
+  allow: ["update@*"]
+  reach: ["update@*"]
+---
+apiVersion: plugin.warren/v1
+kind: StoreAccess
+metadata: {name: update}
+spec:
+  program: update
+  read: [Distribution, Program]
+  apply: true

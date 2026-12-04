@@ -1,0 +1,184 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// fsutilAnnotation allows a flagged call in production code; a reason must
+// follow.
+const fsutilAnnotation = "fsutil:ok"
+
+// prodSkipDirs are the directories that may make the raw calls: the
+// primitives themselves and the repository's own tooling.
+var prodSkipDirs = []string{"internal/fsutil", "scripts"}
+
+// inetNetworks are the network names that never make a Unix socket. A
+// listener whose network is anything else, or is not a string literal (or a
+// constant of the file that is one), is flagged.
+var inetNetworks = map[string]bool{"tcp": true, "tcp4": true, "tcp6": true, "udp": true, "udp4": true, "udp6": true}
+
+// importPaths maps the name each import of f is known by to its path.
+func importPaths(f *ast.File) map[string]string {
+	out := map[string]string{}
+	for _, imp := range f.Imports {
+		path := strings.Trim(imp.Path.Value, "\"`")
+		name := path[strings.LastIndex(path, "/")+1:]
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		if name != "_" && name != "." {
+			out[name] = path
+		}
+	}
+	return out
+}
+
+// stringConsts maps the constants of f that are string literals to their
+// value: the network argument of a listener may name one.
+func stringConsts(f *ast.File) map[string]string {
+	out := map[string]string{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok {
+			return true
+		}
+		for i, id := range vs.Names {
+			if i >= len(vs.Values) {
+				break
+			}
+			if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if v, err := strconv.Unquote(lit.Value); err == nil {
+					out[id.Name] = v
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// checkProdFile returns the unannotated raw file system calls of a
+// production (non-test) file at rel: a Unix listener not made by
+// fsutil.ListenUnix (a client that sees the path may be refused, a close may
+// unlink a newer socket), flock or LockFileEx not through fsutil.Lock (each
+// site grows its own wait loop; flock and fcntl locks are found through the
+// import path, so an import alias does not hide them), and an os.Stat or
+// os.Lstat of a path that the same function then reads with os.ReadFile or
+// opens with os.Open (the path may be replaced in between: use
+// fsutil.ReadSmall). A listener whose network is not a string literal (or a
+// constant of the file) naming tcp or udp is flagged: it may be a Unix
+// socket.
+func checkProdFile(path, rel string) ([]string, error) {
+	for _, dir := range prodSkipDirs {
+		if rel == dir || strings.HasPrefix(rel, dir+"/") {
+			return nil, nil
+		}
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+	allowed := allowedLines(fset, f, fsutilAnnotation)
+	var out []string
+	flag := func(pos token.Pos, what string) {
+		p := fset.Position(pos)
+		if !allowed[p.Line] {
+			out = append(out, fmt.Sprintf("%s:%d: %s (use internal/fsutil, or annotate with // %s <reason>)", p.Filename, p.Line, what, fsutilAnnotation))
+		}
+	}
+	imports := importPaths(f)
+	consts := stringConsts(f)
+	// pkgCall returns the import path of the package a call is made on
+	// ("" for a method or a function of this package) and the called name.
+	pkgCall := func(call *ast.CallExpr) (pkg, name string) {
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return "", ""
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil {
+			return imports[id.Name], sel.Sel.Name
+		}
+		return "", sel.Sel.Name
+	}
+	// inetNetwork reports whether arg is a string literal (or a constant
+	// that is one) naming a TCP or UDP network.
+	inetNetwork := func(arg ast.Expr) bool {
+		var v string
+		switch a := arg.(type) {
+		case *ast.BasicLit:
+			if a.Kind != token.STRING {
+				return false
+			}
+			v, _ = strconv.Unquote(a.Value)
+		case *ast.Ident:
+			c, ok := consts[a.Name]
+			if !ok {
+				return false
+			}
+			v = c
+		default:
+			return false
+		}
+		return inetNetworks[v]
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			pkg, name := pkgCall(n)
+			switch {
+			case pkg == "net" && (name == "ListenUnix" || name == "ListenUnixgram"):
+				flag(n.Pos(), "net."+name+": a raw Unix listener")
+			case (name == "Listen" || name == "ListenPacket") && (pkg == "net" || pkg == "crypto/tls" || (pkg == "" && len(n.Args) == 3)):
+				// net.Listen(network, addr), tls.Listen(network, addr, cfg),
+				// and the method ListenConfig.Listen(ctx, network, addr).
+				network := 0
+				if pkg == "" {
+					network = 1
+				}
+				if len(n.Args) > network && !inetNetwork(n.Args[network]) {
+					flag(n.Pos(), name+" with a network that is not a literal tcp or udp one: a raw Unix listener")
+				}
+			case (pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Flock" || name == "FcntlFlock"):
+				flag(n.Pos(), name+": a raw file lock")
+			case (pkg == "golang.org/x/sys/windows" || pkg == "syscall") && name == "LockFileEx":
+				flag(n.Pos(), name+": a raw file lock")
+			}
+		case *ast.FuncDecl:
+			if n.Body == nil {
+				return true
+			}
+			statted := map[string]bool{}
+			ast.Inspect(n.Body, func(m ast.Node) bool {
+				call, ok := m.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				if pkg, name := pkgCall(call); pkg == "os" && (name == "Stat" || name == "Lstat") {
+					statted[types.ExprString(call.Args[0])] = true
+				}
+				return true
+			})
+			ast.Inspect(n.Body, func(m ast.Node) bool {
+				call, ok := m.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				if pkg, name := pkgCall(call); pkg == "os" && (name == "ReadFile" || name == "Open" || name == "OpenFile") && statted[types.ExprString(call.Args[0])] {
+					flag(call.Pos(), "os."+name+" of a path the function also stats: the path can change in between")
+				}
+				return true
+			})
+		}
+		return true
+	})
+	slices.Sort(out)
+	return out, nil
+}

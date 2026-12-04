@@ -1,0 +1,24 @@
+# The objects `warren add warren-tailscale` applies, the same as the regular
+# presets: the Tailscale plugin as a Program filling the Link role "ts" and
+# the Admission role "ts", stopped until tailscaled runs and you start it
+# (`warren start tailscale`). Without a shared section peers must carry
+# tag:warren and listen on port 7778; set both for the whole mesh in the
+# Link's shared section. Re-adding changes only what this side wrote
+# (docs/link-api.md).
+apiVersion: warren/v1
+kind: Program
+metadata: {name: tailscale}
+spec:
+  enabled: false
+---
+apiVersion: plugin.warren/v1
+kind: Link
+metadata: {name: ts}
+spec:
+  program: tailscale
+---
+apiVersion: plugin.warren/v1
+kind: Admission
+metadata: {name: ts}
+spec:
+  program: tailscale

@@ -1,0 +1,496 @@
+openapi: 3.1.0
+info:
+  title: Warren service API
+  version: "1"
+  summary: What a service uses to say it is up, find others and open streams.
+  description: |
+    Served on `service.sock` in the program directory of every Program with
+    the role `service`; each socket speaks for its own service. A
+    plugin-facing API: a body with a field this document does not list is
+    ignored (plugins are deployed over the mesh at different versions), while
+    the fields it lists are still validated. A path or method it does not
+    list gets `404 unknown`.
+
+    Every request may name the instance it comes from in `X-Warren-Instance`
+    (the value of `WARREN_INSTANCE`). For a Program a supervisor runs, it may
+    be left out while exactly one instance is registered. A request that
+    names no running instance is `409 instance`; before the supervisor has
+    registered any instance every request is `503 instance`.
+
+    The prose is in docs/service-api.md. The other direction, Warren opening a
+    stream to the service, is instream.yaml.
+servers:
+  - url: http://warren
+    description: The unix socket service.sock in the program directory.
+paths:
+  /v1/service/self:
+    get:
+      operationId: serviceSelf
+      summary: Who this service is.
+      parameters:
+        - $ref: '#/components/parameters/Instance'
+      responses:
+        '200':
+          description: This service, as the directory shows it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Self'
+              example: {name: chat, labels: {app: chat}, annotations: {}, protocols: [chat/1], node: laptop}
+        '409':
+          $ref: '#/components/responses/NoInstance'
+        '503':
+          $ref: '#/components/responses/AwaitingInstance'
+  /v1/service/presence:
+    put:
+      operationId: servicePresence
+      summary: "Say the service is up. A held request: the service is up while it is open."
+      description: |
+        The headers come back at once and the body stays open. A second presence
+        request replaces the first, which ends with a last line
+        `{"ended":"replaced"}`; removing the service (or its instance) ends the
+        request with `{"ended":"shutdown"}`. The body of the request is
+        optional.
+      parameters:
+        - $ref: '#/components/parameters/Instance'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PresenceRequest'
+            example: {protocols: [chat/1, chat/2]}
+      responses:
+        '200':
+          description: Registered; the body is held open.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ended'
+              example: {ended: replaced}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '409':
+          $ref: '#/components/responses/NoInstance'
+        '503':
+          $ref: '#/components/responses/AwaitingInstance'
+  /v1/service/query:
+    get:
+      operationId: serviceQuery
+      summary: Find services in the directory of this node and its direct members.
+      description: |
+        With `watch` and `since` the call holds until the directory changes or
+        60 seconds pass. A bad `selector` is `400 bad-request`. Entries are
+        sorted by address; a service that is down is listed with `up: false`.
+      parameters:
+        - $ref: '#/components/parameters/Instance'
+        - name: selector
+          in: query
+          description: "A label selector: `k=v`, `k==v`, `k!=v`, `k in (a,b)`, `k notin (a,b)`, `k`, `!k`, joined with commas."
+          schema: {type: string}
+        - name: name
+          in: query
+          description: Service name glob.
+          schema: {type: string, maxLength: 32}
+        - name: node
+          in: query
+          description: A literal node or sub-node name, or "*" for an ordinary node selector.
+          schema: {type: string, maxLength: 64}
+        - name: address
+          in: query
+          description: Address glob, including an explicit dotted node pattern for child services.
+          schema: {type: string}
+        - name: labels
+          in: query
+          description: Label selector over the service labels.
+          schema: {type: string}
+        - name: protocol
+          in: query
+          description: One advertised protocol.
+          schema: {type: string}
+        - name: serviceName
+          in: query
+          description: Full uid of a ServiceName claim held by the hosting node.
+          schema: {type: string}
+        - name: verified
+          in: query
+          description: Whether both nodes hold the querying Service pinned uid.
+          schema: {type: boolean}
+        - name: operator
+          in: query
+          description: Require an operator. True matches no directory entry.
+          schema: {type: boolean}
+        - name: node.labels
+          in: query
+          description: Node label selector, including local peer labels.
+          schema: {type: string}
+        - name: node.endorsed
+          in: query
+          description: Node claim pattern.
+          schema: {type: string}
+        - name: node.by
+          in: query
+          description: Label endorser, self, a key, or a named rule.
+          schema: {type: string}
+        - name: node.keys
+          in: query
+          description: Comma-separated full node keys.
+          schema: {type: string}
+        - name: node.names
+          in: query
+          description: Comma-separated node name globs.
+          schema: {type: string}
+        - name: node.platform
+          in: query
+          description: Platform glob.
+          schema: {type: string}
+        - name: watch
+          in: query
+          description: "`1` or `true`: hold until the directory changes."
+          schema: {type: string}
+        - name: since
+          in: query
+          description: The version of an earlier answer. Used with watch; treat it as opaque.
+          schema: {type: string}
+      responses:
+        '200':
+          description: The matching entries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueryAnswer'
+              example:
+                version: "12"
+                services:
+                  - {address: chat@server, name: chat, node: server, labels: {app: chat}, annotations: {}, protocols: [chat/1], up: true}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/NoInstance'
+        '503':
+          $ref: '#/components/responses/AwaitingInstance'
+  /v1/service/streams:
+    post:
+      operationId: serviceOpenStream
+      summary: Open a stream to another service. Upgrades to a raw byte pipe.
+      description: |
+        The request has no body; its parameters are headers. Warren checks, in
+        order, that the node exists, that `reach` matches the target, that remote
+        opens pass NodePolicy inbound, that the target's `allow` lets the caller
+        in, that the protocol is one the target speaks, and that the target is
+        up and that it accepts the connection, and waits up to 30 seconds.
+        After the 101 the connection carries raw bytes both ways; a half close
+        ends one direction.
+
+        A refusal from the remote node passes through with its status and
+        code, for example `403 not-member` (the nodes do not prove membership
+        of the same mesh to each other), `403 refused` (the remote node is not
+        listening, `listen: false`) or `503 not-available` (its policy cannot
+        be read now).
+      parameters:
+        - $ref: '#/components/parameters/Instance'
+        - name: Connection
+          in: header
+          required: true
+          schema: {type: string, const: Upgrade}
+        - name: Upgrade
+          in: header
+          required: true
+          schema: {type: string, const: warren-stream}
+        - name: X-Warren-To
+          in: header
+          required: true
+          description: "The target, `service@node`. A trailing `[route]` is accepted and ignored."
+          schema: {type: string}
+        - name: X-Warren-Protocol
+          in: header
+          description: The protocol to speak. Default is the target's first one.
+          schema: {type: string, minLength: 1, maxLength: 64, pattern: '^[\x21-\x2b\x2d-\x7e]+$'}
+      responses:
+        '101':
+          description: The connection is now the stream.
+          headers:
+            Connection:
+              schema: {type: string, const: Upgrade}
+            Upgrade:
+              schema: {type: string, const: warren-stream}
+        '400':
+          description: "`bad-request` (a bad address, header or missing Upgrade) or `unsupported` (the target does not speak the protocol)."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: "`instance`: X-Warren-Instance names no running instance of this service."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/Busy'
+        '503':
+          description: "`instance`: the supervisor has registered no instance yet; or `not-available` passed on from the remote node."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: "`offline`: no route to the node, the service is down, or its in.sock refuses."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: "`lost`: the stream failed on the way."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/secrets:
+    get:
+      operationId: serviceSecrets
+      summary: The program's secrets entries with their epochs, no values (the notify change indication).
+      description: |
+        One entry per item of the Program's `secrets`, with what this node
+        delivers for it. A new `epoch` means new values; `state` other than
+        `delivered` or `kept` means the program has none. With `watch` and
+        `since` the call holds until the list changes or 60 seconds pass.
+        Plaintext never appears here. The answer carries
+        `Cache-Control: no-store`.
+      parameters:
+        - $ref: '#/components/parameters/Instance'
+        - name: watch
+          in: query
+          description: "`1` or `true`: hold until the list changes."
+          schema: {type: string}
+        - name: since
+          in: query
+          description: The version of an earlier answer. Used with watch; treat it as opaque.
+          schema: {type: string}
+      responses:
+        '200':
+          description: The entries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecretList'
+              example:
+                version: "3"
+                secrets:
+                  - {name: db, from: "ed25519:tQdqhHSoMtruTdW0BAmDtmI7XzRKylfU1u5Lrz8lnm4", as: api, state: delivered, epoch: AAECAwQFBgcICQoLDA0ODw}
+        '409':
+          $ref: '#/components/responses/NoInstance'
+        '503':
+          $ref: '#/components/responses/AwaitingInstance'
+  /v1/secrets/{name}:
+    get:
+      operationId: serviceSecret
+      summary: "The values of one of the program's `as: api` secrets."
+      description: |
+        Only entries with `as: api` are served, to the Service program that
+        names them. Values are base64 (standard, padded). The answer carries
+        `Cache-Control: no-store`. `kept` deliveries (the creator lost
+        membership or acceptance after this node received the epoch) are
+        still served.
+      parameters:
+        - $ref: '#/components/parameters/Instance'
+        - name: name
+          in: path
+          required: true
+          description: The Secret name, as in the Program's `secrets` entry.
+          schema: {type: string, maxLength: 63}
+      responses:
+        '200':
+          description: The values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecretValues'
+              example: {name: db, from: "ed25519:tQdqhHSoMtruTdW0BAmDtmI7XzRKylfU1u5Lrz8lnm4", epoch: AAECAwQFBgcICQoLDA0ODw, data: {password: aHVudGVyMg==}}
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/NoInstance'
+        '503':
+          description: "`unavailable`: the entry exists but nothing is delivered to this node (not selected, not sealed to it yet, the creator not accepted, refused, or the seal does not open with this node's key). `instance`: the supervisor has registered no instance yet."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  headers:
+    XWarrenError:
+      description: The error code, the same as `error` in the body.
+      schema:
+        type: string
+  parameters:
+    Instance:
+      name: X-Warren-Instance
+      in: header
+      required: false
+      description: The instance the request comes from (`WARREN_INSTANCE`). Left out, the only registered instance.
+      schema: {type: string}
+  responses:
+    NoInstance:
+      description: "`instance`: X-Warren-Instance names no running instance of this service."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    AwaitingInstance:
+      description: "`instance`: the supervisor has registered no instance of this service yet."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BadRequest:
+      description: "`bad-request`: a body, header or parameter is not valid. `detail` says which."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Refused:
+      description: "`refused`: the caller may not do this."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: "`no-target`: there is no such thing."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Busy:
+      description: "`busy`: too many at once."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: "`too-large`: the body is over the limit of this endpoint."
+      headers:
+        X-Warren-Error:
+          $ref: '#/components/headers/XWarrenError'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      description: Every refusal. The code is also in the X-Warren-Error header.
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          description: The code, for example bad-request, too-large, refused, no-target, unsupported, busy, offline, lost, instance, unavailable.
+        detail:
+          type: string
+          description: What is wrong, for people.
+    Self:
+      type: object
+      required: [name, labels, annotations, protocols, node]
+      properties:
+        name: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+        annotations: {type: object, additionalProperties: {type: string}}
+        protocols: {type: array, items: {type: string}}
+        node: {type: string}
+    PresenceRequest:
+      type: object
+      additionalProperties: true
+      properties:
+        protocols:
+          type: array
+          maxItems: 32
+          description: Replaces the configured protocols in the directory; leave it out to keep them.
+          items: {type: string, minLength: 1, maxLength: 64, pattern: '^[\x21-\x2b\x2d-\x7e]+$'}
+    Ended:
+      description: The last line of a held presence request.
+      type: object
+      required: [ended]
+      properties:
+        ended: {type: string, enum: [replaced, shutdown]}
+    Entry:
+      type: object
+      required: [address, name, node, labels, annotations, protocols, up]
+      properties:
+        address: {type: string}
+        name: {type: string}
+        node: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+        annotations: {type: object, additionalProperties: {type: string}}
+        protocols: {type: array, items: {type: string}}
+        up: {type: boolean}
+    SecretRef:
+      type: object
+      required: [name, from, as, state]
+      properties:
+        name: {type: string}
+        from: {type: string, description: "The creator's key."}
+        as: {type: string, enum: [file, api, env]}
+        state: {type: string, enum: [delivered, kept, unavailable, refused, undecryptable, write-failed]}
+        epoch: {type: string, description: "base64url of the 16-byte epoch, when there is a delivery."}
+    SecretList:
+      type: object
+      required: [version, secrets]
+      properties:
+        version: {type: string}
+        secrets: {type: array, items: {$ref: '#/components/schemas/SecretRef'}}
+    SecretValues:
+      type: object
+      required: [name, from, epoch, data]
+      properties:
+        name: {type: string}
+        from: {type: string}
+        epoch: {type: string}
+        data: {type: object, additionalProperties: {type: string, contentEncoding: base64}}
+    QueryAnswer:
+      type: object
+      required: [version, services]
+      properties:
+        version: {type: string}
+        services: {type: array, items: {$ref: '#/components/schemas/Entry'}}

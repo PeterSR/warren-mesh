@@ -1,0 +1,16 @@
+# The objects `warren add warren-link-tcp` applies, the same as the regular
+# presets: the plain TCP link as a Program filling the Link role "tcp".
+# Without a shared section the plugin listens on port 7779; set the port
+# every node of the mesh uses in the Link's shared section (`warren install
+# --link-shared tcp=<file>`). Re-adding changes only what this side wrote
+# (docs/link-api.md).
+apiVersion: warren/v1
+kind: Program
+metadata: {name: tcp}
+spec: {}
+---
+apiVersion: plugin.warren/v1
+kind: Link
+metadata: {name: tcp}
+spec:
+  program: tcp

@@ -1,0 +1,63 @@
+openapi: 3.1.0
+info:
+  title: Warren update protocol, warren-update/2
+  version: "2"
+  summary: How the update plugins of the members of a mesh move artifacts between each other.
+  description: |
+    The stream protocol `warren-update/2` of the update plugin (service
+    `update`): one plain HTTP/1.1 request inside a Warren stream (see
+    instream.yaml for how the stream arrives). The callers are the update
+    plugins of other members; the Service's `allow` says which. Artifacts are
+    not secret within the mesh (a node serves only what its own mesh names,
+    never what another mesh sharing the machine's store holds) and are
+    addressed by sha256 only: the caller verifies the hash
+    of what it gets, and so does its Warren when the bytes are uploaded
+    through the store API (store.yaml). A peer that serves other bytes is
+    skipped.
+
+    Warren decides what a node needs; the plugin only moves bytes. Errors are
+    `{error, detail}` with the code also in `X-Warren-Error`. Any other method
+    or path is answered `404 unknown`.
+servers:
+  - url: http://update
+    description: Inside a warren-update/2 stream.
+paths:
+  /v2/artifacts/{ref}:
+    parameters:
+      - name: ref
+        in: path
+        required: true
+        description: "`sha256:<64 lowercase hex>`; the 64 lowercase hex digits alone are accepted too."
+        schema: {type: string, maxLength: 71}
+    get:
+      operationId: updateGetArtifact
+      summary: Fetch an artifact this node's store holds and its mesh names.
+      responses:
+        '200':
+          description: The artifact's bytes, with Content-Length.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '400':
+          description: "`bad-request`: not a sha256 reference."
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '404':
+          description: "`no-target`: not here, or not named by this node's mesh (the same answer, so it never tells whether another mesh sharing the store holds it). (`unknown` for any other method or path.)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503':
+          description: "`unavailable`: the plugin cannot reach its Warren, or the artifact's size is unknown."
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+components:
+  schemas:
+    Error:
+      type: object
+      required: [error, detail]
+      properties:
+        error: {type: string}
+        detail: {type: string}

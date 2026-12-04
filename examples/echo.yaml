@@ -1,0 +1,24 @@
+# A service and the program behind it, for `warren apply -f examples/echo.yaml`.
+# socat answers every stream with what it read. Other nodes' "client"
+# services reach it as echo@<this node>, speaking echo/1, and so does the
+# local operator. It is a raw Service: socat knows nothing about Warren, so
+# Warren connects to the socket socat listens on. Adjust the uid in the
+# paths to your own.
+apiVersion: warren/v1
+kind: Program
+metadata: {name: echo}
+spec:
+  path: /usr/bin/socat
+  args: ["UNIX-LISTEN:/run/user/1000/echo.sock,fork,mode=600", "EXEC:/bin/cat"]
+---
+apiVersion: warren/v1
+kind: Service
+metadata:
+  name: echo
+  labels: {app: echo}
+spec:
+  program: echo
+  inbound: raw
+  listen: /run/user/1000/echo.sock
+  protocols: [echo/1]
+  allow: ["client@*"]
