@@ -220,6 +220,38 @@ paths:
                     at: 1796155200000000000
         '403': {$ref: '#/components/responses/Refusal'}
         '503': {$ref: '#/components/responses/Refusal'}
+  /v1/peer/routes:
+    get:
+      operationId: listSharedRoutes
+      summary: List the routes the target learned from the joins it admitted.
+      description: |
+        On either pipe of an active member's session. Each entry is the
+        address a node gave for itself on a link when it joined through the
+        target, for nodes that are still active members, except the caller.
+        The caller keeps an entry only if the target admitted its key, and
+        uses it only once the node at the address proves that key. A Warren
+        that does not share routes answers 404.
+      responses:
+        '200':
+          description: The target's first-hand routes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [routes]
+                properties:
+                  routes:
+                    type: array
+                    maxItems: 256
+                    items: {$ref: '#/components/schemas/SharedRoute'}
+              example:
+                routes:
+                  - link: tcp
+                    address: 'homeserver2:7779'
+                    key: 'ed25519:zj'
+                    name: homeserver2
+        '403': {$ref: '#/components/responses/Refusal'}
+        '404': {$ref: '#/components/responses/Refusal'}
   /v1/peer/guards:
     get:
       operationId: listGuards
@@ -476,6 +508,14 @@ components:
         reason: {type: string, maxLength: 1024}
         gen: {type: integer, minimum: 1, description: Generation number, present on committed outcomes.}
         at: {type: integer, format: int64, description: Decision wall time in Unix nanoseconds.}
+    SharedRoute:
+      type: object
+      required: [link, address, key, name]
+      properties:
+        link: {type: string}
+        address: {type: string, maxLength: 512}
+        key: {type: string}
+        name: {type: string}
     Guard:
       type: object
       required: [id, attempt, kind, subject, subjectKind, state]

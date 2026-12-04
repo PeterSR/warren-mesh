@@ -397,7 +397,18 @@ address as a durable route back to the new member on the link the join
 arrived on, at most 256 of them, one per key and link. So a sponsor whose
 link lists no peers, such as TCP without `--peer`, can still dial the nodes
 it admitted and open streams to them. Only the node that admitted a key keeps
-its route, and a changed address from that node is applied at once. The route
+its route, and a changed address from that node is applied at once.
+
+Members share these routes so that nodes with different sponsors (two
+servers burrowed from one laptop, say) reach each other. A node asks every
+member it has a session with for the routes that member learned from the
+joins it admitted (`GET /v1/peer/routes`), when the session comes up and
+every five minutes while it lasts. It keeps a route to node K only when it
+comes from the member that admitted K, never in place of a route of its own
+to K, at most 256 shared routes, and only on a link of the same name that it
+runs. A shared route is kept and dropped like a learned one, below, and is
+used only once the node at the address proves K's key. A member running
+an older Warren answers 404 and shares nothing. The route
 goes when the key stops being an active member, or when the address answers
 as another key or as this node itself. A node that is merely offline keeps
 its route. While the route's key is known the sponsor probes it on the member
@@ -478,8 +489,9 @@ it dials the routes that are due:
   lockout guard), the side that dialled redials at once.
 
 Besides the routes a link reports, Warren keeps the route of an installed
-node to its sponsor (from the invite) and the routes back to the nodes it
-sponsored ([Join and admission](#join-and-admission)).
+node to its sponsor (from the invite), the routes back to the nodes it
+sponsored and the routes its members shared of the nodes they sponsored
+([Join and admission](#join-and-admission)).
 
 Several links can run at once (for example `tcp` and `ts`); routes are per
 link. Warren only talks to members it reaches directly over a route. Objects

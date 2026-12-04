@@ -7,6 +7,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Members share the routes they learned from the joins they admitted (`GET /v1/peer/routes`), so nodes with different sponsors, such as two servers burrowed from one laptop, reach each other without fixed `--peer` routes ([architecture](docs/architecture.md#join-and-admission)).
+- `warren install` leaves a `warren` command in `$WARREN_BIN_DIR` (default `~/.local/bin`) unless a file is there already, so a burrowed node has one ([install](docs/install.md)).
+- `process.Handle` in the supervisor SDK, a handle on one process that never refers to another that took its pid.
+
+### Fixed
+
+- `warren-systemd` no longer runs `systemctl --user show` for every launch several times a second, which kept the user manager at 20 to 28% of a CPU on an idle node. It watches a running unit's main process through a handle and asks systemd only once that process has exited.
+
 ## [0.1.0] - 2026-12-04
 
 Initial release.

@@ -69,8 +69,13 @@ links (TCP and Tailscale, say) is refused with the links named, and you
 pick one with `--link`. To use admission plugins, use
 `--join LINK:ADDRESS`. The installed node remembers the authenticated
 sponsor route, and the sponsor keeps the address the new node gave for itself
-on that link as its route back (for as long as the node is a member). A
-fresh install grants no remote management by default.
+on that link as its route back (for as long as the node is a member) and
+shares it with the other members, so nodes with different sponsors reach
+each other too. A successful install also leaves a `warren` command in
+`$WARREN_BIN_DIR` (default `~/.local/bin`) unless a file is there already,
+which matters for a burrowed node: its installer ran from a staging
+directory that is gone afterwards. A fresh install grants no remote
+management by default.
 `--grant KEY` creates a rule named `admin` that grants `["*"]` to the
 specified key. Manage the policy after installation with `warren apply`.
 

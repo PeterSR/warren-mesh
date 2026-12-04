@@ -29,6 +29,10 @@ func (s *Session) servePeer(w http.ResponseWriter, r *http.Request) {
 		s.serveRequest(w, digest)
 		return
 	}
+	if r.URL.Path == routesPath && r.Method == http.MethodGet {
+		s.serveRoutes(w)
+		return
+	}
 	if s.servePeerManagement(w, r) {
 		return
 	}

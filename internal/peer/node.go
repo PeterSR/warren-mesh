@@ -48,6 +48,9 @@ type Options struct {
 	// Joined, if set, is told about every join this node answered with a
 	// proof, after the endorsement was signed. ctx is the channel's.
 	Joined func(ctx context.Context, req JoinRequest)
+	// Routes, if set, is asked for the routes this node shares with the
+	// member asker (GET /v1/peer/routes); see SharedRoute.
+	Routes func(asker string) []SharedRoute
 }
 
 // Node pairs pipes, serves exports and pulls into one receiving engine.
@@ -57,6 +60,7 @@ type Node struct {
 	admit      func(context.Context, JoinRequest) (string, error)
 	sponsoring func(JoinRequest) (func(error), error)
 	joined     func(context.Context, JoinRequest)
+	routes     func(string) []SharedRoute
 	storeEpoch string
 	preauth    chan struct{}
 	// openSpent is the bytes of large open bodies (above openFreeBytes)
@@ -161,7 +165,7 @@ func New(engine *receive.Engine, key *nodekey.Key, opt Options) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{
-		engine: engine, key: key, admit: opt.Admit, sponsoring: opt.Sponsoring, joined: opt.Joined, preauth: make(chan struct{}, maxPreauth),
+		engine: engine, key: key, admit: opt.Admit, sponsoring: opt.Sponsoring, joined: opt.Joined, routes: opt.Routes, preauth: make(chan struct{}, maxPreauth),
 		acceptTimeout: acceptHandshakeTimeout,
 		storeEpoch:    epoch, hostListen: !opt.DialOnly, hostRelay: !opt.NoRelay,
 		changed: make(chan struct{}), sessions: map[sessionKey]*Session{}, pulling: map[string]chan struct{}{},
