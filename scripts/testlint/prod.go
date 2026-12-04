@@ -88,7 +88,7 @@ func stringConsts(f *ast.File) map[string]string {
 // socket. os.Chtimes is flagged too: stamping a file moves its change time,
 // and fsutil.SHA256FileCached keys its sums by that, so one stamp makes every
 // process on the host hash the file again.
-func checkProdFile(path, rel string) ([]string, error) {
+func checkProdFile(path, rel string) ([]finding, error) {
 	for _, dir := range prodSkipDirs {
 		if rel == dir || strings.HasPrefix(rel, dir+"/") {
 			return nil, nil
@@ -100,21 +100,16 @@ func checkProdFile(path, rel string) ([]string, error) {
 		return nil, err
 	}
 	inHandover := rel == handoverDir || strings.HasPrefix(rel, handoverDir+"/")
-	allowed := allowedLines(fset, f, fsutilAnnotation)
+	r := newReporter(fset, f, rel, allowedLines(fset, f, fsutilAnnotation))
 	termAllowed := allowedLines(fset, f, termsafeAnnotation)
 	inCLI := rel == "cmd/warren" || strings.HasPrefix(rel, "cmd/warren/")
-	var out []string
 	// flagHard is a finding no annotation silences: what the rule protects
 	// has one owner, and a reason written at the call site cannot change that.
 	flagHard := func(pos token.Pos, what string) {
-		p := fset.Position(pos)
-		out = append(out, fmt.Sprintf("%s:%d: %s (not suppressible: only internal/handover may do this)", p.Filename, p.Line, what))
+		r.flagIn(nil, "fsutil", r.enclosing(pos), pos, what+" (not suppressible: only internal/handover may do this)")
 	}
 	flag := func(pos token.Pos, what string) {
-		p := fset.Position(pos)
-		if !allowed[p.Line] {
-			out = append(out, fmt.Sprintf("%s:%d: %s (use internal/fsutil, or annotate with // %s <reason>)", p.Filename, p.Line, what, fsutilAnnotation))
-		}
+		r.flag("fsutil", pos, fmt.Sprintf("%s (use internal/fsutil, or annotate with // %s <reason>)", what, fsutilAnnotation))
 	}
 	imports := importPaths(f)
 	consts := stringConsts(f)
@@ -183,9 +178,7 @@ func checkProdFile(path, rel string) ([]string, error) {
 		return inetNetworks[v]
 	}
 	termFlag := func(pos token.Pos, what string) {
-		if p := fset.Position(pos); !termAllowed[p.Line] {
-			out = append(out, fmt.Sprintf("%s:%d: %s: text that can come from another host may reach the terminal (print through the output helpers in cmd/warren/out.go, clean it with internal/termsafe, or annotate with // %s <reason>)", p.Filename, p.Line, what, termsafeAnnotation))
-		}
+		r.flagIn(termAllowed, "termsafe", r.enclosing(pos), pos, fmt.Sprintf("%s: text that can come from another host may reach the terminal (print through the output helpers in cmd/warren/out.go, clean it with internal/termsafe, or annotate with // %s <reason>)", what, termsafeAnnotation))
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
@@ -256,6 +249,6 @@ func checkProdFile(path, rel string) ([]string, error) {
 		}
 		return true
 	})
-	slices.Sort(out)
-	return out, nil
+	slices.SortFunc(r.found, func(a, b finding) int { return strings.Compare(a.pos+": "+a.msg, b.pos+": "+b.msg) }) // as text, as it always was
+	return r.found, nil
 }

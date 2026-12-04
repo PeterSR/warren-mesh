@@ -59,6 +59,26 @@ and a flake is fixed, not rerun.
 - The rare legitimate use (a fake program that must stay alive, a delay the
   test measures, a short check that something does not happen) carries a
   trailing `// testwait:ok <reason>` comment on the same line.
+- A test goroutine does not use the test's `t`, whether `t.Fatal` or a
+  helper that takes `t` (`testwait.Recv(t, ...)`): the helper fails the
+  wrong goroutine, and after the test has returned it panics. Send the result
+  on a channel and assert in the test's own goroutine. Only `Error`, `Errorf`,
+  `Log`, `Logf`, `Name` and `Helper` may be called from another goroutine.
+  `go run ./scripts/testlint` refuses the rest (rule `testgo`).
+- Some lint rules start from a baseline, `scripts/testlint/baseline.txt`: the
+  sites that existed when the rule was added, per rule, file and function,
+  with a count. A new site fails, and so does a count that is higher than
+  the sites there are, so the file only shrinks and every fix lowers it in the
+  same change. CI also runs `-since <base branch>` and rejects a change that
+  makes the baseline larger. A commit of the change with a trailer
+  `lint-baseline: <rule> <file>:<function> [<file>:<function>...]` waives the
+  growth at those sites of that rule, for a renamed function or an exception
+  that review agreed to, and nothing else. A push to main skips the `-since`
+  check: the pull request that was merged ran it, and a squash merge loses
+  the trailer, so a waived growth would fail there. Put the trailer in the
+  pull request's commits, and keep it in the squash commit's message too.
+  `-print-baseline` prints what exists now, for a function that was renamed;
+  never use it to add a site.
 
 ## File system primitives
 

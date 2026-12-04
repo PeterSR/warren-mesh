@@ -146,6 +146,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The baseline check below reads the base branch's file.
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # golangci-lint must be able to read the export data of the Go
@@ -157,6 +159,29 @@ jobs:
         run: go mod tidy -diff
       - name: test waits
         run: go run ./scripts/testlint
+      - name: lint baselines only shrink
+        # A pull request is compared with its base branch, a push with the
+        # commit the branch was at before it. A new branch has an all-zero
+        # before, and a force push one that is gone: both fall back to where
+        # the branch left main. A push to main is not checked: the pull
+        # request that it merged was, and a squash merge drops the
+        # lint-baseline trailer of the commits it squashed, so the check would
+        # fail on a growth that review had already waived.
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            base="origin/$BASE_REF"
+          else
+            base="$BEFORE"
+            if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              base="$(git merge-base origin/main HEAD)"
+            fi
+          fi
+          go run ./scripts/testlint -since "$base"
       - name: package layers
         run: go run ./scripts/layerlint
       - run: go vet ./...
