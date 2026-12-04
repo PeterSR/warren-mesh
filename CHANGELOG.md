@@ -27,6 +27,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Security
 - A member can no longer block another node's route by sharing a false route to the same address first. Routes are kept per address and key, a route the node learned itself wins, and a dial's proof removes the wrong one.
 - Errors and refusal details from remote hosts and plugins can no longer print a forged extra line, and `warren secret reveal` escapes control, bidi and format characters in its JSON (a single raw value stays raw for piping).
+- TLS session resumption between members is explicitly disabled: the member check relies on a full handshake on every channel.
 
 ## [0.1.0] - 2026-12-04
 

@@ -155,6 +155,11 @@ func (k *Key) TLSConfig(server bool) *tls.Config {
 		NextProtos:            []string{ALPN},
 		InsecureSkipVerify:    true, // no CA: the key is checked against the member list
 		VerifyPeerCertificate: verifyEd25519,
+		// PeerKey and the member check run on a full handshake on every
+		// channel: a resumed TLS session skips VerifyPeerCertificate.
+		// Resumption is off, so a Config that is ever reused or cached
+		// cannot resume (a fresh Config per channel only happens to).
+		SessionTicketsDisabled: true,
 	}
 	if server {
 		c.ClientAuth = tls.RequireAnyClientCert
