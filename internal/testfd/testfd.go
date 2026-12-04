@@ -8,6 +8,7 @@
 package testfd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,18 +50,28 @@ func fdDir() string {
 // left out.
 func Snapshot(t testing.TB) Set {
 	t.Helper()
+	s, err := Take()
+	if err != nil {
+		t.Skip(err)
+	}
+	return s
+}
+
+// Take is Snapshot for code that has no test to skip: TestMain. It returns
+// an error where the system cannot list or identify descriptors.
+func Take() (Set, error) {
 	dir := fdDir()
 	if dir == "" || !canIdentify {
-		t.Skip("no /proc/self/fd or /dev/fd to list descriptors with")
+		return nil, errors.New("no /proc/self/fd or /dev/fd to list descriptors with")
 	}
 	d, err := os.Open(dir)
 	if err != nil {
-		t.Skip("cannot list descriptors: ", err)
+		return nil, fmt.Errorf("cannot list descriptors: %w", err)
 	}
 	defer d.Close()
 	names, err := d.Readdirnames(-1)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	self := int(d.Fd())
 	s := Set{}
@@ -80,7 +91,7 @@ func Snapshot(t testing.TB) Set {
 		}
 		s[fd] = id
 	}
-	return s
+	return s, nil
 }
 
 // Added is the descriptors in s that before did not have: a number that is
