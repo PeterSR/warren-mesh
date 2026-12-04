@@ -296,6 +296,11 @@ install so Warren reopens the same library at boot.
   anyway and reports the failure. The switch
   completes after the candidate starts Warren and completes the
   seed-authenticated handshake.
+- `warren uninstall --mesh <mesh> [--force] [--no-backup]` removes the mesh
+  from the host. It runs the installed plugin's `uninstall --mesh <mesh>`,
+  which removes the boot entry and stops the programs and Warren (from the
+  installed seed, so it needs no knowledge of the backend in the CLI), then
+  removes the state, runtime and refs Warren owns ([install.md](install.md#uninstall)).
 - `warren db rollback [--to <snapshot-id>] [--previous]` defaults to the
   most recent retained snapshot and current binary. It refuses an open
   guard or attempt. The selected binary must replay the snapshot and

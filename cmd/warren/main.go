@@ -108,6 +108,23 @@ func usage(w io.Writer) {
   secret reveal <name> [value] [--from <node>]
                                decrypt a Secret this node created or was sealed;
                                with a value name, print that value raw
+  uninstall --mesh M [--force] [--no-backup] [--dry-run]
+                               the inverse of install: the supervisor stops this mesh's
+                               programs and Warren and removes its boot entry, then the
+                               state, runtime directory and artifact refs of the mesh go,
+                               with the binaries only it used. Other meshes are untouched.
+                               Needs --mesh or WARREN_MESH, and acts only on the install
+                               whose ID and state path match; refused while a supervisor
+                               switch is open or Warren still runs.
+                               The state is archived first (to <state base>/<mesh>-uninstalled-
+                               <time>.tar.gz, beside the mesh's state directory; it holds
+                               the node's private key) unless --no-backup. Refused while
+                               this node is still a member of a mesh with other members,
+                               which would keep a dead member:
+                               run "warren leave" first, or --force. Safe to repeat: a
+                               retry after a failure finishes the job. --dry-run prints
+                               what would be stopped, archived and removed, and changes
+                               nothing
   leave                        leave the mesh: publish the departure and, once a
                                peer acknowledged it, stop every program and wipe
                                this node's key and state
@@ -274,6 +291,9 @@ func main() {
 	presetVersion := fs.String("version", "", "")
 	presetPlatform := fs.String("platform", "", "")
 	out := fs.String("o", "json", "")
+	force := fs.Bool("force", false, "uninstall: do not refuse a node that is still in a mesh")
+	noBackup := fs.Bool("no-backup", false, "uninstall: do not archive the state first")
+	dryRun := fs.Bool("dry-run", false, "uninstall: print what would be done and change nothing")
 	debug := fs.Bool("debug", false, "")
 	// Flags may come after positional arguments.
 	var pos []string
@@ -348,6 +368,9 @@ func main() {
 		*meshFlag = s.Mesh
 		seed = &s
 	}
+	if cmd == "uninstall" && *meshFlag == "" && os.Getenv("WARREN_MESH") == "" {
+		die(errors.New("uninstall needs --mesh <name> (or WARREN_MESH): it is not done to a mesh picked for you"))
+	}
 	mesh, err := pickMesh(*meshFlag, *state)
 	if err != nil {
 		die(err)
@@ -365,7 +388,7 @@ func main() {
 			die(err)
 		}
 	}
-	if seed == nil && cmd != "install" && cmd != "burrow" && cmd != "run" {
+	if seed == nil && cmd != "install" && cmd != "burrow" && cmd != "run" && cmd != "uninstall" {
 		if _, err := os.Lstat(stateDir); errors.Is(err, os.ErrNotExist) {
 			msg := fmt.Sprintf("no mesh %q on this host", mesh)
 			if here := meshesHere(*state); len(here) > 0 {
@@ -428,6 +451,15 @@ func main() {
 				Artifacts: *artifactDir, Node: *node, Trust: trustKeys, Unmanaged: *unmanaged, ViaConfig: *viaConfig, Restart: *restart})
 		}
 		if err != nil {
+			die(err)
+		}
+	case "uninstall":
+		if len(pos) != 0 || *node != "" {
+			die(errors.New("uninstall is local and takes flags only"))
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := uninstallPlanned(ctx, ctl, mesh, stateDir, runtimeDir, *force, !*noBackup, *dryRun); err != nil {
 			die(err)
 		}
 	case "db rollback":

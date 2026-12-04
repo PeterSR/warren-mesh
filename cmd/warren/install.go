@@ -124,6 +124,22 @@ func install(ctx context.Context, opt daemon.InstallOptions, f installFlags, c *
 		return err
 	}
 	defer unlock()
+	if !opt.Print {
+		// An install, fresh or over a half-removed state, voids what an
+		// uninstall of an earlier one left behind (a retry record would make
+		// a later uninstall of this install count as a retry), and takes the
+		// identity the mesh's refs and an uninstall are bound to.
+		base := filepath.Dir(opt.StateDir)
+		if err := daemon.CleanTombstones(base, opt.Mesh); err != nil {
+			return err
+		}
+		if err := daemon.RemoveUninstallRecord(base, opt.Mesh); err != nil {
+			return err
+		}
+		if _, err := artifact.EnsureInstallID(opt.StateDir); err != nil {
+			return err
+		}
+	}
 	hasLinkFlags := len(f.LinkConfigs) > 0 || len(f.LinkShared) > 0
 	if f.Preset == "" && f.Bundle == "" && opt.Supervisor != "" && f.Join == "" && f.JoinFile == "" && f.Grant == "" && !f.Unmanaged && f.Node == "" {
 		if hasLinkFlags {

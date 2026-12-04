@@ -189,6 +189,8 @@ func startMeshSupervisor(t *testing.T, n *hostNode, mesh string) {
 					ended <- err
 					return
 				}
+				// Where a stub systemctl finds it to stop it, as systemd would.
+				putTestFile(t, filepath.Join(n.home, "supervisor-"+mesh+".pid"), strconv.Itoa(cmd.Process.Pid), 0o600)
 				started <- cmd
 				ended <- cmd.Wait()
 				return
@@ -314,7 +316,7 @@ func newHostEnv(t *testing.T) *hostEnv {
 	if out, err := sleeper.CombinedOutput(); err != nil {
 		t.Fatalf("build sleeper: %v\n%s", err, out)
 	}
-	putTestFile(t, filepath.Join(e.bins, "systemctl"), "#!/bin/sh\nexit 0\n", 0o700)
+	putTestFile(t, filepath.Join(e.bins, "systemctl"), fakeSystemctl, 0o700)
 	e.warren = filepath.Join(e.bins, "warren")
 	pub, priv, err := bundle.GenerateKey()
 	if err != nil {
@@ -812,3 +814,27 @@ func TestLinkPortClashReported(t *testing.T) {
 		return strings.Contains(out, fmt.Sprintf("cannot listen on :%d", port)) && strings.Contains(out, "in use")
 	})
 }
+
+// fakeSystemctl is a user systemd that does nothing, except that disabling a
+// unit with --now stops the supervisor the test started for that mesh (its
+// pid is in $HOME/supervisor-<mesh>.pid), and fails once while
+// $HOME/fail-disable exists. Every call is logged to $HOME/systemctl.log.
+const fakeSystemctl = `#!/bin/sh
+echo "$@" >> "$HOME/systemctl.log"
+if [ "$2" = disable ] && [ "$3" = --now ]; then
+	if [ -e "$HOME/fail-disable" ]; then
+		rm "$HOME/fail-disable"
+		echo "simulated systemctl failure" >&2
+		exit 1
+	fi
+	mesh=${4#warren-exec-}
+	mesh=${mesh%.service}
+	pidfile="$HOME/supervisor-$mesh.pid"
+	if [ -e "$pidfile" ]; then
+		pid=$(cat "$pidfile")
+		kill "$pid" 2>/dev/null
+		while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+	fi
+fi
+exit 0
+`

@@ -193,6 +193,108 @@ With several meshes here, `--mesh NAME` or `WARREN_MESH` is required for
 every command; `--mesh` wins. Without either, the error lists the meshes. A
 name that has no state here is named in the error as well.
 
+## Uninstall
+
+`warren uninstall --mesh NAME [--force] [--no-backup]` (the mesh must be named
+with `--mesh` or `WARREN_MESH`; a sole mesh is not picked for you) is the inverse of
+`install` for one mesh. It undoes what install recorded, through whoever owns
+each part:
+
+- The supervisor plugin removes its own boot entry and stops the node's
+  programs and Warren. This is the `uninstall --mesh <mesh>` command every
+  supervisor has ([supervisor API](supervisor-api.md#operator-commands)),
+  which a supervisor switch uses too; it is run from the installed seed, so
+  the same command works for `warren-systemd`, and `warren-exec` on Linux,
+  macOS and Windows, with nothing of any of them in the `warren` command.
+- Warren removes the mesh's runtime directory, its state directory and its
+  refs and claims files in the binary store, and the binaries only this mesh
+  kept (what its refs, its claims and its seed name, minus whatever another
+  mesh on the host still lists). Other meshes are not touched. The binary
+  store is collected only by running nodes, so once the last mesh is gone
+  nothing would remove them later; that is why uninstall does it.
+
+It refuses while this node is an active member of a mesh with other members:
+they would keep a dead member, and go on trying to reach it. Run
+`warren leave` first (the node can be uninstalled once a peer acknowledged
+the departure), or pass `--force` to uninstall anyway. A node that does not
+answer within a few seconds cannot say whether it is still a member, so it is
+refused too while it holds a key, unless forced. A mesh the node is alone in
+needs no `--force`. It also refuses while a supervisor switch is open
+(`supervisor-switch.json`; finish it with `warren install --supervisor`
+first, since the other backend's boot entry would be left behind), and, after
+the supervisor has stopped the programs, while Warren still holds the store
+lock (it is still running).
+
+Uninstall works in two parts: a plan, then the action. The plan is built
+without changing anything, and every check that could fail for good is made in
+it, so the action can fail only for a reason that passes (a supervisor that
+errs, a full disk, a node still running) and a retry finishes the job.
+
+The plan proves the directory is this mesh's install before anything is
+locked or written (a dry run writes nothing at all, and never creates a lock
+file; leftover tombstones are cleaned only once the plan is proven, in a real
+run). It needs a supervisor seed or an install ID, and at least
+one Warren marker in the directory (`node.key`, `warren.db`, `install.json` or
+`store.lock`); a directory with neither is left alone, so a wrong `--state-dir`
+cannot delete someone's files. Each install has an ID, made when the mesh is
+first installed and kept in `install.id` in the state directory. The mesh's
+refs file in the binary store repeats it (with the state directory's path) and
+so does the retry record. The seed must name the mesh and both directories
+(the error prints the seed's); the runtime directory is removed only when the
+seed matched, its parents are private and it holds a Warren socket
+(`control.sock` or `lifecycle.sock`), otherwise it is left with a note; the
+binary store is the seed's
+library, not `WARREN_LIB_DIR`. Run with a state directory other than the one
+the mesh was installed with (a different `WARREN_STATE_DIR` or
+`XDG_STATE_HOME`), it finds no state, removes at most its own retry record and
+touches nothing else. An install made before IDs has none: it is uninstalled
+only on an exact state path match (its refs file's state line), and gets an ID
+the next time `warren install` runs on it. A mesh with no seed gets no
+supervisor call, and its runtime directory stays. The plan also checks the
+seed's supervisor binary (present, and the hash the seed records): if it
+cannot be run, uninstall refuses and names the boot entry to remove by hand,
+and `--force` skips the supervisor step with a note that the boot entry may
+remain. If the install changes between the plan and the lock (a concurrent
+install), uninstall fails with "the install changed while planning, run
+again".
+
+If the mesh's refs file in the library belongs to another install (the same
+mesh name under another state directory that shares the library), uninstall
+does not refuse: it skips the refs and binaries with a note, and removes the
+rest. Refusing would make this install impossible to remove for as long as the
+other one exists. The other install's refs keep its binaries.
+
+`warren uninstall --dry-run` prints the plan (what it would stop, archive and
+remove) and changes nothing.
+
+Unless `--no-backup` is given, the state directory is archived before anything
+is removed, once the node has been stopped so that its database is quiet. The
+archive is `<state base>/<mesh>-uninstalled-<UTC time>.tar.gz`, beside the
+mesh's state directory (mode 0600). It holds the node's private key: its path
+is printed with that warning. Keep it safe or delete it; Warren never reads it
+again. Binaries stored less than an hour ago are kept unless the mesh's own
+refs or seed list them.
+
+Uninstall names each thing it removed, and is safe to repeat. A step that
+fails (a supervisor that cannot remove its entry, a full disk) stops it with
+the state still in place; a record beside the state directory remembers that
+the refusal check passed and where the archive went, so running it again
+finishes the job without archiving a second time. The check is asked again on
+a retry only if the node answers. The record is bound to the install ID: one
+left by an earlier install of the same mesh name is ignored, and every
+`warren install` that is not `--print` voids it. The state directory is removed by
+renaming it, under the install lock, to a hidden `.<mesh>.removing-<random>`
+tombstone in the same directory and deleting that, so a concurrent install
+starts clean (on Windows the locks are closed first, since a directory with
+open files cannot be renamed). A stray tombstone is cleaned by the next
+uninstall or install of that mesh; if the process died after the rename, the
+node's private key sits in that hidden `.<mesh>.removing-*` directory until
+then.
+Run on a mesh that is not there, it says so and succeeds. If the state
+directory is gone but the boot entry is not (a mesh removed by hand), no
+supervisor seed is left to run the plugin from: remove that entry with the
+platform's own tool.
+
 ## Burrow
 
 `warren burrow TARGET` (also `warren add-node`) takes `--preset`,
@@ -268,8 +370,8 @@ does not redeem the new invitation: its proof for the run decides, so a key
 that is merely up in the mesh never completes an attempt by itself, and a
 target name that now points at another machine records that machine's key.
 A host that is installed for another mesh, or must get a different key, has
-to be wiped (uninstalled) first: the installer does not replace an existing
-install.
+to be uninstalled first (`warren uninstall`, see
+[Uninstall](#uninstall)): the installer does not replace an existing install.
 
 The target's output is shown prefixed with `target:`, with the invitation
 replaced by `[redacted]` and control characters removed. Neither the output
