@@ -26,6 +26,9 @@ func Possible(uc, c net.Conn) bool {
 // socketOf is c's socket, if c is a stream socket of its own.
 func socketOf(c net.Conn) (syscall.RawConn, bool) {
 	var sc syscall.Conn
+	if r, ok := c.(*received); ok {
+		c = r.Conn
+	}
 	if v, ok := Unix(c); ok {
 		if v.LocalAddr().Network() != "unix" {
 			return nil, false
@@ -136,7 +139,7 @@ func Receive(uc net.Conn, deadline time.Time) (net.Conn, error) {
 		_ = nc.Close()
 		return nil, errors.New("handover: the socket is not connected")
 	}
-	return nc, nil
+	return &received{Conn: nc}, nil
 }
 
 // scanRights is every descriptor number in oob, the control data a recvmsg

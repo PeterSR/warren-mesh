@@ -483,7 +483,10 @@ type linkclientBody struct{ Config, Shared json.RawMessage }
 // underlying is the connection a tracked channel wraps.
 func underlying(c net.Conn) net.Conn {
 	if tc, ok := c.(*trackedConn); ok {
-		return tc.Conn
+		c = tc.Conn
+	}
+	if u, ok := c.(interface{ Unwrap() net.Conn }); ok {
+		return u.Unwrap()
 	}
 	return c
 }

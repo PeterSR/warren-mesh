@@ -118,8 +118,8 @@ func TestExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	mine.Close() // the sender's copy, closed after the acknowledgement
-	if _, ok := got.(*net.TCPConn); !ok {
-		t.Fatalf("received a %T, want *net.TCPConn", got)
+	if _, ok := socketOf(got); !ok {
+		t.Fatalf("received a %T, want a stream socket", got)
 	}
 	if _, err := got.Write([]byte("ping")); err != nil {
 		t.Fatal(err)
@@ -361,5 +361,130 @@ func TestReceiveEndsWithTheConnection(t *testing.T) {
 	if c, err := Receive(warren, time.Now().Add(testwait.Timeout())); err == nil { // testwait:ok the receive's own deadline, as a safety net
 		c.Close()
 		t.Fatal("took a socket from a closed connection")
+	}
+}
+
+// handedOver hands a TCP socket over and returns Warren's end, the far end, and
+// the plugin making the shared file description blocking.
+func handedOver(t *testing.T) (got, far net.Conn, block func()) {
+	t.Helper()
+	plugin, warren := unixPair(t)
+	mine, far := tcpPair(t)
+	sent := make(chan error, 1)
+	go func() {
+		if err := ReadAsk(plugin); err != nil {
+			sent <- err
+			return
+		}
+		if err := Send(plugin, mine); err != nil {
+			sent <- err
+			return
+		}
+		sent <- ReadAck(plugin)
+	}()
+	if err := WriteAsk(warren); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Receive(warren, time.Now().Add(testwait.Timeout())) // testwait:ok the receive's own deadline, as a safety net
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { got.Close() })
+	if err := WriteAck(warren); err != nil {
+		t.Fatal(err)
+	}
+	if err, _ := testwait.Recv(t, sent, "the sender to finish"); err != nil {
+		t.Fatal(err)
+	}
+	return got, far, func() {
+		rc, err := mine.(*net.TCPConn).SyscallConn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rc.Control(func(fd uintptr) {
+			if err := syscall.SetNonblock(int(fd), false); err != nil {
+				t.Error(err)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// A plugin that makes the socket blocking cannot keep a deadline from ending
+// a read or a write that is in flight.
+func TestDeadlineEndsOperationsOnABlockingSocket(t *testing.T) {
+	t.Run("read", func(t *testing.T) {
+		got, _, block := handedOver(t)
+		block()
+		_ = got.SetReadDeadline(time.Now().Add(100 * time.Millisecond)) // testwait:ok the deadline under test
+		res := make(chan error, 1)
+		go func() { _, err := got.Read(make([]byte, 1)); res <- err }()
+		if err, _ := testwait.Recv(t, res, "the read to end at its deadline"); !isTimeout(err) {
+			t.Fatalf("read: %v, want a timeout", err)
+		}
+	})
+	t.Run("write", func(t *testing.T) {
+		got, _, block := handedOver(t)
+		block()
+		_ = got.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)) // testwait:ok the deadline under test
+		res := make(chan error, 1)
+		go func() {
+			buf := make([]byte, 1<<16)
+			for { // the far end reads nothing: the buffers fill and a write blocks
+				if _, err := got.Write(buf); err != nil {
+					res <- err
+					return
+				}
+			}
+		}()
+		if err, _ := testwait.Recv(t, res, "the write to end at its deadline"); !isTimeout(err) {
+			t.Fatalf("write: %v, want a timeout", err)
+		}
+	})
+	t.Run("close", func(t *testing.T) {
+		got, _, block := handedOver(t)
+		block()
+		res := make(chan error, 1)
+		go func() { _, err := got.Read(make([]byte, 1)); res <- err }()
+		time.Sleep(50 * time.Millisecond) // testwait:ok the read must be blocked before the close
+		_ = got.Close()
+		if err, _ := testwait.Recv(t, res, "the read to end at the close"); err == nil {
+			t.Fatal("read returned no error")
+		}
+	})
+}
+
+// On an ordinary socket a deadline that passes, in flight or idle, only
+// fails the operation: the connection carries on.
+func TestPassedDeadlineLeavesAnOrdinarySocketUsable(t *testing.T) {
+	got, far, _ := handedOver(t)
+	// In flight: the read waits, the deadline passes, the poller ends it.
+	_ = got.SetReadDeadline(time.Now().Add(50 * time.Millisecond)) // testwait:ok the deadline under test
+	if _, err := got.Read(make([]byte, 1)); !isTimeout(err) {
+		t.Fatalf("read in flight: %v, want a timeout", err)
+	}
+	// Idle: the deadline passes with nothing waiting, past the recheck too.
+	_ = got.SetReadDeadline(time.Now().Add(20 * time.Millisecond)) // testwait:ok the deadline under test
+	time.Sleep(3 * recheckEvery)                                   // testwait:ok the deadline must pass with no operation in flight
+	if _, err := got.Read(make([]byte, 1)); !isTimeout(err) {
+		t.Fatalf("read after an idle deadline: %v, want a timeout", err)
+	}
+	_ = got.SetDeadline(time.Time{})
+	if _, err := far.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 1)
+	_ = got.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read whose byte is written
+	if _, err := io.ReadFull(got, b); err != nil || b[0] != 'x' {
+		t.Fatalf("read after the deadlines: %q, %v", b, err)
+	}
+	if _, err := got.Write([]byte("y")); err != nil {
+		t.Fatalf("write after the deadlines: %v", err)
 	}
 }

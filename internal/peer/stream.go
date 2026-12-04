@@ -180,7 +180,9 @@ func (n *Node) OpenStream(ctx context.Context, link Link, address, expected stri
 		deadline = d
 	}
 	_ = c.SetDeadline(deadline)
-	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Unix(1, 0)) })
+	// Cancel by closing: the connection is not reused, and a close wakes a
+	// read that a deadline could not (see handover.Receive).
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	sc, _, err := upgrade.Dial(c, req, StreamProtocol)
 	if !stop() && err == nil {
 		_ = sc.Close()
