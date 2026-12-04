@@ -24,6 +24,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `warren burrow` shows why a link refused the target, such as the SSH link's `user@host` form, instead of "bootstrap probe did not return a platform". A link plugin refuses a target with `400 bad-target` and a reason; other probe failures are logged by the plugin and still answered without their text.
 - `warren preset keygen` never replaces an existing key file, and also writes the trust key (the `ed25519:` form) to `<file>.pub`, ready for `--trust-key` or a `trust.keys` file.
 
+- A program that logs while it shuts down is no longer killed by its own log pipe. A stop signals the program's whole process group or unit, which included the helper that records its output; the helper died first, so the program's next line raised SIGPIPE and ended it before it finished. `docker compose up` run as a Program left its containers running that way. The helper now ignores the stop signals and ends when the program closes its output.
+
 ### Security
 - Text from other nodes, remote hosts and plugins can no longer print a forged extra line or reach the terminal unescaped: everything `warren` prints goes through one cleaning writer, `warren add --node` included, and `warren secret reveal` escapes control, bidi and format characters in its JSON. A single raw value (`secret reveal <s> <value>`) stays raw for a pipe and refuses a terminal unless `--raw` is given.
 - TLS session resumption between members is explicitly disabled: the member check relies on a full handshake on every channel.

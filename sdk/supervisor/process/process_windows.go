@@ -240,3 +240,5 @@ func (b *execBackend) Stop(ctx context.Context, l supervisor.Launch, grace time.
 	b.mu.Unlock()
 	return errors.Join(windows.CloseHandle(p.job), windows.CloseHandle(p.process))
 }
+
+func recordLogs() error { return supervisor.RecordLogs(os.Stdout, os.Stdin) }

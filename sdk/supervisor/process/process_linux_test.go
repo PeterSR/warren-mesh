@@ -349,3 +349,45 @@ func TestStopEndsLaunchThatLeftItsGroup(t *testing.T) {
 		t.Fatalf("pid %d still runs after stop: %v", p.PID, err)
 	}
 }
+
+// A stop signals the launch's whole process group, the record-logs helper
+// with it. The helper outlives the program: what the program logs while it
+// shuts down is recorded, and the program is not killed by a broken pipe
+// before it has finished (docker compose stopped that way left its
+// containers running).
+func TestStopKeepsTheLogHelperUntilTheProgramIsDone(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip(err)
+	}
+	sh, _ = filepath.EvalSymlinks(sh)
+	bin, err := testBinary(sh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	done := filepath.Join(state, "done")
+	backend := New(supervisor.Seed{StateDir: state})
+	l := supervisor.Launch{Binary: bin, Mesh: "alpha", Program: "app", Instance: "i1", Nonce: supervisor.Nonce(),
+		Args: []string{"-c", `trap 'sleep 0.5; echo stopping; sleep 0.5; echo stopped cleanly; touch "$DONE"; exit 0' TERM; echo ready; while :; do sleep 0.1; done`},
+		Env:  map[string]string{"DONE": done}, Log: filepath.Join(state, "logs", "app.log")}
+	ctx := context.Background()
+	if err := backend.Start(ctx, l); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Stop(context.Background(), l, 0) })
+	testwait.For(t, "the program to be ready", func() bool {
+		raw, _ := os.ReadFile(l.Log)
+		return strings.Contains(string(raw), "ready")
+	})
+	if err := backend.Stop(ctx, l, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(done); err != nil {
+		t.Fatalf("the program did not finish its shutdown: %v", err)
+	}
+	testwait.For(t, "the shutdown lines in the log", func() bool {
+		raw, _ := os.ReadFile(l.Log)
+		return strings.Contains(string(raw), "stopping") && strings.Contains(string(raw), "stopped cleanly")
+	})
+}

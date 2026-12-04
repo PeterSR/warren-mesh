@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
@@ -58,4 +59,16 @@ func loggedRun(args []string) error {
 		return errors.New("missing binary path and hash")
 	}
 	return ExecLogged(supervisor.Binary{Path: args[0], SHA256: args[1]}, args[2:])
+}
+
+// recordLogs is the record-logs helper. It shares the program's process
+// group, session or cgroup, so a stop that signals them all (systemd's, a
+// terminal's ^C) reaches it as well. It must outlive the program: a program
+// that logs while it shuts down would lose those lines, and die of SIGPIPE
+// on the next one before it finished stopping (docker compose then leaves
+// its containers running). So it ignores the stop signals and ends when the
+// last writer closes the pipe; a SIGKILL still ends it.
+func recordLogs() error {
+	signal.Ignore(syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	return supervisor.RecordLogs(os.Stdout, os.Stdin)
 }

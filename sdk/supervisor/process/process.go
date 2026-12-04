@@ -14,12 +14,7 @@
 //	}
 package process
 
-import (
-	"os"
-	"sync/atomic"
-
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
-)
+import "sync/atomic"
 
 // The helper commands the backend runs through the supervisor's own
 // executable.
@@ -52,7 +47,7 @@ func RunHelper(args []string) (bool, error) {
 	case LaunchCommand:
 		return true, launchProcess(args[1:])
 	case RecordLogsCommand:
-		return true, supervisor.RecordLogs(os.Stdout, os.Stdin)
+		return true, recordLogs()
 	case LoggedRunCommand:
 		return true, loggedRun(args[1:])
 	}
