@@ -114,7 +114,7 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 				die(err)
 			}
 		}
-		fmt.Printf("%s sha256:%s (%s %s, %d objects)\n", out, h, b.Manifest.Header.Name, b.Manifest.Header.Version, len(b.Manifest.Objects))
+		outf("%s sha256:%s (%s %s, %d objects)\n", out, h, b.Manifest.Header.Name, b.Manifest.Header.Version, len(b.Manifest.Objects))
 	case "artifact add":
 		if len(pos) != 1 {
 			die(fmt.Errorf("artifact add needs the file"))
@@ -123,7 +123,7 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 		if err != nil {
 			die(err)
 		}
-		fmt.Printf("sha256:%s %s\n", h, p)
+		outf("sha256:%s %s\n", h, p)
 	case "preset keygen":
 		if f.out == "" {
 			die(fmt.Errorf("preset keygen needs --out <file> for the private key"))
@@ -143,7 +143,7 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 		if err := writeKeypair(f.out, k.String(), priv); err != nil {
 			die(err)
 		}
-		fmt.Printf("public key: %s\ntrust key:  %s (also in %s.pub)\n", pub, k, f.out)
+		outf("public key: %s\ntrust key:  %s (also in %s.pub)\n", pub, k, f.out)
 	case "preset build":
 		if len(pos) == 0 && f.want.Name != "" && f.want.Platform != "" && f.artifacts != "" && f.key != "" {
 			v := f.want.Version
@@ -185,7 +185,7 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 		if err := os.WriteFile(pos[0]+".minisig", sig, 0o644); err != nil {
 			die(err)
 		}
-		fmt.Println(pos[0] + ".minisig")
+		outln(pos[0] + ".minisig")
 	case "preset keys":
 		if len(pos) != 0 {
 			die(fmt.Errorf("preset keys takes no arguments"))
@@ -195,7 +195,7 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 			if err != nil {
 				die(fmt.Errorf("built-in release key %q: %w", k, err))
 			}
-			fmt.Println(tk)
+			outln(tk)
 		}
 	case "bundle verify":
 		if len(pos) != 1 {
@@ -218,7 +218,7 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 			die(err)
 		}
 		hd := b.Manifest.Header
-		fmt.Printf("%s %s sha256:%s (%s, %d objects)\n", hd.Name, hd.Version, h, strings.TrimSpace(hd.Platform+" "+strings.Join(hd.Platforms, " ")), len(b.Manifest.Objects))
+		outf("%s %s sha256:%s (%s, %d objects)\n", hd.Name, hd.Version, h, strings.TrimSpace(hd.Platform+" "+strings.Join(hd.Platforms, " ")), len(b.Manifest.Objects))
 	case "preset verify":
 		if len(pos) != 1 {
 			die(fmt.Errorf("preset verify needs the preset's warren.yaml"))
@@ -239,7 +239,7 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 		if err != nil {
 			die(err)
 		}
-		fmt.Printf("%s %s signed by %s\n", m.Header.Name, m.Header.Version, signer)
+		outf("%s %s signed by %s\n", m.Header.Name, m.Header.Version, signer)
 	default:
 		return false
 	}

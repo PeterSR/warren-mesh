@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,6 +132,71 @@ func TestApplyAndAddRefuseEveryNode(t *testing.T) {
 			if err := checkTargetNode(cmd, ok); err != nil {
 				t.Errorf("%s --node %q: %v", cmd, ok, err)
 			}
+		}
+	}
+}
+
+// A change's reason can be written by another node (`warren add --node`
+// prints what the target answered): the line `warren add` prints is one
+// terminal safe line, as the one `warren apply` and the others print is.
+func TestAddPrintsRemoteReasonCleaned(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "wfake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	if err := os.Mkdir(filepath.Join(dir, "r"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "r", "control.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			_ = json.NewEncoder(w).Encode(map[string]any{"Changes": []map[string]any{
+				{"Kind": "Service", "Name": "web", "Outcome": "refused", "Reason": "bad\x1b]0;pwned\x07\nfake line‮", "Generation": 3}}})
+			return
+		}
+		_, _ = w.Write([]byte(`{"key":"k","objects":[]}`))
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	bin := filepath.Join(dir, "plugin")
+	if err := os.WriteFile(templatePath(bin), []byte("kind: Service\nmetadata: {name: web}\nspec: {program: web}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := runAdd(ctx, &client{sock: sock}, "peer", bin, &stdout, &stderr); err != nil {
+		t.Fatalf("add: %v (stderr %q)", err, stderr.String())
+	}
+	if got, want := stdout.String(), "Service/web refused (bad]0;pwned fake line) generation 3\n"; got != want {
+		t.Fatalf("stdout %q, want %q", got, want)
+	}
+}
+
+// changeLine is one line however the reason is written.
+func TestChangeLineIsOneCleanLine(t *testing.T) {
+	if got, want := changeLine("Service", "web", "ok", "a\r\nb\x1b[2J", 0), "Service/web ok (a  b[2J)"; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// One revealed value is raw into a pipe, refused on a terminal, and raw on a
+// terminal only with --raw.
+func TestRevealValueRefusesTerminal(t *testing.T) {
+	v := []byte("a\x1b[2Jb\x00")
+	var out bytes.Buffer
+	if err := writeRevealed(&out, v, "db", "pw", false, true); err == nil || out.Len() != 0 || !strings.Contains(err.Error(), "--raw") {
+		t.Fatalf("terminal: err %v, wrote %q", err, out.Bytes())
+	}
+	for _, c := range []struct{ raw, tty bool }{{false, false}, {true, true}, {true, false}} {
+		out.Reset()
+		if err := writeRevealed(&out, v, "db", "pw", c.raw, c.tty); err != nil || !bytes.Equal(out.Bytes(), v) {
+			t.Fatalf("%+v: err %v, wrote %q", c, err, out.Bytes())
 		}
 	}
 }

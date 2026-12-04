@@ -71,5 +71,5 @@ func uninstallPlanned(ctx context.Context, ctl *client, mesh, stateDir, runtimeD
 		return err
 	}
 	return daemon.Uninstall(ctx, daemon.UninstallOptions{Mesh: mesh, StateDir: stateDir, RuntimeDir: runtimeDir, LibDir: lib,
-		Force: force, Backup: backup, DryRun: dryRun, Admit: admitUninstall(ctl, stateDir, force), Out: os.Stdout})
+		Force: force, Backup: backup, DryRun: dryRun, Admit: admitUninstall(ctl, stateDir, force), Out: termOut()})
 }

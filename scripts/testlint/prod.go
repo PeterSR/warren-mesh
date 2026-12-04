@@ -182,6 +182,11 @@ func checkProdFile(path, rel string) ([]string, error) {
 		}
 		return inetNetworks[v]
 	}
+	termFlag := func(pos token.Pos, what string) {
+		if p := fset.Position(pos); !termAllowed[p.Line] {
+			out = append(out, fmt.Sprintf("%s:%d: %s: text that can come from another host may reach the terminal (print through the output helpers in cmd/warren/out.go, clean it with internal/termsafe, or annotate with // %s <reason>)", p.Filename, p.Line, what, termsafeAnnotation))
+		}
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
@@ -203,19 +208,25 @@ func checkProdFile(path, rel string) ([]string, error) {
 				flagHard(n.Pos(), name+": a descriptor is taken off a socket only by internal/handover.Receive")
 			case inCore && !(inHandover && name == "FileConn") && unixDial(n, pkg, name):
 				flag(n.Pos(), name+" of a unix socket, or of a descriptor that may be one: a plain read on macOS keeps the descriptors the peer attaches, so Warren reads every unix connection through fsutil.DialUnix or fsutil.ListenUnix")
-			case inCLI && ((pkg == "encoding/json" && name == "MarshalIndent") || (pkg == "" && name == "Write" && types.ExprString(n.Fun) == "os.Stdout.Write")):
-				// JSON from a remote host or a raw value is text another
-				// host chose: it goes through internal/termsafe before the
-				// terminal (Clean, Line or EscapeJSON), or says why not.
-				if p := fset.Position(n.Pos()); !termAllowed[p.Line] {
-					out = append(out, fmt.Sprintf("%s:%d: %s: text that can come from another host reaches the terminal (clean it with internal/termsafe, or annotate with // %s <reason>)", p.Filename, p.Line, types.ExprString(n.Fun), termsafeAnnotation))
-				}
+			case inCLI && ((pkg == "encoding/json" && name == "MarshalIndent") || (pkg == "fmt" && (name == "Print" || name == "Printf" || name == "Println"))):
+				// JSON from a remote host, or text printed straight past
+				// the CLI's output helpers (outf, outln, termOut, termErr),
+				// is text another host chose: it goes through
+				// internal/termsafe before the terminal, or says why not.
+				termFlag(n.Pos(), types.ExprString(n.Fun))
 			case pkg == "os" && name == "Chtimes":
 				flag(n.Pos(), "os.Chtimes: it changes the file's change time, which invalidates every hash cache keyed by it (use of a content-addressed file belongs in an index, not its timestamps)")
 			case (pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Flock" || name == "FcntlFlock"):
 				flag(n.Pos(), name+": a raw file lock")
 			case (pkg == "golang.org/x/sys/windows" || pkg == "syscall") && name == "LockFileEx":
 				flag(n.Pos(), name+": a raw file lock")
+			}
+		case *ast.SelectorExpr:
+			// os.Stdout and os.Stderr, however used (written to, passed to
+			// fmt.Fprint*, io.Copy or a logger): the CLI prints through
+			// termOut, termErr, outf and outln, which clean what they write.
+			if id, ok := n.X.(*ast.Ident); ok && inCLI && id.Obj == nil && imports[id.Name] == "os" && (n.Sel.Name == "Stdout" || n.Sel.Name == "Stderr") {
+				termFlag(n.Pos(), "os."+n.Sel.Name)
 			}
 		case *ast.FuncDecl:
 			if n.Body == nil {

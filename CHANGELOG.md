@@ -25,7 +25,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `warren preset keygen` never replaces an existing key file, and also writes the trust key (the `ed25519:` form) to `<file>.pub`, ready for `--trust-key` or a `trust.keys` file.
 
 ### Security
-- Errors and refusal details from remote hosts and plugins can no longer print a forged extra line, and `warren secret reveal` escapes control, bidi and format characters in its JSON (a single raw value stays raw for piping).
+- Text from other nodes, remote hosts and plugins can no longer print a forged extra line or reach the terminal unescaped: everything `warren` prints goes through one cleaning writer, `warren add --node` included, and `warren secret reveal` escapes control, bidi and format characters in its JSON. A single raw value (`secret reveal <s> <value>`) stays raw for a pipe and refuses a terminal unless `--raw` is given.
 - TLS session resumption between members is explicitly disabled: the member check relies on a full handshake on every channel.
 - A link plugin that made a handed-over socket blocking could hold a node's slots for unauthenticated connections, and threads, forever, since deadlines no longer reached the socket. A watchdog now shuts down any handed-over socket found blocking within about a second, so idle reads cannot pin OS threads, and cancelling a stream open closes the channel. A plugin can no longer hand Warren a unix socket.
 

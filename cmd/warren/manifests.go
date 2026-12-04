@@ -165,11 +165,11 @@ func warnSelectors(manifests []daemon.Manifest) {
 		}
 		warn := func(field string, rules selector.PeerRules) {
 			for _, warning := range selector.TrustWarnings(rules) {
-				fmt.Fprintf(os.Stderr, "%s/%s %s: %s\n", m.Kind, m.Metadata.Name, field, warning)
+				fmt.Fprintf(termErr(), "%s/%s %s: %s\n", m.Kind, m.Metadata.Name, field, warning)
 			}
 			for i, rule := range rules {
 				if rule.Labels != "" {
-					fmt.Fprintf(os.Stderr, "%s/%s %s rule %d uses service labels asserted by the hosting node\n", m.Kind, m.Metadata.Name, field, i)
+					fmt.Fprintf(termErr(), "%s/%s %s rule %d uses service labels asserted by the hosting node\n", m.Kind, m.Metadata.Name, field, i)
 				}
 			}
 		}
@@ -486,14 +486,7 @@ func runAdd(ctx context.Context, c *client, node, exe string, stdout, stderr io.
 		return err
 	}
 	for _, ch := range res.Changes {
-		line := ch.Kind + "/" + ch.Name + " " + ch.Outcome
-		if ch.Reason != "" {
-			line += " (" + ch.Reason + ")"
-		}
-		if ch.Generation != 0 {
-			line += fmt.Sprintf(" generation %d", ch.Generation)
-		}
-		fmt.Fprintln(stdout, line)
+		fmt.Fprintln(stdout, changeLine(ch.Kind, ch.Name, ch.Outcome, ch.Reason, ch.Generation))
 	}
 	if res.Stopped != "" {
 		return fmt.Errorf("stopped: %s", res.Stopped)

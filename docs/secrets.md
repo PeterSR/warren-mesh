@@ -36,7 +36,8 @@ warren secret create db --endorsed label:tier=prod --program bench \
 warren secret create db --for server --for home      # change who gets it, keep the values
 warren secret create db --from-file password=-    # new values from stdin: a new epoch
 warren secret reveal db                           # as JSON
-warren secret reveal db password                  # one value, raw
+warren secret reveal db password | consumer       # one value, raw (to a pipe)
+warren secret reveal db password --raw            # the same, to a terminal
 warren delete Secret db
 ```
 
@@ -47,7 +48,8 @@ signing), `--endorsed` a claim (`member`, `ServiceName:<uid>`,
 the current values stay; without `--program` the current list stays.
 `reveal` with a value name writes that value raw, byte for byte, because it
 is meant to be piped; it is the one place Warren does not clean text for the
-terminal, so do not print an untrusted Secret's value to a terminal. Without
+terminal, so when standard output is a terminal it refuses unless you pass
+`--raw`, because a Secret's value can come from another member. Without
 a value name it prints JSON in which every character a terminal could act on
 (C1 controls, bidi and other format characters) is written as a `\u` escape,
 so the output parses to the same values and shows nothing hostile.

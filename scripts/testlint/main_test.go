@@ -296,21 +296,45 @@ func TestProdLintUnixDial(t *testing.T) {
 	}
 }
 
-// In cmd/warren, JSON indented for the terminal and a raw write to stdout
-// carry text another host may have chosen: each must be cleaned with
-// internal/termsafe or say why not.
+// In cmd/warren, JSON indented for the terminal and every direct print to
+// stdout or stderr carry text another host may have chosen: each must go
+// through the output helpers, be cleaned with internal/termsafe, or say why not.
 func TestProdLintTerminalText(t *testing.T) {
 	root := t.TempDir()
-	body := "package main\n\nimport (\n\t\"encoding/json\"\n\t\"os\"\n)\n\nfunc f(v any, b []byte) {\n\tjson.MarshalIndent(v, \"\", \" \")%s\n\tos.Stdout.Write(b)%s\n}\n"
-	write(t, root, "cmd/warren/bad.go", fmt.Sprintf(body, "", ""))
-	write(t, root, "cmd/warren/ok.go", fmt.Sprintf(body, " // termsafe:ok cleaned next", " // termsafe:ok raw by design"))
-	write(t, root, "cmd/other/ok.go", fmt.Sprintf(body, "", ""))
-	write(t, root, "cmd/warren/bad_test.go", fmt.Sprintf(body, "", ""))
+	body := "package main\n\nimport (\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"io\"\n\t\"os\"\n)\n\nfunc f(v any, b []byte, r io.Reader) {\n" +
+		"\tjson.MarshalIndent(v, \"\", \" \")%[1]s\n" +
+		"\tos.Stdout.Write(b)%[1]s\n" +
+		"\tfmt.Println(\"x\")%[1]s\n" +
+		"\tfmt.Printf(\"x\")%[1]s\n" +
+		"\tfmt.Fprintln(os.Stderr, \"x\")%[1]s\n" +
+		"\tio.Copy(os.Stdout, r)%[1]s\n" +
+		"\tfmt.Fprintf(io.Discard, \"fine\")\n}\n"
+	write(t, root, "cmd/warren/bad.go", fmt.Sprintf(body, ""))
+	write(t, root, "cmd/warren/ok.go", fmt.Sprintf(body, " // termsafe:ok by design"))
+	write(t, root, "cmd/other/ok.go", fmt.Sprintf(body, ""))
+	write(t, root, "cmd/warren/bad_test.go", fmt.Sprintf(body, ""))
 	got, err := lint(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || !strings.Contains(got[0]+got[1], "cmd/warren/bad.go:9:") || !strings.Contains(got[0]+got[1], "cmd/warren/bad.go:10:") || strings.Contains(got[0]+got[1], "ok.go") {
-		t.Fatalf("got %v, want only cmd/warren/bad.go:9 and :10", got)
+	var lines []string
+	for _, g := range got {
+		if strings.Contains(g, "ok.go") || strings.Contains(g, "_test.go") || !strings.Contains(g, "cmd/warren/bad.go:") {
+			t.Fatalf("unexpected finding %s in %v", g, got)
+		}
+		lines = append(lines, g[strings.Index(g, "bad.go:"):strings.Index(g, "bad.go:")+10])
+	}
+	// MarshalIndent, os.Stdout.Write, Println, Printf, os.Stderr, os.Stdout in io.Copy.
+	for _, want := range []string{"bad.go:11:", "bad.go:12:", "bad.go:13:", "bad.go:14:", "bad.go:15:", "bad.go:16:"} {
+		found := false
+		for _, l := range lines {
+			found = found || strings.HasPrefix(l, want)
+		}
+		if !found {
+			t.Errorf("no finding at %s in %v", want, got)
+		}
+	}
+	if len(got) != 6 {
+		t.Errorf("got %d findings %v, want 6", len(got), got)
 	}
 }

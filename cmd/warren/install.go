@@ -77,7 +77,7 @@ func printBurrowProof(ctx context.Context, c *client, p burrowProofArgs) error {
 	if err != nil {
 		return fmt.Errorf("prove this node's key to the burrowing node: %w", err)
 	}
-	fmt.Println(burrowproof.Line(answer.Key, answer.Signature))
+	outln(burrowproof.Line(answer.Key, answer.Signature))
 	return nil
 }
 
@@ -369,8 +369,8 @@ func install(ctx context.Context, opt daemon.InstallOptions, f installFlags, c *
 	if err := saveRecord(path, wanted); err != nil {
 		return err
 	}
-	fmt.Printf("installed %s (%s)\n", status.Node, status.Key)
-	placeCommand(os.Stdout, commandDir())
+	outf("installed %s (%s)\n", status.Node, status.Key)
+	placeCommand(termOut(), commandDir())
 	return printBurrowProof(ctx, c, f.Proof)
 }
 
@@ -390,7 +390,7 @@ func confirmInstalled(ctx context.Context, c *client, saved installState) error 
 	if err := checkInstalledStatus(status, saved); err != nil {
 		return err
 	}
-	fmt.Printf("installed %s (%s)\n", status.Node, status.Key)
+	outf("installed %s (%s)\n", status.Node, status.Key)
 	return nil
 }
 

@@ -106,9 +106,10 @@ func usage(w io.Writer) {
                                create or change one of this node's Secrets: values
                                come from files ("-": stdin), never from argv; without
                                --from-file the current values stay
-  secret reveal <name> [value] [--from <node>]
+  secret reveal <name> [value] [--from <node>] [--raw]
                                decrypt a Secret this node created or was sealed;
-                               with a value name, print that value raw
+                               with a value name, print that value raw (to a pipe;
+                               to a terminal only with --raw)
   uninstall --mesh M [--force] [--no-backup] [--dry-run]
                                the inverse of install: the supervisor stops this mesh's
                                programs and Warren and removes its boot entry, then the
@@ -214,12 +215,12 @@ func pickMesh(flagValue, stateBase string) (string, error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		usage(os.Stderr)
+		usage(termErr())
 		os.Exit(2)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	if cmd == "-h" || cmd == "--help" || cmd == "help" {
-		usage(os.Stdout)
+		usage(termOut())
 		return
 	}
 	if cmd == "add-node" {
@@ -282,6 +283,7 @@ func main() {
 	fs.Var(&secretFiles, "from-file", "Secret value as name=path")
 	secretNodes := fs.String("nodes", "", "Secret node selectors as JSON")
 	secretFrom := fs.String("from", "", "creator of a Secret")
+	secretRaw := fs.Bool("raw", false, "secret reveal: write a value raw even to a terminal")
 	by := fs.String("by", "", "")
 	orphan := fs.Bool("orphan", false, "keep what a deleted Distribution owns")
 	output := fs.String("out", "", "output file")
@@ -307,7 +309,7 @@ func main() {
 		}
 	}
 	if cmd == "version" {
-		fmt.Println(version.Version)
+		outln(version.Version)
 		return
 	}
 	var offStore *artifact.Store
@@ -319,7 +321,7 @@ func main() {
 			die(err)
 		}
 		if note != "" {
-			fmt.Fprintln(os.Stderr, note)
+			fmt.Fprintln(termErr(), note)
 		}
 	}
 	if handled := offline(cmd, pos, offlineFlags{store: offStore, out: *output, key: *keyFile, trust: trustKeys, artifacts: *artifactDir,
@@ -331,7 +333,7 @@ func main() {
 		if err != nil {
 			die(err)
 		}
-		fmt.Println(string(raw))
+		outln(string(raw))
 		return
 	}
 	if cmd == "check-upgrade" {
@@ -501,10 +503,7 @@ func main() {
 		}
 		defer res.Body.Close()
 		// A remote host's log bytes are data, not terminal commands.
-		var out io.Writer = os.Stdout
-		if *node != "" {
-			out = newSanitizedWriter(os.Stdout)
-		}
+		out := newSanitizedWriter(termOut())
 		if _, err := io.Copy(out, res.Body); err != nil && ctx.Err() == nil {
 			die(err)
 		}
@@ -518,7 +517,7 @@ func main() {
 				die(err)
 			}
 		}
-		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+		log := slog.New(slog.NewTextHandler(termErr(), &slog.HandlerOptions{Level: level}))
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 		if err := daemon.CheckRuntime(filepath.Dir(runtimeDir), mesh); err != nil {
@@ -582,7 +581,7 @@ func main() {
 			die(err)
 		}
 		if *output == "" {
-			fmt.Println(res.Code)
+			outln(res.Code)
 		} else if err := fsutil.WriteAtomic(*output, []byte(res.Code+"\n"), 0600); err != nil {
 			die(err)
 		}
@@ -661,7 +660,7 @@ func main() {
 			die(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
-		err = runAdd(ctx, ctl, *node, exe, os.Stdout, os.Stderr)
+		err = runAdd(ctx, ctl, *node, exe, termOut(), termErr())
 		cancel()
 		if err != nil {
 			die(err)
@@ -702,7 +701,7 @@ func main() {
 			if err != nil {
 				die(err)
 			}
-			fmt.Printf("---\n%s", y)
+			outf("---\n%s", y)
 		}
 	case "delete":
 		req := map[string]any{"node": *node}
@@ -765,7 +764,9 @@ func main() {
 			}
 			// One value is raw on purpose: it is meant to be piped and
 			// must come out byte for byte (docs/secrets.md).
-			_, _ = os.Stdout.Write(v) // termsafe:ok a single raw value, byte for byte, by design
+			if err := writeRevealed(rawOut(), v, pos[0], pos[1], *secretRaw, stdoutIsTerminal()); err != nil {
+				die(err)
+			}
 			return
 		}
 		out := map[string]any{"name": res.Name, "from": res.From, "epoch": res.Epoch}
@@ -784,14 +785,14 @@ func main() {
 		// The values were written by another member: escape what a
 		// terminal would act on, keeping the JSON the same value.
 		b, _ := json.MarshalIndent(out, "", "  ") // termsafe:ok escaped on the next line
-		fmt.Println(termsafe.EscapeJSON(string(b)))
+		outln(termsafe.EscapeJSON(string(b)))
 	case "stop", "start":
 		if len(pos) != 1 {
 			die(fmt.Errorf("%s needs the program", cmd))
 		}
 		ctl.change("/v1/control/enabled", map[string]any{"node": *node, "program": pos[0], "enabled": cmd == "start"})
 	default:
-		usage(os.Stderr)
+		usage(termErr())
 		os.Exit(2)
 	}
 }
@@ -807,7 +808,7 @@ func canonicalKind(s string) string {
 }
 
 func die(err error) {
-	fmt.Fprintln(os.Stderr, fatalText(err))
+	fmt.Fprintln(termErr(), fatalText(err))
 	os.Exit(1)
 }
 
@@ -898,7 +899,7 @@ func (c *client) print(method, path string, body any) {
 	if v == nil {
 		return
 	}
-	fmt.Println(renderJSON(v))
+	outln(renderJSON(v))
 }
 
 // change sends a change and prints what each object came to. A change that
@@ -913,14 +914,7 @@ func (c *client) change(path string, body any) {
 	}
 	c.do("POST", path, body, &res)
 	for _, ch := range res.Changes {
-		line := ch.Kind + "/" + ch.Name + " " + ch.Outcome
-		if ch.Reason != "" {
-			line += " (" + ch.Reason + ")"
-		}
-		if ch.Generation != 0 {
-			line += fmt.Sprintf(" generation %d", ch.Generation)
-		}
-		fmt.Println(termsafe.Line(line))
+		outln(changeLine(ch.Kind, ch.Name, ch.Outcome, ch.Reason, ch.Generation))
 	}
 	if res.Stopped != "" {
 		die(fmt.Errorf("stopped: %s", res.Stopped))
