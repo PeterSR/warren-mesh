@@ -18,6 +18,11 @@ import (
 // it reads the sections the temporary link serves, records them and
 // advertises the bootstrap capability.
 func TestMain(m *testing.M) {
+	if os.Getenv("WARREN_TEST_CLI") != "" {
+		// The test binary runs as the warren command.
+		main()
+		os.Exit(0)
+	}
 	if os.Getenv("WARREN_TEST_ECHO") != "" {
 		serveTestEcho()
 	}

@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/warren-mesh/warren-mesh/internal/artifact"
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
+	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/platform"
 	"github.com/warren-mesh/warren-mesh/internal/preset"
@@ -125,15 +128,22 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 		if f.out == "" {
 			die(fmt.Errorf("preset keygen needs --out <file> for the private key"))
 		}
+		// Never replace a key: an existing file may be the only copy of a
+		// release key.
+		for _, p := range []string{f.out, f.out + ".pub"} {
+			if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+				die(fmt.Errorf("preset keygen: %s exists; remove it or choose another --out", p))
+			}
+		}
 		pub, priv, err := bundle.GenerateKey()
 		if err != nil {
 			die(err)
 		}
-		if err := os.WriteFile(f.out, priv, 0o600); err != nil {
+		k, _ := bundle.ParseTrustKey(pub)
+		if err := writeKeypair(f.out, k.String(), priv); err != nil {
 			die(err)
 		}
-		k, _ := bundle.ParseTrustKey(pub)
-		fmt.Printf("public key: %s\ntrust key:  %s\n", pub, k)
+		fmt.Printf("public key: %s\ntrust key:  %s (also in %s.pub)\n", pub, k, f.out)
 	case "preset build":
 		if len(pos) == 0 && f.want.Name != "" && f.want.Platform != "" && f.artifacts != "" && f.key != "" {
 			v := f.want.Version
@@ -234,4 +244,22 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 		return false
 	}
 	return true
+}
+
+// writeKeypair writes the private key to out and the trust key next to it,
+// in the form --trust-key and a trust.keys file take, so it is not lost with
+// the terminal output. The trust key goes first and exclusively: if something
+// took the name since the caller looked, the call fails before a private key
+// exists, so a private key is never left without its trust key. The private
+// key comes second, and a failure there takes the file this call made back
+// out. Neither file is ever replaced.
+func writeKeypair(out, trust string, priv []byte) error {
+	if err := fsutil.WriteExclusive(out+".pub", 0o644, func(w io.Writer) error { _, err := io.WriteString(w, trust+"\n"); return err }); err != nil {
+		return err
+	}
+	if err := fsutil.WriteExclusive(out, 0o600, func(w io.Writer) error { _, err := w.Write(priv); return err }); err != nil {
+		_ = os.Remove(out + ".pub")
+		return err
+	}
+	return nil
 }

@@ -83,7 +83,8 @@ func usage(w io.Writer) {
                                --key), check it and add it to the artifact store;
                                prints its sha256
   artifact add <file>          add a file to the artifact store; prints its sha256
-  preset keygen --out <file>   make a minisign key pair for signing presets
+  preset keygen --out <file>   make a minisign key pair for signing presets; the
+                               trust key goes to <file>.pub
   preset build --key <file> <warren.yaml>
                                sign a preset (writes <warren.yaml>.minisig)
   preset build --name name --platform os/arch --artifacts dir --key file

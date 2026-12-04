@@ -21,6 +21,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The peer endpoints that serve services and shared routes check a session the way the others do: they read the node's policy first, so a node that stops listening refuses at once, and an inactive member gets `403 not-member` instead of `404 no-target`.
 - Opening a stream to another node no longer checks the peer certificate's signature a second time; the handshake has already checked it.
 - `warren burrow` shows why a link refused the target, such as the SSH link's `user@host` form, instead of "bootstrap probe did not return a platform". A link plugin refuses a target with `400 bad-target` and a reason; other probe failures are logged by the plugin and still answered without their text.
+- `warren preset keygen` never replaces an existing key file, and also writes the trust key (the `ed25519:` form) to `<file>.pub`, ready for `--trust-key` or a `trust.keys` file.
 
 ## [0.1.0] - 2026-12-04
 

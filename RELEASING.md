@@ -59,7 +59,7 @@ To make a key, on a machine you trust, with a `warren` of any build:
 warren preset keygen --out release-<n>.key
 ```
 
-It prints the public key line and the `ed25519:` form. Put the public line in
+It prints the public key line and the `ed25519:` form, and writes the `ed25519:` form to `release-<n>.key.pub`. Put the public line in
 `WARREN_RELEASE_PUBLIC_KEY_<n>` and the whole contents of `release-<n>.key` in the environment
 secret `WARREN_RELEASE_PRIVATE_KEY_<n>`, then keep the file offline or delete it. The key file is
 unencrypted: never commit it, paste it into an issue or pass it on a command line.
