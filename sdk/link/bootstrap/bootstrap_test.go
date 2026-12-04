@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
@@ -146,6 +147,40 @@ func TestRunValidateRejectsControlArgs(t *testing.T) {
 	for _, bad := range []string{"it’s", "a‘b", "a‚b", "a‛b", "café", "a\x07b", "a\x1bb", "a\x7fb", "a\tb", "a\x00b", "a\nb"} {
 		if run(bad) == nil {
 			t.Fatalf("argument %q accepted", bad)
+		}
+	}
+}
+
+type probeNetwork struct {
+	fakeNetwork
+	err error
+}
+
+func (p *probeNetwork) Probe(context.Context, string) (string, error) { return "", p.err }
+
+// A target the link refuses reaches the user with the link's reason; any
+// other probe failure is answered without its text, which can carry local
+// paths or the remote's output.
+func TestProbeTargetShowsARefusal(t *testing.T) {
+	for _, tc := range []struct {
+		err        error
+		want, hide string
+	}{
+		{&TargetError{Reason: "needs user@host"}, "bad-target: needs user@host", ""},
+		{fmt.Errorf("ssh: /home/someone/.ssh/id_x: no such file"), "probe-failed", "id_x"},
+	} {
+		srv := httptest.NewServer(Handler(&probeNetwork{err: tc.err}))
+		addr := strings.TrimPrefix(srv.URL, "http://")
+		client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+		}}}
+		_, err := ProbeTarget(context.Background(), client, "alice@server")
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("probe with %v: %v, want it to name %q", tc.err, err, tc.want)
+		}
+		if tc.hide != "" && strings.Contains(err.Error(), tc.hide) {
+			t.Errorf("probe error %v shows %q", err, tc.hide)
 		}
 	}
 }

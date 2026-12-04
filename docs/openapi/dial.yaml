@@ -107,11 +107,7 @@ paths:
                   platform: {type: string, pattern: '^[a-z0-9_]+/[a-z0-9_]+$'}
               example: {platform: linux/amd64}
         '400':
-          $ref: '#/components/responses/BadRequest'
-        '413':
-          $ref: '#/components/responses/TooLarge'
-        '502':
-          description: "`probe-failed`: the platform could not be determined."
+          description: "`bad-request`: the body is not valid. `bad-target`: the link will not reach a target in this form; the detail says why."
           headers:
             X-Warren-Error:
               $ref: '#/components/headers/XWarrenError'
@@ -119,7 +115,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-              example: {error: probe-failed, detail: bootstrap platform probe failed}
+              example: {error: bad-target, detail: 'the SSH link needs the target as user@host, for example alice@server'}
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '502':
+          description: "`probe-failed`: the platform could not be determined; the link logs the cause."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: probe-failed, detail: "bootstrap platform probe failed; see the link's log"}
   /v1/bootstrap/run:
     post:
       operationId: bootstrapRun

@@ -151,8 +151,11 @@ A plugin that advertises the `bootstrap` capability also answers these on
   at most 4096 bytes; `target` is 1 to 512 bytes without NUL, CR or LF) and
   returns `{"platform":"linux/amd64"}` (`os/arch`, lowercase letters, digits
   and `_`). The link assigns meaning to the target. Errors: `400 bad-request`,
+  `400 bad-target` (the link will not reach a target in this form; the
+  detail says why and is shown to the user, so it names no local paths),
   `413 too-large`, `502 probe-failed` (the platform could not be determined,
-  also after 30 s).
+  also after 30 s; the link logs the cause and does not answer it, since it
+  can carry local paths or the remote's output).
 - `POST /v1/bootstrap/run` accepts a `multipart/form-data` body of exactly two
   parts in this order. The `request` part (`application/json`, at most
   128 KiB) holds `target`, `files` (1 to 256), `command`, and optional
