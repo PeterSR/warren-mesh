@@ -57,11 +57,6 @@ func admitUninstall(ctl *client, stateDir string, force bool) func(context.Conte
 	}
 }
 
-// uninstall removes the mesh from this host: see daemon.Uninstall.
-func uninstall(ctx context.Context, ctl *client, mesh, stateDir, runtimeDir string, force, backup bool) error {
-	return uninstallPlanned(ctx, ctl, mesh, stateDir, runtimeDir, force, backup, false)
-}
-
 // uninstallPlanned is uninstall, or with dryRun only the printed plan of it.
 // The binary store is the one the install's seed records; the environment's
 // only stands in for an install that has no seed.

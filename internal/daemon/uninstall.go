@@ -385,7 +385,7 @@ func (p *UninstallPlan) act(ctx context.Context, opt UninstallOptions, out io.Wr
 	// node is stopped, and nothing writes the database while it is archived.
 	storeLock, err := fsutil.TryLockFile(filepath.Join(state, "store.lock"))
 	if errors.Is(err, fsutil.ErrLocked) {
-		return errors.New("Warren is still running for this mesh (its store is locked): stop it, then retry")
+		return errors.New("warren is still running for this mesh (its store is locked): stop it, then retry")
 	} else if err != nil {
 		return err
 	}
