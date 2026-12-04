@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/handover"
 	"github.com/warren-mesh/warren-mesh/internal/testfd"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
@@ -61,7 +62,9 @@ func newRigWith(t *testing.T, tune func(*Server)) *rig {
 	dir, _ := os.MkdirTemp("/tmp", "la")
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "link.sock")
-	ln, err := net.Listen("unix", sock)
+	// Warren listens through fsutil, which on macOS reads through the
+	// descriptor-closing guard; so does the rig.
+	ln, err := fsutil.ListenUnix(sock)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,8 +19,20 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )
 
+// sockDir is a temporary directory short enough for socket paths: macOS
+// refuses them over 104 bytes, and t.TempDir's are longer there.
+func sockDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "fs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 func TestListenUnixAcceptsOnceThePathExists(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	refused := 0
 	for i := 0; i < 300; i++ {
 		p := filepath.Join(dir, fmt.Sprintf("s%d.sock", i))
@@ -32,9 +44,23 @@ func TestListenUnixAcceptsOnceThePathExists(t *testing.T) {
 			}
 			made <- ln
 		}()
+		var early net.Listener
+		gotEarly := false
+	wait:
 		for {
 			if _, err := os.Lstat(p); err == nil {
 				break
+			}
+			select {
+			case early = <-made:
+				// Listen returned before the path was seen: it failed, or
+				// the path appeared just now.
+				gotEarly = true
+				if early == nil {
+					t.Fatalf("listen %d failed", i)
+				}
+				break wait
+			default:
 			}
 		}
 		c, err := net.Dial("unix", p)
@@ -45,7 +71,11 @@ func TestListenUnixAcceptsOnceThePathExists(t *testing.T) {
 		} else {
 			c.Close()
 		}
-		if ln := <-made; ln != nil {
+		ln := early
+		if !gotEarly {
+			ln = <-made
+		}
+		if ln != nil {
 			ln.Close()
 		}
 	}
@@ -55,7 +85,7 @@ func TestListenUnixAcceptsOnceThePathExists(t *testing.T) {
 }
 
 func TestListenUnixReplacesAndRemoves(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	p := filepath.Join(dir, "a.sock")
 	if err := os.WriteFile(p, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -100,7 +130,7 @@ func TestPlacingSocketNames(t *testing.T) {
 // A listener that was replaced by a newer one at the same path must not take
 // the newer one's name away when it closes.
 func TestListenUnixCloseLeavesAReplacementAlone(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "a.sock")
+	p := filepath.Join(sockDir(t), "a.sock")
 	old, err := ListenUnix(p)
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +163,7 @@ func TestListenUnixCloseLeavesAReplacementAlone(t *testing.T) {
 // The mode is set before the name appears: a reader that sees the path never
 // sees the mode the umask gave it.
 func TestListenUnixModeIsSetBeforeThePathAppears(t *testing.T) {
-	dir := t.TempDir()
+	dir := sockDir(t)
 	wrong := 0
 	for i := 0; i < 200; i++ {
 		p := filepath.Join(dir, fmt.Sprintf("m%d.sock", i))
