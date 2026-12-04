@@ -85,6 +85,11 @@ type Store struct {
 	mu sync.Mutex
 	db *sql.DB
 
+	// committedStmt is Committed's query, prepared once: the engine reads a
+	// committed row (its policy) on every stream open and peer request,
+	// and parsing the SQL each time was half the cost of that read.
+	committedStmt *sql.Stmt
+
 	// betweenReads is a test hook run between the row read and the blob
 	// reads of a snapshot read (blobread.go).
 	betweenReads func()
@@ -160,6 +165,9 @@ func (s *Store) open() error {
 	}
 	s.db = db
 	if err := s.initDB(); err != nil {
+		return err
+	}
+	if s.committedStmt, err = s.db.Prepare(committedQuery); err != nil {
 		return err
 	}
 	newest := s.opts.Migrations[len(s.opts.Migrations)-1].Version
@@ -481,6 +489,9 @@ func (s *Store) usable() error {
 func (s *Store) teardown() {
 	if s.j != nil {
 		s.j.close()
+	}
+	if s.committedStmt != nil {
+		s.committedStmt.Close()
 	}
 	if s.db != nil {
 		s.db.Close()
