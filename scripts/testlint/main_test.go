@@ -291,3 +291,22 @@ func TestProdLintUnixDial(t *testing.T) {
 		t.Fatalf("got %v, want 2 calls in each of internal/c and sdk/c", got)
 	}
 }
+
+// In cmd/warren, JSON indented for the terminal and a raw write to stdout
+// carry text another host may have chosen: each must be cleaned with
+// internal/termsafe or say why not.
+func TestProdLintTerminalText(t *testing.T) {
+	root := t.TempDir()
+	body := "package main\n\nimport (\n\t\"encoding/json\"\n\t\"os\"\n)\n\nfunc f(v any, b []byte) {\n\tjson.MarshalIndent(v, \"\", \" \")%s\n\tos.Stdout.Write(b)%s\n}\n"
+	write(t, root, "cmd/warren/bad.go", fmt.Sprintf(body, "", ""))
+	write(t, root, "cmd/warren/ok.go", fmt.Sprintf(body, " // termsafe:ok cleaned next", " // termsafe:ok raw by design"))
+	write(t, root, "cmd/other/ok.go", fmt.Sprintf(body, "", ""))
+	write(t, root, "cmd/warren/bad_test.go", fmt.Sprintf(body, "", ""))
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !strings.Contains(got[0]+got[1], "cmd/warren/bad.go:9:") || !strings.Contains(got[0]+got[1], "cmd/warren/bad.go:10:") || strings.Contains(got[0]+got[1], "ok.go") {
+		t.Fatalf("got %v, want only cmd/warren/bad.go:9 and :10", got)
+	}
+}

@@ -15,6 +15,10 @@ import (
 // follow.
 const fsutilAnnotation = "fsutil:ok"
 
+// termsafeAnnotation allows a flagged print in cmd/warren; a reason must
+// follow.
+const termsafeAnnotation = "termsafe:ok"
+
 // prodSkipDirs are the directories that may make the raw calls: the
 // primitives themselves and the repository's own tooling.
 var prodSkipDirs = []string{"internal/fsutil", "scripts"}
@@ -97,6 +101,8 @@ func checkProdFile(path, rel string) ([]string, error) {
 	}
 	inHandover := rel == handoverDir || strings.HasPrefix(rel, handoverDir+"/")
 	allowed := allowedLines(fset, f, fsutilAnnotation)
+	termAllowed := allowedLines(fset, f, termsafeAnnotation)
+	inCLI := rel == "cmd/warren" || strings.HasPrefix(rel, "cmd/warren/")
 	var out []string
 	// flagHard is a finding no annotation silences: what the rule protects
 	// has one owner, and a reason written at the call site cannot change that.
@@ -192,6 +198,13 @@ func checkProdFile(path, rel string) ([]string, error) {
 				flagHard(n.Pos(), name+": a descriptor is taken off a socket only by internal/handover.Receive")
 			case inCore && unixDial(n, pkg, name):
 				flag(n.Pos(), name+" of a unix socket: a plain read on macOS keeps the descriptors the peer attaches, so Warren reads every unix connection through fsutil.DialUnix or fsutil.ListenUnix")
+			case inCLI && ((pkg == "encoding/json" && name == "MarshalIndent") || (pkg == "" && name == "Write" && types.ExprString(n.Fun) == "os.Stdout.Write")):
+				// JSON from a remote host or a raw value is text another
+				// host chose: it goes through internal/termsafe before the
+				// terminal (Clean, Line or EscapeJSON), or says why not.
+				if p := fset.Position(n.Pos()); !termAllowed[p.Line] {
+					out = append(out, fmt.Sprintf("%s:%d: %s: text that can come from another host reaches the terminal (clean it with internal/termsafe, or annotate with // %s <reason>)", p.Filename, p.Line, types.ExprString(n.Fun), termsafeAnnotation))
+				}
 			case pkg == "os" && name == "Chtimes":
 				flag(n.Pos(), "os.Chtimes: it changes the file's change time, which invalidates every hash cache keyed by it (use of a content-addressed file belongs in an index, not its timestamps)")
 			case (pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Flock" || name == "FcntlFlock"):
