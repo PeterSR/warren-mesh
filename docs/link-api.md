@@ -255,14 +255,15 @@ exactly this, and nothing else:
    `X-Warren-Hand-Over` and the plugin copies. The plugin writes nothing
    after its HTTP message until it has read the ask.
 2. The plugin answers with exactly one byte (`S`) that carries exactly one
-   descriptor, its connected stream socket to the remote end.
+   descriptor, its connected TCP socket to the remote end.
 3. Warren makes one `recvmsg` for that byte, with a one byte buffer and a
    control buffer large enough for any number of descriptors a sender can
    deliver, within a deadline (10 seconds). It refuses the socket, closing
    every descriptor it received (macOS installs all of them even when the
    buffer is too small), if the message was
    truncated, did not carry exactly one descriptor, or the socket is not a
-   connected stream socket. Otherwise it writes one byte, the
+   connected TCP socket (a unix socket is refused too, because one end of
+   a socketpair lets its owner send descriptors to Warren). Otherwise it writes one byte, the
    acknowledgement (`K`).
 4. The plugin keeps its own copy of the socket until it reads the
    acknowledgement or the connection ends, under a timeout, and only then
@@ -292,17 +293,17 @@ offer or confirm simply copies.
 
 A handed over socket shares its open file description with the plugin's
 copy, so a plugin that kept a copy could still disturb the channel: shut
-it down, or make it blocking, after which Warren's read deadlines on it no
-longer fire and a channel stuck in its handshake keeps its pre-proof slots
-(node-wide, over all links) until the link goes down. A plugin runs as the
-same user as Warren, so this gives it nothing it could not do anyway; a
-plugin is trusted with the liveness of the channels it hands over, as it
-is with those it copies. Warren shuts each
-channel's socket down before closing it, and closes the channels of a link
-that goes down each on its own, so one such socket cannot hang a close or
-keep the link from coming back. `sdk/link`
-does all of this for a `Network` whose connections are `*net.TCPConn` or a
-unix stream `*net.UnixConn`.
+it down, or make it blocking. A blocking socket would hold an operating
+system thread for every read waiting on it, so Warren looks at every handed
+over socket with an operation in flight about once a second and shuts down
+one that has been made blocking: that channel is lost, and only that one. A
+plugin runs as the same user as Warren, so it could do worse anyway; it is
+trusted with the liveness of the channels it hands over, as it is with those
+it copies. Warren shuts each handed-over socket down before closing it, and
+closes the channels of a link that goes down each on its own, so one such
+socket cannot hang a close or keep the link from coming back. `sdk/link`
+does all of this for a `Network` whose connections are `*net.TCPConn`; any
+other connection is copied.
 
 ## Half close
 

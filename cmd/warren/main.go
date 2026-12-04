@@ -26,6 +26,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/internal/handover"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/platform"
 	"github.com/warren-mesh/warren-mesh/internal/store"
@@ -545,11 +546,12 @@ func main() {
 				if f == nil {
 					die(fmt.Errorf("missing supervisor descriptor"))
 				}
-				conn, err := net.FileConn(f)
+				conn, err := net.FileConn(f) // fsutil:ok guarded on the next line, as every unix connection is
 				_ = f.Close()
 				if err != nil {
 					die(fmt.Errorf("supervisor descriptor: %w", err))
 				}
+				conn = handover.Guard(conn)
 				defer conn.Close()
 				cfg.SupervisorConn = conn
 			}

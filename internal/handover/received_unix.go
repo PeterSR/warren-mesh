@@ -12,154 +12,112 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// recheckEvery is how often a passed deadline with an operation still in
-// flight looks at the descriptor again.
-const recheckEvery = 50 * time.Millisecond
+// watchEvery is how often the watchdog looks, in nanoseconds (tests shorten it).
+var watchEvery atomic.Int64
+
+func init() { watchEvery.Store(int64(time.Second)) }
 
 // received is the connection Receive returns. Its socket shares one open
-// file description with the sender's copy, so the sender can clear
-// O_NONBLOCK on it. Go's reads and writes on the socket then block inside
-// the system call, where no deadline reaches them: a deadline alone would
-// hold a goroutine and a thread, and whatever the caller reserved for them
-// (a pre-auth slot), for as long as the sender likes. So a deadline that
-// passes while an operation is in flight looks at the descriptor, and if it
-// has been made blocking, shuts the socket down, which wakes the call. The
-// channel is lost, and only the channel of the plugin that did it.
+// file description with the sender's copy, so the sender can set flags on it
+// at any time, O_NONBLOCK among them. Once that is cleared, Go's reads and
+// writes block inside the system call, where neither a deadline nor anything
+// else reaches them: each idle read would hold a goroutine and an OS thread
+// (Go aborts at 10000), and whatever the caller reserved for them, for as
+// long as the sender likes.
 //
-// Looking first, instead of always shutting down, keeps the contract of a
-// deadline on a well-behaved socket: an operation that times out leaves the
-// connection usable, as code that sets a short deadline, finds nothing, and
-// carries on expects. A deadline that passes with nothing in flight does
-// nothing either; the next operation sees it and fails at once, as Go's own
-// would. Every consumer gets this by taking the connection from Receive,
-// none has to remember it.
+// So every received connection with an operation in flight is looked at by
+// one watchdog, about once a second, and one whose descriptor is blocking is
+// shut down, which wakes the call. The channel is lost, and only the channel
+// of the plugin that did it. Deadlines need nothing of their own: on a
+// non-blocking socket Go's poller ends the operation, leaving the connection
+// usable as a caller that sets a short deadline expects, and on a blocking
+// one the watchdog ends it within the second, deadline or not. Every
+// consumer gets this by taking the connection from Receive.
 type received struct {
 	net.Conn
-	mu     sync.Mutex
-	r, w   dir
-	killed atomic.Bool
+	inflight atomic.Int32
+	kills    atomic.Uint32 // counts the shutdowns, so an operation can tell one ended it
 }
 
-// dir is one direction's deadline, and the operations in flight under it.
-type dir struct {
-	deadline time.Time
-	timer    *time.Timer
-	gen      uint64 // changes with every SetDeadline, so a stale timer does nothing
-	busy     int
+// The watchdog goroutine runs while conns is not empty.
+var watch struct {
+	mu      sync.Mutex
+	conns   map[*received]struct{}
+	running bool
+	rounds  atomic.Uint64 // completed looks, for tests
 }
 
-func (c *received) timeout(op string) error {
-	return &net.OpError{Op: op, Net: c.RemoteAddr().Network(), Source: c.LocalAddr(), Addr: c.RemoteAddr(), Err: os.ErrDeadlineExceeded}
-}
-
-// begin registers an operation in d, or refuses it if the deadline passed.
-func (c *received) begin(d *dir) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !d.deadline.IsZero() && !time.Now().Before(d.deadline) {
-		return false
+func newReceived(nc net.Conn) *received {
+	c := &received{Conn: nc}
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	if watch.conns == nil {
+		watch.conns = map[*received]struct{}{}
 	}
-	d.busy++
-	return true
+	watch.conns[c] = struct{}{}
+	if !watch.running {
+		watch.running = true
+		go watchdog()
+	}
+	return c
 }
 
-func (c *received) end(d *dir) {
-	c.mu.Lock()
-	d.busy--
-	c.mu.Unlock()
+func watchdog() {
+	for {
+		time.Sleep(time.Duration(watchEvery.Load()))
+		watch.mu.Lock()
+		if len(watch.conns) == 0 {
+			watch.running = false
+			watch.mu.Unlock()
+			return
+		}
+		var busy []*received
+		for c := range watch.conns {
+			if c.inflight.Load() > 0 {
+				busy = append(busy, c)
+			}
+		}
+		watch.mu.Unlock()
+		for _, c := range busy {
+			if c.blocking() {
+				c.kills.Add(1)
+				Shutdown(c)
+			}
+		}
+		watch.rounds.Add(1)
+	}
+}
+
+// timeout is err's replacement for an operation the watchdog ended.
+func (c *received) timeout(op string) error {
+	return &net.OpError{Op: op, Net: "tcp", Source: c.LocalAddr(), Addr: c.RemoteAddr(), Err: os.ErrDeadlineExceeded}
 }
 
 func (c *received) Read(p []byte) (int, error) {
-	if !c.begin(&c.r) {
-		return 0, c.timeout("read")
-	}
+	k := c.kills.Load()
+	c.inflight.Add(1)
 	n, err := c.Conn.Read(p)
-	c.end(&c.r)
-	if err != nil && c.killed.Load() {
+	c.inflight.Add(-1)
+	if err != nil && c.kills.Load() != k {
 		err = c.timeout("read")
 	}
 	return n, err
 }
 
 func (c *received) Write(p []byte) (int, error) {
-	if !c.begin(&c.w) {
-		return 0, c.timeout("write")
-	}
+	k := c.kills.Load()
+	c.inflight.Add(1)
 	n, err := c.Conn.Write(p)
-	c.end(&c.w)
-	if err != nil && c.killed.Load() {
+	c.inflight.Add(-1)
+	if err != nil && c.kills.Load() != k {
 		err = c.timeout("write")
 	}
 	return n, err
 }
 
-func (c *received) SetReadDeadline(t time.Time) error {
-	if err := c.Conn.SetReadDeadline(t); err != nil {
-		return err
-	}
-	c.arm(&c.r, t)
-	return nil
-}
-
-func (c *received) SetWriteDeadline(t time.Time) error {
-	if err := c.Conn.SetWriteDeadline(t); err != nil {
-		return err
-	}
-	c.arm(&c.w, t)
-	return nil
-}
-
-func (c *received) SetDeadline(t time.Time) error {
-	if err := c.Conn.SetDeadline(t); err != nil {
-		return err
-	}
-	c.arm(&c.r, t)
-	c.arm(&c.w, t)
-	return nil
-}
-
-func (c *received) arm(d *dir, t time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if d.timer != nil {
-		d.timer.Stop()
-		d.timer = nil
-	}
-	d.deadline = t
-	d.gen++
-	if !t.IsZero() {
-		d.timer = c.after(d, time.Until(t))
-	}
-}
-
-// after schedules a look at d, as it stands now. c.mu is held.
-func (c *received) after(d *dir, wait time.Duration) *time.Timer {
-	gen := d.gen
-	return time.AfterFunc(wait, func() { c.passed(d, gen) })
-}
-
-// passed runs when d's deadline has passed, or again recheckEvery later.
-func (c *received) passed(d *dir, gen uint64) {
-	c.mu.Lock()
-	if d.gen != gen || d.busy == 0 {
-		c.mu.Unlock()
-		return
-	}
-	if !c.blocking() {
-		// Go's poller is ending the operation by itself; look again in
-		// case the descriptor is made blocking while it still runs.
-		d.timer = c.after(d, recheckEvery)
-		c.mu.Unlock()
-		return
-	}
-	c.mu.Unlock()
-	c.killed.Store(true)
-	Shutdown(c)
-}
-
 // blocking reports whether the socket has lost O_NONBLOCK. A descriptor it
 // cannot look at counts as blocking: the only cost of being wrong that way
-// is a channel that was past its deadline anyway.
+// is a channel that was in trouble anyway.
 func (c *received) blocking() bool {
 	rc, ok := socketOf(c.Conn)
 	if !ok {
@@ -178,6 +136,9 @@ func (c *received) blocking() bool {
 // Close shuts the socket down first, so it cannot wait for a read that a
 // blocking socket never ends.
 func (c *received) Close() error {
+	watch.mu.Lock()
+	delete(watch.conns, c)
+	watch.mu.Unlock()
 	Shutdown(c)
 	return c.Conn.Close()
 }

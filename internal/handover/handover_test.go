@@ -119,7 +119,7 @@ func TestExchange(t *testing.T) {
 	}
 	mine.Close() // the sender's copy, closed after the acknowledgement
 	if _, ok := socketOf(got); !ok {
-		t.Fatalf("received a %T, want a stream socket", got)
+		t.Fatalf("received a %T, want a TCP socket", got)
 	}
 	if _, err := got.Write([]byte("ping")); err != nil {
 		t.Fatal(err)
@@ -273,7 +273,7 @@ func TestRecvmsgReturnsCloseOnExecDescriptors(t *testing.T) {
 	}
 }
 
-// Anything but one connected stream socket on the right byte is refused.
+// Anything but one connected TCP socket on the right byte is refused.
 func TestReceiveRefuses(t *testing.T) {
 	tcp, _ := tcpPair(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -291,10 +291,12 @@ func TestReceiveRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer udp.Close()
+	pairA, _ := unixPair(t) // one end of a unix socketpair, the other could send descriptors
 	cases := []struct {
 		name string
 		send func(t *testing.T, u *net.UnixConn)
 	}{
+		{"a unix socket", func(t *testing.T, u *net.UnixConn) { sendRaw(t, u, "S", pairA) }},
 		{"a listener", func(t *testing.T, u *net.UnixConn) { sendRaw(t, u, "S", ln.(*net.TCPListener)) }},
 		{"a connected datagram socket", func(t *testing.T, u *net.UnixConn) { sendRaw(t, u, "S", udp.(*net.UDPConn)) }},
 		{"no descriptor", func(t *testing.T, u *net.UnixConn) { sendRaw(t, u, "S") }},
@@ -469,9 +471,9 @@ func TestPassedDeadlineLeavesAnOrdinarySocketUsable(t *testing.T) {
 	if _, err := got.Read(make([]byte, 1)); !isTimeout(err) {
 		t.Fatalf("read in flight: %v, want a timeout", err)
 	}
-	// Idle: the deadline passes with nothing waiting, past the recheck too.
+	// Idle: the deadline passes with nothing waiting.
 	_ = got.SetReadDeadline(time.Now().Add(20 * time.Millisecond)) // testwait:ok the deadline under test
-	time.Sleep(3 * recheckEvery)                                   // testwait:ok the deadline must pass with no operation in flight
+	time.Sleep(50 * time.Millisecond)                              // testwait:ok the deadline must pass with no operation in flight
 	if _, err := got.Read(make([]byte, 1)); !isTimeout(err) {
 		t.Fatalf("read after an idle deadline: %v, want a timeout", err)
 	}

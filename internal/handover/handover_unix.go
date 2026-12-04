@@ -23,23 +23,19 @@ func Possible(uc, c net.Conn) bool {
 	return ok
 }
 
-// socketOf is c's socket, if c is a stream socket of its own.
+// socketOf is c's socket, if c is a TCP connection of its own. Only TCP is
+// handed over: links carry TCP, and a unix socket received here would be one
+// end of a pair whose other end can send descriptors that Warren's plain
+// reads install on macOS and the BSDs.
 func socketOf(c net.Conn) (syscall.RawConn, bool) {
-	var sc syscall.Conn
 	if r, ok := c.(*received); ok {
 		c = r.Conn
 	}
-	if v, ok := Unix(c); ok {
-		if v.LocalAddr().Network() != "unix" {
-			return nil, false
-		}
-		sc = v
-	} else if v, ok := c.(*net.TCPConn); ok {
-		sc = v
-	} else {
+	t, ok := c.(*net.TCPConn)
+	if !ok {
 		return nil, false
 	}
-	rc, err := sc.SyscallConn()
+	rc, err := t.SyscallConn()
 	return rc, err == nil
 }
 
@@ -83,7 +79,7 @@ const oobSize = 4096
 // repository where a descriptor is taken (a testlint rule keeps it so), and
 // every descriptor it takes is accounted for: it refuses, closing all of
 // them, a truncated message, anything but exactly one descriptor, and a
-// socket that is not a connected stream socket. uc is left open for the
+// socket that is not a connected TCP socket. uc is left open for the
 // caller to acknowledge on and close.
 func Receive(uc net.Conn, deadline time.Time) (net.Conn, error) {
 	u, ok := Unix(uc)
@@ -133,13 +129,13 @@ func Receive(uc net.Conn, deadline time.Time) (net.Conn, error) {
 	}
 	if _, ok := socketOf(nc); !ok {
 		_ = nc.Close()
-		return nil, errors.New("handover: not a stream socket")
+		return nil, errors.New("handover: not a TCP socket")
 	}
 	if nc.RemoteAddr() == nil {
 		_ = nc.Close()
 		return nil, errors.New("handover: the socket is not connected")
 	}
-	return &received{Conn: nc}, nil
+	return newReceived(nc), nil
 }
 
 // scanRights is every descriptor number in oob, the control data a recvmsg

@@ -48,7 +48,7 @@ func newLocalAPI(socket string) *localAPI {
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
-			return d.DialContext(ctx, "unix", socket)
+			return d.DialContext(ctx, "unix", socket) // fsutil:ok tailscaled is the local daemon the user runs, not a peer that hands descriptors to Warren
 		}},
 	}}
 }

@@ -119,15 +119,20 @@ func checkProdFile(path, rel string) ([]string, error) {
 	imports := importPaths(f)
 	consts := stringConsts(f)
 	// inCore is Warren's own code, which reads sockets a plugin or a client
-	// can attach descriptors to. The plugin commands cannot import fsutil.
-	inCore := strings.HasPrefix(rel, "internal/") || strings.HasPrefix(rel, "sdk/")
+	// can attach descriptors to. The plugin commands cannot import fsutil, so
+	// they annotate the call and say how the connection is guarded.
+	inCore := strings.HasPrefix(rel, "internal/") || strings.HasPrefix(rel, "sdk/") || strings.HasPrefix(rel, "cmd/")
 	// unixDial reports whether call dials a network that is literally unix:
-	// net.Dial and net.DialTimeout (network first) or a Dialer's DialContext
-	// (network second).
+	// net.Dial and net.DialTimeout, a Dialer's Dial (network first) or its
+	// DialContext (network second), or is net.DialUnix, which is always one.
+	// net.FileConn makes a connection of whatever socket it is given, a unix
+	// one included, so it counts too.
 	unixDial := func(call *ast.CallExpr, pkg, name string) bool {
 		idx := -1
 		switch {
-		case pkg == "net" && (name == "Dial" || name == "DialTimeout"):
+		case pkg == "net" && (name == "DialUnix" || name == "FileConn"):
+			return true
+		case pkg == "net" && (name == "Dial" || name == "DialTimeout"), pkg == "" && name == "Dial":
 			idx = 0
 		case pkg == "" && name == "DialContext":
 			idx = 1
@@ -196,8 +201,8 @@ func checkProdFile(path, rel string) ([]string, error) {
 				}
 			case !inHandover && (name == "ReadMsgUnix" || ((pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Recvmsg" || name == "RecvmsgBuffers" || name == "ParseSocketControlMessage" || name == "ParseUnixRights"))):
 				flagHard(n.Pos(), name+": a descriptor is taken off a socket only by internal/handover.Receive")
-			case inCore && unixDial(n, pkg, name):
-				flag(n.Pos(), name+" of a unix socket: a plain read on macOS keeps the descriptors the peer attaches, so Warren reads every unix connection through fsutil.DialUnix or fsutil.ListenUnix")
+			case inCore && !(inHandover && name == "FileConn") && unixDial(n, pkg, name):
+				flag(n.Pos(), name+" of a unix socket, or of a descriptor that may be one: a plain read on macOS keeps the descriptors the peer attaches, so Warren reads every unix connection through fsutil.DialUnix or fsutil.ListenUnix")
 			case inCLI && ((pkg == "encoding/json" && name == "MarshalIndent") || (pkg == "" && name == "Write" && types.ExprString(n.Fun) == "os.Stdout.Write")):
 				// JSON from a remote host or a raw value is text another
 				// host chose: it goes through internal/termsafe before the

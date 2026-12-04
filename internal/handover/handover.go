@@ -19,7 +19,7 @@
 //     reads the ask (ReadAsk), answers with one byte that carries one
 //     descriptor (Send).
 //  3. The receiver makes one recvmsg for that byte (Receive), refuses the
-//     socket if it is not exactly one connected stream socket, and writes
+//     socket if it is not exactly one connected TCP socket, and writes
 //     one byte, the acknowledgement (WriteAck).
 //  4. The sender keeps its own copy of the socket until it reads the
 //     acknowledgement (ReadAck) or the connection ends, then closes it. Both

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -192,6 +193,11 @@ func TestUnixConnectionsAreGuarded(t *testing.T) {
 	for _, x := range []net.Conn{a, c} {
 		if _, ok := handover.Unix(x); !ok {
 			t.Fatalf("%T does not show a unix connection", x)
+		}
+		// Linux's kernel closes descriptors itself, so Guard is the identity
+		// there; everywhere else a raw *net.UnixConn means the guard is missing.
+		if _, raw := x.(*net.UnixConn); raw && runtime.GOOS != "linux" {
+			t.Fatalf("%T is a raw unix connection: not read through handover.Guard", x)
 		}
 	}
 	if _, err := io.WriteString(c, "hi"); err != nil {
