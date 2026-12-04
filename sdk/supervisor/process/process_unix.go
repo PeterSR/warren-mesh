@@ -85,6 +85,7 @@ func (b *execBackend) Start(ctx context.Context, l supervisor.Launch) error {
 	}
 	base := b.base(l)
 	args := append([]string{LaunchCommand, base, l.Binary.Path, l.Binary.SHA256}, l.Args...)
+	starts.Add(1)
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.Env = l.Dir, log, log, processEnv(l)

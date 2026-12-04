@@ -74,7 +74,9 @@ func stringConsts(f *ast.File) map[string]string {
 // opens with os.Open (the path may be replaced in between: use
 // fsutil.ReadSmall). A listener whose network is not a string literal (or a
 // constant of the file) naming tcp or udp is flagged: it may be a Unix
-// socket.
+// socket. os.Chtimes is flagged too: stamping a file moves its change time,
+// and fsutil.SHA256FileCached keys its sums by that, so one stamp makes every
+// process on the host hash the file again.
 func checkProdFile(path, rel string) ([]string, error) {
 	for _, dir := range prodSkipDirs {
 		if rel == dir || strings.HasPrefix(rel, dir+"/") {
@@ -146,6 +148,8 @@ func checkProdFile(path, rel string) ([]string, error) {
 				if len(n.Args) > network && !inetNetwork(n.Args[network]) {
 					flag(n.Pos(), name+" with a network that is not a literal tcp or udp one: a raw Unix listener")
 				}
+			case pkg == "os" && name == "Chtimes":
+				flag(n.Pos(), "os.Chtimes: it changes the file's change time, which invalidates every hash cache keyed by it (use of a content-addressed file belongs in an index, not its timestamps)")
 			case (pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Flock" || name == "FcntlFlock"):
 				flag(n.Pos(), name+": a raw file lock")
 			case (pkg == "golang.org/x/sys/windows" || pkg == "syscall") && name == "LockFileEx":

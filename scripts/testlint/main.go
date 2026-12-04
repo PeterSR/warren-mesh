@@ -11,6 +11,7 @@
 //
 // It also keeps production code on the file system primitives of
 // internal/fsutil (see prod.go): no raw Unix listener, flock or LockFileEx,
+// no os.Chtimes (it moves a file's change time, which every hash cache keys on),
 // and no stat followed by a read of the same path, outside internal/fsutil,
 // unless the line carries `// fsutil:ok <reason>`.
 //

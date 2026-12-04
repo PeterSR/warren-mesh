@@ -357,8 +357,8 @@ func (s *Store) touch(file string) {
 			return
 		}
 	}
-	_ = os.Chtimes(file, now, now)
-	_ = os.Chtimes(filepath.Dir(file), now, now)
+	_ = os.Chtimes(file, now, now)               // fsutil:ok the artifact's use time is its mtime until it moves into the store's own index; touchEvery bounds how often this moves the ctime
+	_ = os.Chtimes(filepath.Dir(file), now, now) // fsutil:ok same use time, on the artifact's directory
 }
 
 // PutFile stores a local file, named after it.

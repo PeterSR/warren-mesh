@@ -219,3 +219,20 @@ func f(x fake) {
 		}
 	}
 }
+
+// os.Chtimes is refused in production code outside internal/fsutil, unless
+// the line says why.
+func TestProdLintChtimes(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "c/bad.go", "package c\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{})\n}\n")
+	write(t, root, "c/ok.go", "package c\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{}) // fsutil:ok a reason\n}\n")
+	write(t, root, "internal/fsutil/ok.go", "package fsutil\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{})\n}\n")
+	write(t, root, "c/bad_test.go", "package c\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{})\n}\n")
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !strings.HasPrefix(strings.TrimPrefix(got[0], root+"/"), "c/bad.go:9:") {
+		t.Fatalf("got %v, want only c/bad.go:9", got)
+	}
+}

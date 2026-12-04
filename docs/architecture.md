@@ -843,6 +843,26 @@ wires up.
 imports it through a baseline line. Future work: move the OS calls to lib and
 leave the directory layout in vocabulary, which removes that baseline line.
 
+## Steady state
+
+An idle node is quiet, and a test says so. In steady state (no object, file or
+process changes), a Warren and its supervisor write no file except logs; start
+no process; make store queries only from the daemon's loop (a tick every 2 s,
+and a full pass every 10th tick, so every 20 s) and from the long polls and
+changes that wake it; and make cross-process requests only as long polls or at
+these stated rates: the supervisor asks Warren for the desired Programs and
+reports their status every 150 ms in the Programs loop, and checks on Warren
+every 150 ms in the runner loop (`sdk/supervisor/programs.go`, `run.go`). A
+Program's published Status is also held back to one version per 10 s. Any new
+periodic work names its rate in a constant and keeps to this contract.
+`internal/e2e/idle` checks it: it runs a Warren and a supervisor with two
+Programs, waits for them to settle, and fails if a file outside the logs
+changes, appears or disappears, or a process starts, over a window longer than
+a full pass. `store.Store.Queries` and `process.Starts` are the counters it
+and other tests read. `os.Chtimes` is banned in production code outside
+`internal/fsutil` by `go run ./scripts/testlint`, because a file's change time
+is what every hash cache keys on.
+
 ## Limits
 
 | Limit | Value |

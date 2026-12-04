@@ -16,6 +16,7 @@ package process
 
 import (
 	"os"
+	"sync/atomic"
 
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 )
@@ -32,6 +33,14 @@ const (
 	// (unix), for supervisors that launch through another manager.
 	LoggedRunCommand = "logged-run"
 )
+
+var starts atomic.Uint64
+
+// Starts is how many launches this process's backends have attempted to start
+// (Backend.Start calls that got as far as launching, successful or not). It
+// is a counter for tests that check an idle supervisor starts no process: a
+// steady state should leave it unchanged.
+func Starts() uint64 { return starts.Load() }
 
 // RunHelper runs the helper command args name and reports whether it was
 // one. A false result means args are the supervisor's own command line.

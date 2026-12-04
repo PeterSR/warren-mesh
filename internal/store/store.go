@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
@@ -83,7 +84,10 @@ type Store struct {
 	lock *os.File
 
 	mu sync.Mutex
-	db *sql.DB
+	db *countedDB
+
+	// queries backs Queries (counted.go).
+	queries atomic.Uint64
 
 	// committedStmt is Committed's query, prepared once: the engine reads a
 	// committed row (its policy) on every stream open and peer request,
@@ -163,7 +167,7 @@ func (s *Store) open() error {
 	if err != nil {
 		return err
 	}
-	s.db = db
+	s.db = &countedDB{DB: db, n: &s.queries}
 	if err := s.initDB(); err != nil {
 		return err
 	}

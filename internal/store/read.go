@@ -156,6 +156,7 @@ const committedQuery = `SELECT key,digest,gen FROM committed WHERE key=?`
 // Committed returns the committed row of key (tombstones included).
 func (s *Store) Committed(key string) (*Committed, error) {
 	var c Committed
+	s.queries.Add(1)
 	err := s.committedStmt.QueryRow(key).Scan(&c.Key, &c.Digest, &c.Gen)
 	if err != nil {
 		return nil, notFound(err)

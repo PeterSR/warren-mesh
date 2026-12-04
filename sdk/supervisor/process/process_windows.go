@@ -49,6 +49,7 @@ func (b *execBackend) Start(ctx context.Context, l supervisor.Launch) error {
 	if err := l.Binary.Verify(); err != nil {
 		return err
 	}
+	starts.Add(1)
 	if err := os.MkdirAll(filepath.Dir(l.Log), 0700); err != nil {
 		return err
 	}
