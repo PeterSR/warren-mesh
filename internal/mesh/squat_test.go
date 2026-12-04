@@ -51,6 +51,21 @@ func (n *Node) forgetLearned(key string) {
 	n.learned = kept
 }
 
+// claimsAt is the keys n holds learned routes for at address. Names are no
+// good for this: a squatter's claim carries the name of the node it claims,
+// which may also have a real route of its own.
+func (n *Node) claimsAt(address string) map[string]bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := map[string]bool{}
+	for _, r := range n.learned {
+		if r.Address == address {
+			out[r.Key] = true
+		}
+	}
+	return out
+}
+
 // A member that shares a false route to an address first does not keep the
 // true route out: both are candidates, and the dial's proof heals the table.
 func TestSharedRouteSquatBlocksNoOne(t *testing.T) {
@@ -78,10 +93,7 @@ func TestSquattedRouteHealsWhenTheAddressProvesItsKey(t *testing.T) {
 
 	c.learnShared(b.Self(), []peer.SharedRoute{{Link: "tcp", Address: eAddr, Key: d.Self(), Name: "dee"}})
 	c.learnShared(a.Self(), []peer.SharedRoute{{Link: "tcp", Address: eAddr, Key: e.Self(), Name: "eee"}})
-	testwait.For(t, "the claim for d dropped", func() bool {
-		_, ok := c.learnedAddresses()["dee"]
-		return !ok
-	})
+	testwait.For(t, "the claim for d dropped", func() bool { return !c.claimsAt(eAddr)[d.Self()] })
 	if got := c.learnedAddresses()["eee"]; got != eAddr {
 		t.Fatalf("the true route to e is gone: learned %v", c.learnedAddresses())
 	}
@@ -122,17 +134,14 @@ func TestAdmittingANodeBeatsAnEarlierSquat(t *testing.T) {
 	testwait.For(t, "a sees d", func() bool { return a.knows(d) })
 	eAddr := e.link.Address()
 	a.learnShared(b.Self(), []peer.SharedRoute{{Link: "tcp", Address: eAddr, Key: d.Self(), Name: "dee"}})
-	if got := a.learnedAddresses()["dee"]; got != eAddr {
+	if !a.claimsAt(eAddr)[d.Self()] {
 		t.Fatalf("the squat was not set up: learned %v", a.learnedAddresses())
 	}
 	join(a, e)
 	testwait.For(t, "a keeps its own route to e", func() bool { return a.learnedAddresses()["eee"] == eAddr })
 	// Both are candidates until the address proves a key; then the claim
 	// for d goes.
-	testwait.For(t, "the squatted claim for d dropped", func() bool {
-		got, ok := a.learnedAddresses()["dee"]
-		return !ok || got != eAddr
-	})
+	testwait.For(t, "the squatted claim for d dropped", func() bool { return !a.claimsAt(eAddr)[d.Self()] })
 }
 
 // Candidates for different keys at one address sit side by side, this node's
