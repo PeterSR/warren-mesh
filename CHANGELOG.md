@@ -16,6 +16,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `warren-systemd` no longer runs `systemctl --user show` for every launch several times a second, which kept the user manager at 20 to 28% of a CPU on an idle node. It watches a running unit's main process through a handle and asks systemd only once that process has exited.
+- A Program's artifact no longer has its use time renewed on every reconcile (about every 20 seconds), only once it is an hour old. Each renewal changed the binary's change time, so every supervisor on the host hashed every program binary again on each inspection for a few seconds, a burst of over a CPU second per mesh.
 
 ## [0.1.0] - 2026-12-04
 

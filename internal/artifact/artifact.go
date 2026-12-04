@@ -339,10 +339,24 @@ func (s *Store) Use(hexsum string) (string, error) {
 	return p, s.claimLocked(hexsum)
 }
 
+// touchEvery is how stale an artifact's use time may get before a use
+// renews it: a small part of KeepUnreferenced. A use renews it no more
+// often, because the daemon uses each Program's artifact on every
+// reconcile, and each new time changes the file's change time, which makes
+// every supervisor on the host hash the binary again (fsutil.SHA256FileCached
+// keys its sums by it) on each of its inspections for a while.
+const touchEvery = time.Hour
+
 // touch marks a stored artifact as used now, so a put of bytes already
-// present restarts its unreferenced retention. Best effort.
+// present restarts its unreferenced retention. Best effort. A use time
+// within touchEvery (and not in the future) is kept.
 func (s *Store) touch(file string) {
 	now := time.Now()
+	if fi, err := os.Stat(file); err == nil {
+		if age := now.Sub(fi.ModTime()); age >= 0 && age < touchEvery {
+			return
+		}
+	}
 	_ = os.Chtimes(file, now, now)
 	_ = os.Chtimes(filepath.Dir(file), now, now)
 }
