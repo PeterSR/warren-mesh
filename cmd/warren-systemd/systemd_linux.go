@@ -28,7 +28,7 @@ func run(args []string) error {
 	defer stop()
 	cmd := supervisor.Commands{Name: "systemd", Version: version.Version, BackendName: "systemd",
 		Backend: func(seed supervisor.Seed) supervisor.Backend {
-			b := backend{runtime: seed.RuntimeDir}
+			b := backend{runtime: seed.RuntimeDir, live: newLiveUnits()}
 			b.sweepEnvFiles()
 			return b
 		}, Boot: userunit.Boot{Plugin: "systemd"}}
@@ -37,8 +37,12 @@ func run(args []string) error {
 
 // backend runs programs as transient user units. runtime is the per-mesh
 // runtime directory, where the 0600 environment files of a start live for
-// the moment systemd-run takes to read them.
-type backend struct{ runtime string }
+// the moment systemd-run takes to read them. live, when set, remembers the
+// main process of each unit Inspect found running (see liveUnits).
+type backend struct {
+	runtime string
+	live    *liveUnits
+}
 
 func unit(l supervisor.Launch) string {
 	return fmt.Sprintf("warren-%s-%s-%s-%s.service", l.Mesh, l.Program, l.Instance, l.Nonce)
@@ -217,7 +221,17 @@ func runArgs(l supervisor.Launch, exe, envFile string) []string {
 // waits for systemd's status rather than report an exit without one. When
 // an observation fails and systemd no longer reports that pid (the process
 // ended and another took its pid), systemd is asked afresh.
+//
+// A unit's main process that Inspect found running is remembered with a
+// handle on it (b.live). While that handle shows the process alive, the
+// unit's main pid cannot have changed (Restart=no, and a unit has one main
+// process), so later Inspects observe it without asking systemd: the
+// supervisor inspects every launch several times a second, and each
+// systemctl is a fork plus a request to the user manager.
 func (b backend) Inspect(ctx context.Context, l supervisor.Launch) (supervisor.Process, error) {
+	if p, ok := b.live.inspect(ctx, l); ok {
+		return p, nil
+	}
 	for asked := 0; ; asked++ {
 		u, err := show(ctx, l)
 		if err != nil {
@@ -242,6 +256,7 @@ func (b backend) Inspect(ctx context.Context, l supervisor.Launch) (supervisor.P
 		}
 		if p.Running {
 			p.Since = u.since
+			b.live.remember(l, u.pid, u.since)
 		}
 		return p, nil
 	}
@@ -357,6 +372,7 @@ func (b backend) Stop(ctx context.Context, l supervisor.Launch, grace time.Durat
 			return fmt.Errorf("kill %s: %w: %s", unit(l), err, out)
 		}
 	}
+	defer b.live.forget(l)
 	if out, err := ctl(ctx, "stop", unit(l)); err != nil && !strings.Contains(string(out), "not loaded") {
 		return fmt.Errorf("stop %s: %w: %s", unit(l), err, out)
 	}

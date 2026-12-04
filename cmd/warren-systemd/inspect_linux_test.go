@@ -184,3 +184,55 @@ func TestInspectIgnoresTheEnvironment(t *testing.T) {
 		t.Fatalf("inspect: %+v %v", p, err)
 	}
 }
+
+func (f *fakeUnit) showCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.shows
+}
+
+// A main process Inspect found running is observed through its handle
+// afterwards, without a systemctl per look: the supervisor inspects every
+// launch several times a second. Once it exits, systemd is asked again and
+// its status is reported.
+func TestInspectRemembersARunningMainProcess(t *testing.T) {
+	l, sh := shLaunch(t)
+	cmd := startAs(t, sh, l, "sleep 30; exit 0")
+	pastExec(t, cmd.Process.Pid, sh)
+	f := &fakeUnit{unit: unit(l), pid: cmd.Process.Pid, code: "2", status: "KILL"}
+	f.install(t)
+	b := backend{live: newLiveUnits()}
+	ctx := context.Background()
+	first, err := b.Inspect(ctx, l)
+	if err != nil || !first.Running {
+		t.Fatalf("inspect: %+v %v", first, err)
+	}
+	shows := f.showCount()
+	for range 20 {
+		p, err := b.Inspect(ctx, l)
+		if err != nil || !p.Running || p.PID != cmd.Process.Pid || !p.Since.Equal(first.Since) {
+			t.Fatalf("remembered inspect: %+v %v", p, err)
+		}
+	}
+	if n := f.showCount(); n != shows {
+		t.Fatalf("%d systemctl shows for 20 inspects of a running unit", n-shows)
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	f.mu.Lock()
+	f.pid = 0
+	f.mu.Unlock()
+	p, err := b.Inspect(ctx, l)
+	if err != nil || p.Running || p.Exit == nil || p.Exit.Signal != "KILL" {
+		t.Fatalf("inspect after the exit: %+v %v", p, err)
+	}
+	if f.showCount() == shows {
+		t.Fatal("the exit was reported without asking systemd")
+	}
+	b.live.mu.Lock()
+	n := len(b.live.units)
+	b.live.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d units still remembered after the exit", n)
+	}
+}
