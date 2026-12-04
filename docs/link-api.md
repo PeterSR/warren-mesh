@@ -270,11 +270,18 @@ exactly this, and nothing else:
    flight whose only reference is the sender's can be dropped with its
    pending data, so the sender's copy must outlive the transfer.)
 
-Every other read on these connections is a plain read, which the kernel
-answers by closing any descriptor attached to what it reads: a plugin that
-attaches a descriptor to its HTTP message, or to anything but the one byte
-of step 2, gains nothing and leaks nothing into Warren. The socket can
-arrive at one point only.
+Every other read on these connections is a plain read, and a plain read
+keeps no descriptor: a plugin that attaches a descriptor to its HTTP
+message, or to anything but the one byte of step 2, gains nothing and leaks
+nothing into Warren. The socket can arrive at one point only. Linux's
+kernel does this itself, closing a descriptor attached to bytes a plain
+read consumes. macOS and the BSDs do not: they install it in the reader's
+table, without close-on-exec, and drop the message that named it. There
+Warren reads every unix connection it accepts (`link.sock` and its other
+sockets) or dials (`dial.sock`, supervisor and program sockets) through a
+reader that closes every descriptor that arrives with the bytes, so the
+guarantee is the same; the handover's own receive is the one read that does
+not go through it.
 
 Once the ask has been written the stream is no longer plain HTTP, so there
 is no falling back to copying: a refusal, a missing answer, or a failed

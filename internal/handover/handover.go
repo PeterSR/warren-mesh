@@ -25,8 +25,13 @@
 //     acknowledgement (ReadAck) or the connection ends, then closes it. Both
 //     close the unix connection.
 //
-// Every other read on the unix connection is a plain read, which the kernel
-// answers by closing a descriptor attached to what it reads.
+// Every other read on the unix connection is a plain read, and a plain read
+// must never keep a descriptor. Linux's kernel closes a descriptor attached
+// to what a plain read consumes. macOS and the other BSDs install it in the
+// reader's table instead, so there every unix connection Warren accepts or
+// dials is read through Guard, which closes whatever arrives (fsutil.ListenUnix
+// and fsutil.DialUnix apply it). Receive alone reads around Guard, on the
+// connection Unix gives back.
 package handover
 
 import (

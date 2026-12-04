@@ -749,27 +749,41 @@ func TestDescriptorOnAnHTTPRequestIsDiscarded(t *testing.T) {
 // An incoming offer that Warren confirmed and the plugin then breaks ends
 // the channel, frees its handshake slot and keeps no socket.
 func TestIncomingHandOverRefused(t *testing.T) {
-	two := func(t *testing.T, p *plugin) {
+	// do is the plugin's part; its result, if any, is a check that runs once
+	// Warren has refused. A sentinel travels with the descriptors that are
+	// refused, and must be gone from this process afterwards: Warren keeps
+	// no socket it refuses.
+	two := func(t *testing.T, p *plugin, sent *testfd.Sentinel) func(*testing.T) {
 		a, _ := tcpPairFor(t)
-		b, _ := tcpPairFor(t)
-		testfd.Attach(t, p.c, "S", a.(*net.TCPConn), b.(*net.TCPConn))
+		testfd.Attach(t, p.c, "S", a.(*net.TCPConn), sent.File)
+		return nil
 	}
-	listener := func(t *testing.T, p *plugin) {
+	listener := func(t *testing.T, p *plugin, _ *testfd.Sentinel) func(*testing.T) {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { ln.Close() })
+		id := testfd.IDOf(t, ln.(*net.TCPListener))
 		testfd.Attach(t, p.c, "S", ln.(*net.TCPListener))
+		return func(t *testing.T) {
+			// Only the test's own descriptor for the listener is left.
+			if fds := testfd.Snapshot(t).Referring(id); len(fds) != 1 {
+				t.Fatalf("%d descriptors refer to the listener, want the test's one: %v", len(fds), fds)
+			}
+		}
 	}
 	cases := []struct {
 		name string
-		do   func(t *testing.T, p *plugin)
+		do   func(t *testing.T, p *plugin, sent *testfd.Sentinel) func(*testing.T)
 	}{
 		{"two descriptors", two},
 		{"a listener", listener},
-		{"no descriptor", func(t *testing.T, p *plugin) { testfd.Attach(t, p.c, "S") }},
-		{"never answers", func(t *testing.T, p *plugin) {}},
+		{"no descriptor", func(t *testing.T, p *plugin, _ *testfd.Sentinel) func(*testing.T) {
+			testfd.Attach(t, p.c, "S")
+			return nil
+		}},
+		{"never answers", func(t *testing.T, p *plugin, _ *testfd.Sentinel) func(*testing.T) { return nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -783,13 +797,20 @@ func TestIncomingHandOverRefused(t *testing.T) {
 			if err := handover.ReadAsk(p.br); err != nil {
 				t.Fatal(err)
 			}
-			tc.do(t, p)
+			sent := testfd.NewSentinel(t)
+			defer sent.Release()
+			check := tc.do(t, p, sent)
 			// Warren ends the channel: the connection reads to its end,
 			// with the acknowledgement of nothing.
 			_ = p.c.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on the read, Warren's close is what ends it
 			if b, err := io.ReadAll(p.br); err != nil || len(b) != 0 {
 				t.Fatalf("after the refusal: %q %v, want the end of the connection", b, err)
 			}
+			if check != nil {
+				check(t)
+			}
+			sent.Release()
+			sent.WantGone(t)
 			testwait.For(t, "the handshake slot to be freed", func() bool { return r.s.unproven.Load() == 0 })
 			select {
 			case ch := <-r.in:
@@ -909,7 +930,8 @@ func confirmingPlugin(t *testing.T, step func(wc *net.UnixConn)) *Server {
 		if _, err := io.WriteString(wc, confirm); err != nil {
 			return
 		}
-		step(wc.(*net.UnixConn))
+		u, _ := handover.Unix(wc)
+		step(u)
 	})
 }
 
@@ -1025,7 +1047,6 @@ func TestDescriptorOnAnHTTPAnswerIsDiscarded(t *testing.T) {
 		sent := testfd.NewSentinel(t)
 		s := fakeDialSock(t, func(wc net.Conn) {
 			testfd.Attach(t, wc, "HTTP/1.1 200 OK\r\n\r\n", sent.File)
-			sent.Release()
 			_, _ = io.Copy(io.Discard, wc)
 			wc.Close()
 		})
@@ -1034,6 +1055,10 @@ func TestDescriptorOnAnHTTPAnswerIsDiscarded(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer c.Close()
+		// The answer, and the descriptor with it, reached Warren before Dial
+		// returned. Dropping the test's own copy only now keeps the plugin's
+		// goroutine from racing the check: the one reference left is Warren's.
+		sent.Release()
 		sent.WantGone(t)
 	})
 	t.Run("an answer that hands over", func(t *testing.T) {
@@ -1052,7 +1077,7 @@ func TestDescriptorOnAnHTTPAnswerIsDiscarded(t *testing.T) {
 				return
 			}
 			defer nc.Close()
-			if err := handover.Send(wc.(*net.UnixConn), nc); err != nil {
+			if err := handover.Send(wc, nc); err != nil {
 				t.Error(err)
 				return
 			}

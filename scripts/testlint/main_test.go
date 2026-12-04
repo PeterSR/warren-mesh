@@ -259,3 +259,35 @@ func TestProdLintDescriptorTaking(t *testing.T) {
 		}
 	}
 }
+
+// RecvmsgBuffers takes descriptors too, and no fsutil:ok annotation lets any
+// code outside internal/handover take one.
+func TestProdLintDescriptorTakingIsNotSuppressible(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "c/bad.go", "package c\n\nimport \"golang.org/x/sys/unix\"\n\nfunc f(b []byte) {\n\tunix.RecvmsgBuffers(0, nil, nil, 0) // fsutil:ok a reason\n\tunix.Recvmsg(0, b, b, 0)            // fsutil:ok a reason\n}\n")
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !strings.Contains(got[0], "c/bad.go:6:") || !strings.Contains(got[1], "c/bad.go:7:") {
+		t.Fatalf("got %v, want lines 6 and 7 of c/bad.go", got)
+	}
+}
+
+// Warren's own code dials a unix socket through fsutil.DialUnix, so the
+// connection is read through the descriptor-closing reader.
+func TestProdLintUnixDial(t *testing.T) {
+	root := t.TempDir()
+	body := "package c\n\nimport (\n\t\"context\"\n\t\"net\"\n)\n\nfunc f(ctx context.Context) {\n\tnet.Dial(\"unix\", \"p\")\n\t(&net.Dialer{}).DialContext(ctx, \"unix\", \"p\")\n\tnet.Dial(\"tcp\", \"p\")\n\tnet.Dial(\"unix\", \"p\") // fsutil:ok a reason\n}\n"
+	write(t, root, "internal/c/bad.go", body)
+	write(t, root, "sdk/c/bad.go", body)
+	write(t, root, "cmd/warren-x/ok.go", body)
+	write(t, root, "internal/fsutil/ok.go", body)
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("got %v, want 2 calls in each of internal/c and sdk/c", got)
+	}
+}

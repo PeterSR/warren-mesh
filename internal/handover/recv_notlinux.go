@@ -1,4 +1,4 @@
-//go:build unix && !linux
+//go:build darwin || dragonfly || freebsd || netbsd || openbsd
 
 package handover
 
@@ -15,12 +15,7 @@ import "syscall"
 func recvmsg(fd int, b, oob []byte) (n, oobn, flags int, err error) {
 	syscall.ForkLock.RLock()
 	defer syscall.ForkLock.RUnlock()
-	for {
-		n, oobn, flags, _, err = syscall.Recvmsg(fd, b, oob, syscall.MSG_DONTWAIT)
-		if err != syscall.EINTR {
-			break
-		}
-	}
+	n, oobn, flags, err = recvPlain(fd, b, oob)
 	for _, d := range scanRights(oob[:max(min(oobn, len(oob)), 0)]) {
 		syscall.CloseOnExec(d)
 	}

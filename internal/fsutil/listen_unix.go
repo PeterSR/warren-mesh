@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+
+	"github.com/warren-mesh/warren-mesh/internal/handover"
 )
 
 // listenPlaced makes a Unix socket that is already listening by the time
@@ -88,6 +90,16 @@ type placedListener struct {
 	path   string
 	own    os.FileInfo
 	unlink sync.Once
+}
+
+// Accept is the listener's Accept with the connection read through
+// handover.Guard (see DialUnix for why every unix connection is).
+func (l *placedListener) Accept() (net.Conn, error) {
+	c, err := l.UnixListener.AcceptUnix()
+	if err != nil {
+		return nil, err
+	}
+	return handover.Guard(c), nil
 }
 
 // Close closes the listener and unlinks path if it is still this listener's

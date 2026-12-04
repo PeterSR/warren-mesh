@@ -77,7 +77,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-      - run: go test -race -count=1 ./internal/handover ./internal/linkapi ./sdk/link ./internal/testfd
+      - run: go test -race -count=1 ./internal/handover ./internal/linkapi ./sdk/link ./sdk/link/tcplink ./internal/testfd
 
   lint:
     runs-on: ubuntu-latest

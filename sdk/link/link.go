@@ -170,7 +170,7 @@ type held struct {
 func (c *Client) hold(ctx context.Context) error {
 	hc := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", c.Socket)
+			return fsutil.DialUnix(ctx, nil, c.Socket)
 		},
 		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: 10 * time.Second,
@@ -316,7 +316,7 @@ func (c *Client) Incoming(ctx context.Context, nc net.Conn, remote string, past 
 	}
 	past = sync.OnceFunc(past)
 	defer past()
-	wc, err := (&net.Dialer{}).DialContext(ctx, "unix", c.Socket)
+	wc, err := fsutil.DialUnix(ctx, nil, c.Socket)
 	if err != nil {
 		nc.Close()
 		return
@@ -387,7 +387,7 @@ func ReadConfig(ctx context.Context, socket string, config any) error {
 // server leaves out reads as empty.
 func ReadSections(ctx context.Context, socket string, config, shared any) error {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		return fsutil.DialUnix(ctx, nil, socket)
 	}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}

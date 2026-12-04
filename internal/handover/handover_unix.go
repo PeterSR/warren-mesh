@@ -1,4 +1,4 @@
-//go:build unix
+//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd
 
 package handover
 
@@ -16,7 +16,7 @@ import (
 
 // Possible reports whether Send could hand c over on uc.
 func Possible(uc, c net.Conn) bool {
-	if _, ok := uc.(*net.UnixConn); !ok {
+	if _, ok := Unix(uc); !ok {
 		return false
 	}
 	_, ok := socketOf(c)
@@ -26,15 +26,14 @@ func Possible(uc, c net.Conn) bool {
 // socketOf is c's socket, if c is a stream socket of its own.
 func socketOf(c net.Conn) (syscall.RawConn, bool) {
 	var sc syscall.Conn
-	switch v := c.(type) {
-	case *net.TCPConn:
-		sc = v
-	case *net.UnixConn:
+	if v, ok := Unix(c); ok {
 		if v.LocalAddr().Network() != "unix" {
 			return nil, false
 		}
 		sc = v
-	default:
+	} else if v, ok := c.(*net.TCPConn); ok {
+		sc = v
+	} else {
 		return nil, false
 	}
 	rc, err := sc.SyscallConn()
@@ -47,7 +46,7 @@ func socketOf(c net.Conn) (syscall.RawConn, bool) {
 // socket in flight whose only reference is the sender's can lose its
 // pending data on some systems (macOS).
 func Send(uc, c net.Conn) error {
-	u, isUnix := uc.(*net.UnixConn)
+	u, isUnix := Unix(uc)
 	rc, isSocket := socketOf(c)
 	if !isUnix || !isSocket {
 		return ErrUnsupported
@@ -84,7 +83,7 @@ const oobSize = 4096
 // socket that is not a connected stream socket. uc is left open for the
 // caller to acknowledge on and close.
 func Receive(uc net.Conn, deadline time.Time) (net.Conn, error) {
-	u, ok := uc.(*net.UnixConn)
+	u, ok := Unix(uc)
 	if !ok {
 		return nil, ErrUnsupported
 	}
@@ -95,7 +94,7 @@ func Receive(uc net.Conn, deadline time.Time) (net.Conn, error) {
 	if err := u.SetReadDeadline(deadline); err != nil {
 		return nil, err
 	}
-	defer u.SetReadDeadline(time.Time{})
+	defer func() { _ = u.SetReadDeadline(time.Time{}) }()
 	var b [1]byte
 	oob := make([]byte, oobSize)
 	var n, oobn, flags int
@@ -159,6 +158,9 @@ func scanRights(oob []byte) []int {
 		}
 		remaining := uint64(len(oob) - off)
 		end := min(claimed, remaining)
+		if end < hdrLen {
+			break // CmsgLen(0) can exceed the header's size (alignment): no room for data
+		}
 		if h.Level == syscall.SOL_SOCKET && h.Type == syscall.SCM_RIGHTS {
 			data := oob[off+int(hdrLen) : off+int(end)]
 			for len(data) >= 4 {

@@ -3,8 +3,10 @@
 package fsutil
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/handover"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )
 
@@ -160,5 +163,42 @@ func TestListenUnixModeIsSetBeforeThePathAppears(t *testing.T) {
 	}
 	if wrong > 0 {
 		t.Fatalf("%d sockets were seen with a mode other than 0600", wrong)
+	}
+}
+
+// A connection from ListenUnix's listener and one from DialUnix both read
+// through handover.Guard, and both still show the unix connection under it.
+func TestUnixConnectionsAreGuarded(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "fu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	ln, err := ListenUnix(filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := DialUnix(context.Background(), nil, filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	a, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	for _, x := range []net.Conn{a, c} {
+		if _, ok := handover.Unix(x); !ok {
+			t.Fatalf("%T does not show a unix connection", x)
+		}
+	}
+	if _, err := io.WriteString(c, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(a, buf); err != nil || string(buf) != "hi" {
+		t.Fatalf("read %q, %v", buf, err)
 	}
 }

@@ -2,7 +2,7 @@
 // open, which finds a leak that a count misses (one closed while another is
 // leaked) and names it. It lists /proc/self/fd, or /dev/fd where there is no
 // /proc (macOS), and identifies each descriptor by what fstat says it is
-// (device and inode), so a number that was closed and reused for another
+// (device and inode, and the addresses of a socket that has no inode), so a number that was closed and reused for another
 // file is not mistaken for the same one. A test skips where neither
 // directory exists.
 package testfd
@@ -19,13 +19,16 @@ import (
 // ID is what a descriptor refers to.
 type ID struct {
 	Dev, Ino uint64
+	// Addr tells sockets apart where fstat cannot (a TCP socket on macOS has
+	// no inode); empty for everything else.
+	Addr string
 	// Name is a description for the failure message: the link target where
 	// the system has one.
 	Name string
 }
 
 // same reports whether a and b are the same file. Name is for people.
-func (a ID) same(b ID) bool { return a.Dev == b.Dev && a.Ino == b.Ino }
+func (a ID) same(b ID) bool { return a.Dev == b.Dev && a.Ino == b.Ino && a.Addr == b.Addr }
 
 func (a ID) String() string { return fmt.Sprintf("%s (dev %d, inode %d)", a.Name, a.Dev, a.Ino) }
 

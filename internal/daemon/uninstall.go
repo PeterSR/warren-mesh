@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -589,7 +588,7 @@ func backupState(state, path string) error {
 func supervisorAnswers(runtimeDir string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	c, err := (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(runtimeDir, "lifecycle.sock"))
+	c, err := fsutil.DialUnix(ctx, nil, filepath.Join(runtimeDir, "lifecycle.sock"))
 	if err != nil {
 		return false
 	}

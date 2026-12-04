@@ -98,6 +98,12 @@ func checkProdFile(path, rel string) ([]string, error) {
 	inHandover := rel == handoverDir || strings.HasPrefix(rel, handoverDir+"/")
 	allowed := allowedLines(fset, f, fsutilAnnotation)
 	var out []string
+	// flagHard is a finding no annotation silences: what the rule protects
+	// has one owner, and a reason written at the call site cannot change that.
+	flagHard := func(pos token.Pos, what string) {
+		p := fset.Position(pos)
+		out = append(out, fmt.Sprintf("%s:%d: %s (not suppressible: only internal/handover may do this)", p.Filename, p.Line, what))
+	}
 	flag := func(pos token.Pos, what string) {
 		p := fset.Position(pos)
 		if !allowed[p.Line] {
@@ -106,6 +112,32 @@ func checkProdFile(path, rel string) ([]string, error) {
 	}
 	imports := importPaths(f)
 	consts := stringConsts(f)
+	// inCore is Warren's own code, which reads sockets a plugin or a client
+	// can attach descriptors to. The plugin commands cannot import fsutil.
+	inCore := strings.HasPrefix(rel, "internal/") || strings.HasPrefix(rel, "sdk/")
+	// unixDial reports whether call dials a network that is literally unix:
+	// net.Dial and net.DialTimeout (network first) or a Dialer's DialContext
+	// (network second).
+	unixDial := func(call *ast.CallExpr, pkg, name string) bool {
+		idx := -1
+		switch {
+		case pkg == "net" && (name == "Dial" || name == "DialTimeout"):
+			idx = 0
+		case pkg == "" && name == "DialContext":
+			idx = 1
+		}
+		if idx < 0 || len(call.Args) <= idx {
+			return false
+		}
+		var v string
+		switch a := call.Args[idx].(type) {
+		case *ast.BasicLit:
+			v, _ = strconv.Unquote(a.Value)
+		case *ast.Ident:
+			v = consts[a.Name]
+		}
+		return v == "unix" || v == "unixpacket"
+	}
 	// pkgCall returns the import path of the package a call is made on
 	// ("" for a method or a function of this package) and the called name.
 	pkgCall := func(call *ast.CallExpr) (pkg, name string) {
@@ -156,8 +188,10 @@ func checkProdFile(path, rel string) ([]string, error) {
 				if len(n.Args) > network && !inetNetwork(n.Args[network]) {
 					flag(n.Pos(), name+" with a network that is not a literal tcp or udp one: a raw Unix listener")
 				}
-			case !inHandover && (name == "ReadMsgUnix" || ((pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Recvmsg" || name == "ParseSocketControlMessage" || name == "ParseUnixRights"))):
-				flag(n.Pos(), name+": a descriptor is taken off a socket only by internal/handover.Receive")
+			case !inHandover && (name == "ReadMsgUnix" || ((pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Recvmsg" || name == "RecvmsgBuffers" || name == "ParseSocketControlMessage" || name == "ParseUnixRights"))):
+				flagHard(n.Pos(), name+": a descriptor is taken off a socket only by internal/handover.Receive")
+			case inCore && unixDial(n, pkg, name):
+				flag(n.Pos(), name+" of a unix socket: a plain read on macOS keeps the descriptors the peer attaches, so Warren reads every unix connection through fsutil.DialUnix or fsutil.ListenUnix")
 			case pkg == "os" && name == "Chtimes":
 				flag(n.Pos(), "os.Chtimes: it changes the file's change time, which invalidates every hash cache keyed by it (use of a content-addressed file belongs in an index, not its timestamps)")
 			case (pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Flock" || name == "FcntlFlock"):

@@ -1,8 +1,8 @@
 package daemon
 
 import (
+	"context"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,7 +52,9 @@ func (d *Daemon) registerInstance(req supervisor.InstanceRequest, mode string) (
 	present := id != "" && d.svc.RegisterInstance(id, req.Instance, req.Current, mode == "" || mode == "presence")
 	if mode == "socket" {
 		if stat, err := os.Lstat(socket); err == nil && stat.Mode()&os.ModeSocket != 0 {
-			conn, err := net.DialTimeout("unix", socket, 150*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			conn, err := fsutil.DialUnix(ctx, nil, socket)
+			cancel()
 			if err == nil {
 				_ = conn.Close()
 				return true, nil

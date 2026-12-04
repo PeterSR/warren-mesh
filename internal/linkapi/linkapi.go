@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/handover"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/link"
@@ -359,7 +360,7 @@ func (s *Server) incoming(w http.ResponseWriter, r *http.Request) {
 	offered := r.Header.Get(handover.Header) == handover.Value
 	handing := false
 	c, err := upgrade.AcceptWith(w, r, "warren-channel", func(c net.Conn, br *bufio.Reader) http.Header {
-		if _, unix := c.(*net.UnixConn); offered && unix && br.Buffered() == 0 {
+		if _, unix := handover.Unix(c); offered && unix && br.Buffered() == 0 {
 			handing = true
 			return http.Header{handover.Header: {handover.Value}}
 		}
@@ -370,7 +371,7 @@ func (s *Server) incoming(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if handing {
-		nc, err := s.receive(r.Context(), c)
+		nc, err := s.receive(c)
 		_ = c.Close()
 		if err != nil {
 			done()
@@ -486,8 +487,7 @@ func (s *Server) Dial(ctx context.Context, address string) (net.Conn, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, DialTimeout)
 	defer cancel()
-	var d net.Dialer
-	c, err := d.DialContext(ctx, "unix", s.dialSock)
+	c, err := fsutil.DialUnix(ctx, nil, s.dialSock)
 	if err != nil {
 		return nil, s.dialFailure(ctx, err)
 	}
@@ -520,7 +520,7 @@ func (s *Server) Dial(ctx context.Context, address string) (net.Conn, error) {
 		if br.Buffered() > 0 {
 			err = errors.New("bytes followed the answer that hands over the connection")
 		} else {
-			nc, err = s.receive(ctx, c)
+			nc, err = s.receive(c)
 		}
 		if err != nil {
 			return fail(err)
@@ -543,11 +543,11 @@ func (s *Server) Dial(ctx context.Context, address string) (net.Conn, error) {
 
 // receive runs the exchange of internal/handover on uc, whose HTTP message
 // is read: it asks, takes the socket, acknowledges. It leaves uc open. A
-// plugin has handoverWait to answer; ctx ending closes uc.
-func (s *Server) receive(ctx context.Context, uc net.Conn) (net.Conn, error) {
+// plugin has handoverWait to answer. It does not watch a context: Dial closes
+// uc when its caller gives up, and an incoming channel's wait is bounded by
+// handoverWait alone.
+func (s *Server) receive(uc net.Conn) (net.Conn, error) {
 	deadline := time.Now().Add(s.handoverWait)
-	stop := context.AfterFunc(ctx, func() { _ = uc.Close() })
-	defer stop()
 	_ = uc.SetWriteDeadline(deadline)
 	if err := handover.WriteAsk(uc); err != nil {
 		return nil, err

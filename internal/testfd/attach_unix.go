@@ -24,7 +24,12 @@ func Attach(t testing.TB, c net.Conn, msg string, conns ...syscall.Conn) {
 			return
 		}
 	}
+	// A connection read through handover.Guard wraps the unix one (testfd
+	// cannot import handover: its own tests use testfd).
 	u, ok := c.(*net.UnixConn)
+	if w, isW := c.(interface{ UnixConn() *net.UnixConn }); isW {
+		u, ok = w.UnixConn(), true
+	}
 	if !ok {
 		t.Errorf("testfd.Attach: %T is not a unix connection", c)
 		return
