@@ -354,6 +354,7 @@ func install(ctx context.Context, opt daemon.InstallOptions, f installFlags, c *
 		return err
 	}
 	fmt.Printf("installed %s (%s)\n", status.Node, status.Key)
+	placeCommand(os.Stdout, commandDir())
 	return printBurrowProof(ctx, c, f.Proof)
 }
 

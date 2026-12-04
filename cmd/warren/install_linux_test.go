@@ -228,6 +228,11 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 	if beta.Node != "beta" || beta.Mesh != alpha.Mesh || beta.Staged != 0 {
 		t.Fatalf("unexpected joined target: %+v", beta)
 	}
+	// The burrowed target ran warren from a staging directory that is gone
+	// now; the install left it a warren command.
+	if out, err := exec.Command(filepath.Join(b, ".local", "bin", "warren"), "version").CombinedOutput(); err != nil {
+		t.Fatalf("the target's warren command: %v %s", err, out)
+	}
 	testwait.For(t, "alpha to list beta's key in beta's status", func() bool {
 		raw, err := run(a, "status", "--node", "beta")
 		return err == nil && strings.Contains(raw, beta.Key)
