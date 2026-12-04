@@ -24,6 +24,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `warren burrow` shows why a link refused the target, such as the SSH link's `user@host` form, instead of "bootstrap probe did not return a platform". A link plugin refuses a target with `400 bad-target` and a reason; other probe failures are logged by the plugin and still answered without their text.
 - `warren preset keygen` never replaces an existing key file, and also writes the trust key (the `ed25519:` form) to `<file>.pub`, ready for `--trust-key` or a `trust.keys` file.
 
+### Security
+- A member can no longer block another node's route by sharing a false route to the same address first. Routes are kept per address and key, a route the node learned itself wins, and a dial's proof removes the wrong one.
+
 ## [0.1.0] - 2026-12-04
 
 Initial release.

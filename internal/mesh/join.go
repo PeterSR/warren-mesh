@@ -644,22 +644,9 @@ func (n *Node) learn(r learnedRoute) {
 	if st := n.routes[k]; st != nil && st.key != "" && st.key != r.Key {
 		taken, quiet = true, false
 	}
-	var list, gone []learnedRoute
-	for _, old := range n.learned {
-		switch {
-		case !view.Active(old.Key):
-			gone = append(gone, old) // first: a dead member's entry blocks no one
-		case old.Link == r.Link && old.Address == r.Address && old.Key != r.Key:
-			taken = true
-			list = append(list, old)
-		case old.Link == r.Link && old.Key == r.Key && shared && old.Via == "":
-			taken, quiet = true, true // this node's own route to the key stays
-			list = append(list, old)
-		case old.Link == r.Link && old.Key == r.Key:
-			gone = append(gone, old)
-		default:
-			list = append(list, old)
-		}
+	list, gone, blocked, sameKey := placeRoute(n.learned, r, view.Active)
+	if blocked {
+		taken, quiet = true, quiet || sameKey
 	}
 	n.mu.Unlock()
 	if taken {
@@ -689,14 +676,51 @@ func (n *Node) learn(r learnedRoute) {
 	if n.links[r.Link] == nil {
 		return
 	}
-	if n.routes[k] == nil {
+	if st := n.routes[k]; st == nil {
 		n.routes[k] = &routeState{name: r.Name}
+	} else if !shared && st.key == "" {
+		st.name = r.Name // this node's own word for the address, not a claim's
 	}
 	if shared {
 		n.log.Info("keeping a route a member shared", "node", r.Name, "by", n.NameOf(r.Via), "link", r.Link, "address", r.Address)
 	} else {
 		n.log.Info("keeping a route back to a joined node", "node", r.Name, "link", r.Link, "address", r.Address)
 	}
+}
+
+// placeRoute is the one rule for who holds an address. It places r among the
+// learned routes (list is not changed) and returns what is kept, what is
+// dropped, and whether r itself is refused. The refusal is quiet when it is
+// only this node's own route to the same key standing.
+//
+// Candidates are kept per (link, address, key): an address holds several
+// shared routes for different keys until a dial proves which key is there
+// (checkLearned then drops the rest), so a member that shares a false route
+// first blocks no one. A route this node learned itself always beats a
+// shared one, whichever came first, and two of its own at one address
+// refuse the later.
+func placeRoute(list []learnedRoute, r learnedRoute, active func(key string) bool) (keep, gone []learnedRoute, refused, quiet bool) {
+	shared := r.Via != ""
+	for _, old := range list {
+		sameAddr := old.Link == r.Link && old.Address == r.Address
+		switch {
+		case !active(old.Key):
+			gone = append(gone, old) // first: a dead member's entry blocks no one
+		case sameAddr && old.Key != r.Key && old.Via == "":
+			refused = true // this node's own route holds the address
+			keep = append(keep, old)
+		case sameAddr && old.Key != r.Key && !shared:
+			gone = append(gone, old) // the own route displaces a shared claim
+		case old.Link == r.Link && old.Key == r.Key && shared && old.Via == "":
+			refused, quiet = true, true // this node's own route to the key stays
+			keep = append(keep, old)
+		case old.Link == r.Link && old.Key == r.Key:
+			gone = append(gone, old)
+		default:
+			keep = append(keep, old)
+		}
+	}
+	return keep, gone, refused, quiet
 }
 
 // SeedLearnedForTest (production code must not call it) saves a learned route as if the node had admitted key
