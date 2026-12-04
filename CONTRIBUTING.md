@@ -70,6 +70,18 @@ and a flake is fixed, not rerun.
   `-print-baseline` prints what exists now, for a function that was renamed;
   never use it to add a site.
 
+A commit that fixes a bug carries a test that fails without the fix. Check
+that it does, in the audit of the fix: `go run ./scripts/fixcheck <commit>`
+runs the tests the commit added or changed with the fix (one that fails there
+is reported as broken), then puts the parent's version of the commit's
+non-test Go files back in a temporary worktree (files of a test-only package
+in `layers.txt` count as test code and stay) and runs them again. Each one
+must fail (a test that does not even build without the fix is reported on its
+own: it needs a name the fix adds, which shows less), and any that passes
+guards nothing. Benchmarks are ignored, and a skipped test is reported as
+skipped. It is not part of CI; if it ever runs there, the checkout needs the
+commit and its parent (`fetch-depth: 2`).
+
 ## File system primitives
 
 Production code goes through `internal/fsutil` for the few things that are
