@@ -207,7 +207,7 @@ func request(c net.Conn, path string, body any, switchProtocols bool) (*http.Res
 			_ = req.Write(c)
 		}()
 		defer func() {
-			_ = c.SetWriteDeadline(time.Now())
+			_ = c.SetWriteDeadline(time.Now()) // own:ok cuts only the write half while the caller still reads the answer, which a Step cannot say
 			<-done
 		}()
 	} else if err := req.Write(c); err != nil {

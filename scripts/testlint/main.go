@@ -20,6 +20,12 @@
 // wrong goroutine and, once the test has returned, panics. Send the result
 // on a channel and assert in the test's own goroutine.
 //
+// Production code under internal/, sdk/ and cmd/warren keeps connections on
+// the one owner of internal/own (rules deadline, afterfunc and embed, see
+// conn.go): no deadline set on a connection but by own.Conn.Step, no
+// context.AfterFunc that stops one, no struct that embeds one. The rare
+// legitimate use carries `// own:ok <reason>` on the line.
+//
 // Some rules start from a baseline (see baseline.go): the sites that existed
 // when the rule was added are listed in scripts/testlint/baseline.txt, one
 // line per rule, file and function with a count. The tree stays green, a new
@@ -96,7 +102,7 @@ func main() {
 		fmt.Println(p)
 	}
 	if len(problems) > 0 {
-		fmt.Fprintf(os.Stderr, "testlint: %d problem(s). A time wait in a test: wait on the condition with internal/testwait, or add `// %s <reason>` on the line. A raw file system call in production code: use internal/fsutil, or add `// %s <reason>` on the line. A test goroutine that uses the test's t: send the result on a channel and assert in the test goroutine\n", len(problems), annotation, fsutilAnnotation)
+		fmt.Fprintf(os.Stderr, "testlint: %d problem(s). A time wait in a test: wait on the condition with internal/testwait, or add `// %s <reason>` on the line. A raw file system call in production code: use internal/fsutil, or add `// %s <reason>` on the line. A test goroutine that uses the test's t: send the result on a channel and assert in the test goroutine. A connection deadline, context.AfterFunc or embedded connection: see the Connections section of CONTRIBUTING.md, or add `// %s <reason>` on the line\n", len(problems), annotation, fsutilAnnotation, ownAnnotation)
 		os.Exit(1)
 	}
 }

@@ -33,6 +33,16 @@ const handoverDir = "internal/handover"
 // constant of the file that is one), is flagged.
 var inetNetworks = map[string]bool{"tcp": true, "tcp4": true, "tcp6": true, "udp": true, "udp4": true, "udp6": true}
 
+// inDirs reports whether rel is one of dirs or below one.
+func inDirs(rel string, dirs []string) bool {
+	for _, dir := range dirs {
+		if rel == dir || strings.HasPrefix(rel, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // importPaths maps the name each import of f is known by to its path.
 func importPaths(f *ast.File) map[string]string {
 	out := map[string]string{}
@@ -89,10 +99,10 @@ func stringConsts(f *ast.File) map[string]string {
 // and fsutil.SHA256FileCached keys its sums by that, so one stamp makes every
 // process on the host hash the file again.
 func checkProdFile(path, rel string) ([]finding, error) {
-	for _, dir := range prodSkipDirs {
-		if rel == dir || strings.HasPrefix(rel, dir+"/") {
-			return nil, nil
-		}
+	fsutilScope := !inDirs(rel, prodSkipDirs)
+	connScope := inConnectionScope(rel)
+	if !fsutilScope && !connScope {
+		return nil, nil
 	}
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
@@ -179,6 +189,12 @@ func checkProdFile(path, rel string) ([]finding, error) {
 	}
 	termFlag := func(pos token.Pos, what string) {
 		r.flagIn(termAllowed, "termsafe", r.enclosing(pos), pos, fmt.Sprintf("%s: text that can come from another host may reach the terminal (print through the output helpers in cmd/warren/out.go, clean it with internal/termsafe, or annotate with // %s <reason>)", what, termsafeAnnotation))
+	}
+	if connScope {
+		checkConnections(r, f, allowedLines(fset, f, ownAnnotation))
+	}
+	if !fsutilScope {
+		return r.found, nil
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {

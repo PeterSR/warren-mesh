@@ -303,7 +303,7 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 
 // Stream is a stream opened to this service.
 type Stream struct {
-	net.Conn
+	net.Conn         // own:ok public API since v0.1.0: a Stream is a net.Conn, whatever the connection under it is
 	From      string // caller, "svc@node"
 	To        string
 	Protocol  string

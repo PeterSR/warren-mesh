@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -575,6 +577,7 @@ func TestBaselineSince(t *testing.T) {
 	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ntestgo a/w_test.go TestW 1\n")
 	// A trailer for another rule, or for the same rule at other sites, waives nothing.
 	for _, trailer := range []string{
+		"lint-baseline: deadline a/w_test.go:TestW",
 		"lint-baseline: testgo a/w_test.go:TestOther",
 		"lint-baseline: testgo a/other_test.go:TestW",
 	} {
@@ -604,11 +607,285 @@ func TestBaselineSince(t *testing.T) {
 		t.Fatalf("lint-baseline text outside the trailer block waived growth: %v", got)
 	}
 	git("reset", "-q", "--hard", "base")
+	// A rule that the old baseline had no line of is a new rule, and brings its baseline.
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ndeadline a/x.go f 7\n")
+	if got := check("base"); len(got) != 0 {
+		t.Fatalf("the first baseline of a new rule was refused: %v", got)
+	}
+	// But every site of it that there is must be in the file, even with a trailer.
+	write(t, root, "internal/zz/c.go", "package a\n\nimport (\n\t\"net\"\n\t\"time\"\n)\n\nfunc f(c net.Conn) { _ = c.SetDeadline(time.Time{}) }\n\nfunc g(c net.Conn) { _ = c.SetDeadline(time.Time{}) }\n")
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ndeadline internal/zz/c.go f 1\n")
+	if got := check("base"); len(got) != 1 || !strings.Contains(got[0], "every one of its sites must be listed") || !strings.Contains(got[0], "deadline internal/zz/c.go g") {
+		t.Fatalf("a new rule with a site missing from its baseline: %v", got)
+	}
+	git("commit", "-q", "--allow-empty", "-m", "x\n\nlint-baseline: deadline internal/zz/c.go:g")
+	if got := check("base"); len(got) != 1 {
+		t.Fatalf("a trailer waived the completeness of a new rule: %v", got)
+	}
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ndeadline internal/zz/c.go f 1\ndeadline internal/zz/c.go g 1\n")
+	if got := check("base"); len(got) != 0 {
+		t.Fatalf("a new rule with every site listed: %v", got)
+	}
 	// A revision with no baseline has nothing to compare with; an unknown one is an error.
 	if got := check("empty"); len(got) != 0 {
 		t.Fatalf("grew against a revision without a baseline: %v", got)
 	}
 	if _, err := baselineGrew(root, "nosuchrev"); err == nil {
 		t.Fatal("an unknown revision was accepted")
+	}
+}
+
+const connSource = `package x
+
+import (
+	"context"
+	"crypto/tls"
+	"net"
+	"net/http"
+	nh "net/http"
+	n "net"
+	"os"
+	"time"
+
+	"example.com/warren/internal/own"
+)
+
+func deadlines(c net.Conn) {
+	_ = c.SetDeadline(time.Time{})
+	_ = c.SetReadDeadline(time.Time{})
+	_ = c.SetWriteDeadline(time.Time{})
+	_ = c.SetDeadline(time.Time{}) // own:ok a reason
+	_ = c.SetDeadline(time.Time{}) // own:ok
+}
+
+func controllers(w http.ResponseWriter, c net.Conn) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	_ = nh.NewResponseController(w).SetReadDeadline(time.Time{})
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	rc2, err := http.NewResponseController(w), error(nil)
+	_, _ = rc2, err
+	var rc3 = http.NewResponseController(w)
+	_ = rc3.SetDeadline(time.Time{})
+	// The name is not what is exempt: a controller is.
+	rc = nil
+	other := c
+	_ = other.SetDeadline(time.Time{})
+}
+
+// Files and listeners have a SetDeadline of their own and are not connections.
+func notConnections(f *os.File, l *net.TCPListener, any net.Listener, path string, u *net.UDPConn) {
+	_ = u.SetReadDeadline(time.Time{})
+	pc, _ := net.ListenUDP("udp", nil)
+	_ = pc.SetDeadline(time.Time{})
+	_ = f.SetDeadline(time.Time{})
+	_ = f.SetReadDeadline(time.Time{})
+	g, _ := os.Open(path)
+	_ = g.SetWriteDeadline(time.Time{})
+	var h, _ = os.Create(path)
+	_ = h.SetDeadline(time.Time{})
+	_ = l.SetDeadline(time.Time{})
+	_ = any.(*net.UnixListener).SetDeadline(time.Time{})
+	ul := any.(*net.UnixListener)
+	_ = ul.SetDeadline(time.Time{})
+	tl, _ := any.(*net.TCPListener)
+	_ = tl.SetDeadline(time.Time{})
+	ln, _ := net.ListenTCP("tcp", nil)
+	_ = ln.SetDeadline(time.Time{})
+	un, _ := net.ListenUnix("unix", nil)
+	_ = un.SetDeadline(time.Time{})
+}
+
+// A method value is a deadline call that is made later.
+func methodValues(c net.Conn, w http.ResponseWriter, f *os.File) {
+	set := c.SetDeadline
+	_ = set
+	read := c.SetReadDeadline // own:ok a reason
+	_ = read
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline
+	_ = f.SetDeadline
+	_ = http.NewResponseController(w).SetDeadline
+	_ = c.SetWriteDeadline
+}
+
+func afterFuncs(ctx context.Context, c net.Conn) {
+	context.AfterFunc(ctx, func() { c.Close() })
+	context.AfterFunc(ctx, func() { c.Close() }) // own:ok it cancels a context only
+	AfterFunc := func() {}
+	AfterFunc()
+}
+
+type Embeds struct{ net.Conn }
+type Pointer struct{ *net.UnixConn }
+type Tcp struct{ *net.TCPConn }
+type Tls struct {
+	*tls.Conn
+	extra int
+}
+type Aliased struct{ n.Conn }
+type Fine struct {
+	conn net.Conn
+	l    net.Listener
+	net.Addr
+}
+type Allowed struct {
+	net.Conn // own:ok public API since v1
+}
+
+var anonymous = struct{ net.Conn }{}
+
+type OwnEmbeds struct{ *own.Conn }
+type OwnValue struct{ own.Conn }
+
+// An interface of the file that embeds net.Conn, directly or through another
+// one, makes a struct that embeds it a connection type.
+type connIface interface {
+	net.Conn
+	Extra()
+}
+type nested interface{ connIface }
+type plain interface{ Close() error }
+type ViaIface struct{ connIface }
+type ViaNested struct {
+	nested
+	n int
+}
+type ViaPlain struct{ plain }
+type NamedField struct{ connIface connIface }
+`
+
+func TestConnectionRules(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "internal/x/x.go", connSource)
+	found, err := scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := formatBaseline(found)
+	want := "afterfunc internal/x/x.go afterFuncs 1\n" +
+		"deadline internal/x/x.go controllers 1\n" + // only other.SetDeadline: the three controllers are exempt
+		"deadline internal/x/x.go deadlines 4\n" + // three bare calls, and an annotation without a reason
+		"deadline internal/x/x.go methodValues 2\n" + // set := c.SetDeadline, and c.SetWriteDeadline; not the annotated one, the controllers or the file
+		"embed internal/x/x.go - 1\n" +
+		"embed internal/x/x.go Aliased 1\n" +
+		"embed internal/x/x.go Embeds 1\n" +
+		"embed internal/x/x.go OwnEmbeds 1\n" +
+		"embed internal/x/x.go OwnValue 1\n" +
+		"embed internal/x/x.go Pointer 1\n" +
+		"embed internal/x/x.go Tcp 1\n" +
+		"embed internal/x/x.go Tls 1\n" +
+		"embed internal/x/x.go ViaIface 1\n" +
+		"embed internal/x/x.go ViaNested 1\n"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// The rules cover the core, the SDK and the main binary, and not the
+// plugins, the scripts, the packages that implement the primitives, or tests.
+func TestConnectionRulesScope(t *testing.T) {
+	src := "package x\n\nimport (\n\t\"net\"\n\t\"time\"\n)\n\nfunc f(c net.Conn) { _ = c.SetDeadline(time.Time{}) }\n\ntype T struct{ net.Conn }\n"
+	files := []struct {
+		path    string
+		flagged bool
+	}{
+		{"internal/peer/x.go", true},
+		{"sdk/link/x.go", true},
+		{"cmd/warren/x.go", true},
+		{"cmd/warren/sub/x.go", true},
+		{"cmd/warren-link-ssh/x.go", false},
+		{"cmd/warrenfake/x.go", false},
+		{"scripts/x/x.go", false},
+		{"internal/own/x.go", false},
+		{"internal/handover/x.go", false},
+		{"internal/httpx/x.go", false},
+		{"internal/conntest/x.go", false},
+		{"internal/peer/x_test.go", false},
+		{"internal/ownership/x.go", true}, // a prefix of the name is not the directory
+	}
+	for _, f := range files {
+		root := t.TempDir()
+		write(t, root, f.path, src)
+		got, err := lint(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if flagged := len(got) > 0; flagged != f.flagged {
+			t.Errorf("%s: flagged %v (%v), want %v", f.path, flagged, got, f.flagged)
+		}
+	}
+}
+
+// own.Wrap of a net.Conn parameter is a second owner of the caller's
+// connection, made behind its back.
+func TestWrapOfAParameter(t *testing.T) {
+	const src = `package x
+
+import (
+	"net"
+
+	"example.com/warren/internal/own"
+)
+
+func adopts(c net.Conn) *own.Conn { return own.Wrap(c) }
+
+func fine(c net.Conn) *own.Conn {
+	d, _ := net.Dial("tcp", "x")
+	_ = c
+	return own.Wrap(d)
+}
+
+func annotated(c net.Conn) *own.Conn { return own.Wrap(c) } // own:ok the one place that is handed a socket
+
+func takesOwn(c *own.Conn) *own.Conn { return c }
+
+func aliased(c net.Conn) *own.Conn {
+	x := c
+	return own.Wrap(x)
+}
+
+func aliasedByVar(c net.Conn) *own.Conn {
+	var x = c
+	y := x
+	return own.Wrap(y)
+}
+
+func parenthesised(c net.Conn) *own.Conn { return own.Wrap((c)) }
+
+func tcp(c *net.TCPConn) *own.Conn { return own.Wrap(c) }
+
+func unix(c *net.UnixConn) *own.Conn { return own.Wrap(c) }
+
+func aliasOfAFreshOne(c net.Conn) *own.Conn {
+	x, _ := net.Dial("tcp", "x")
+	_ = c
+	return own.Wrap(x)
+}
+
+func asserted(c net.Conn) *own.Conn { return own.Wrap(c.(*net.TCPConn)) }
+
+func assertedAlias(c net.Conn) *own.Conn {
+	x := c
+	return own.Wrap(x.(*net.UnixConn))
+}
+
+func converted(c net.Conn) *own.Conn { return own.Wrap(net.Conn(c)) }
+
+func fresh(c net.Conn) *own.Conn {
+	x, _ := net.Dial("tcp", "x")
+	_ = c
+	return own.Wrap(x.(*net.TCPConn))
+}
+`
+	got := lintRoot(t, map[string]string{"internal/x/x.go": src})
+	var lines []int
+	for _, g := range got {
+		n, _ := strconv.Atoi(strings.Split(g, ":")[1])
+		lines = append(lines, n)
+	}
+	slices.Sort(lines)
+	if want := []int{9, 23, 29, 32, 34, 36, 44, 48, 51}; !slices.Equal(lines, want) {
+		t.Fatalf("got %q at lines %v, want lines %v", got, lines, want)
 	}
 }
