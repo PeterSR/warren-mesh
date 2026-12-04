@@ -761,7 +761,9 @@ func main() {
 			if !ok {
 				die(fmt.Errorf("the Secret %s has no value %q", pos[0], pos[1]))
 			}
-			_, _ = os.Stdout.Write(v)
+			// One value is raw on purpose: it is meant to be piped and
+			// must come out byte for byte (docs/secrets.md).
+			_, _ = os.Stdout.Write(v) // termsafe:ok a single raw value, byte for byte, by design
 			return
 		}
 		out := map[string]any{"name": res.Name, "from": res.From, "epoch": res.Epoch}
@@ -777,8 +779,10 @@ func main() {
 		if len(binary) > 0 {
 			out["binary"] = binary
 		}
-		b, _ := json.MarshalIndent(out, "", "  ")
-		fmt.Println(string(b))
+		// The values were written by another member: escape what a
+		// terminal would act on, keeping the JSON the same value.
+		b, _ := json.MarshalIndent(out, "", "  ") // termsafe:ok escaped on the next line
+		fmt.Println(termsafe.EscapeJSON(string(b)))
 	case "stop", "start":
 		if len(pos) != 1 {
 			die(fmt.Errorf("%s needs the program", cmd))
@@ -807,13 +811,14 @@ func die(err error) {
 
 // fatalText is an error as shown on the terminal. Errors can carry text
 // from a remote host (a refusal's detail), so it is cleaned of control and
-// format characters.
-func fatalText(err error) string { return termsafe.Clean("warren: " + err.Error()) }
+// format characters and kept on one line: remote text must not forge a line
+// that looks like Warren's own.
+func fatalText(err error) string { return termsafe.Line("warren: " + err.Error()) }
 
 // renderJSON indents v for the terminal. JSON escapes the C0 controls but
 // not C1 or bidi characters, and the values may come from a remote host.
 func renderJSON(v any) string {
-	b, _ := json.MarshalIndent(v, "", "  ")
+	b, _ := json.MarshalIndent(v, "", "  ") // termsafe:ok cleaned on the next line
 	return termsafe.Clean(string(b))
 }
 
@@ -824,7 +829,7 @@ func (c *client) open(ctx context.Context, method, path string, body any) (*http
 		if err := checkControlDir(c.sock); err != nil {
 			return nil, err
 		}
-		return (&net.Dialer{}).DialContext(ctx, "unix", c.sock)
+		return fsutil.DialUnix(ctx, nil, c.sock)
 	}, DisableKeepAlives: true, ResponseHeaderTimeout: 6 * time.Minute}
 	var r io.Reader
 	if body != nil {
@@ -913,7 +918,7 @@ func (c *client) change(path string, body any) {
 		if ch.Generation != 0 {
 			line += fmt.Sprintf(" generation %d", ch.Generation)
 		}
-		fmt.Println(line)
+		fmt.Println(termsafe.Line(line))
 	}
 	if res.Stopped != "" {
 		die(fmt.Errorf("stopped: %s", res.Stopped))

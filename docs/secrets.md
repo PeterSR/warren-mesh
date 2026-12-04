@@ -45,6 +45,12 @@ Values are read from files (`-` is stdin), never from the command line.
 signing), `--endorsed` a claim (`member`, `ServiceName:<uid>`,
 `label:<k>=<v>`), `--nodes` raw selectors as JSON. Without `--from-file`
 the current values stay; without `--program` the current list stays.
+`reveal` with a value name writes that value raw, byte for byte, because it
+is meant to be piped; it is the one place Warren does not clean text for the
+terminal, so do not print an untrusted Secret's value to a terminal. Without
+a value name it prints JSON in which every character a terminal could act on
+(C1 controls, bidi and other format characters) is written as a `\u` escape,
+so the output parses to the same values and shows nothing hostile.
 `reveal` works for the creator and for any node a Secret is sealed to; it
 answers the local operator only.
 

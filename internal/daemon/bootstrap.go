@@ -140,7 +140,7 @@ func (d *Daemon) remoteRead(what string) http.HandlerFunc {
 		if err != nil {
 			var peer *upgrade.Error
 			if errors.As(err, &peer) {
-				fail(w, peer.Status, termsafe.Clean(peer.Code), errors.New(termsafe.Clean(peer.Detail)))
+				fail(w, peer.Status, termsafe.Line(peer.Code), errors.New(termsafe.Line(peer.Detail)))
 			} else {
 				fail(w, 502, "offline", err)
 			}
