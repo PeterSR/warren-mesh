@@ -4,6 +4,7 @@
 package linkapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/handover"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/link"
 )
@@ -25,6 +27,9 @@ const (
 	MaxCapabilities = 32
 	MaxRoutes       = 1024
 	DialTimeout     = 30 * time.Second
+	// HandoverTimeout is how long a plugin has to answer the ask for the
+	// socket of a channel (see internal/handover).
+	HandoverTimeout = 10 * time.Second
 )
 
 // Incoming channels that are not yet past Warren's handshake (unproven) are
@@ -89,9 +94,10 @@ type Server struct {
 	h            Handlers
 	unproven     atomic.Int64
 
-	addrMu   sync.Mutex
-	addrs    map[string]*addrSlots // by link.AddressGroup, while in use
-	addrWait time.Duration         // UnprovenWait; tests shorten it
+	addrMu       sync.Mutex
+	addrs        map[string]*addrSlots // by link.AddressGroup, while in use
+	addrWait     time.Duration         // UnprovenWait; tests shorten it
+	handoverWait time.Duration         // HandoverTimeout; tests shorten it
 
 	// order serializes the Routes callbacks, which are delivered from the
 	// current snapshot, so an older update never lands after a newer one.
@@ -117,7 +123,7 @@ func (e *DialError) Error() string { return "linkapi: dial " + e.Code + ": " + e
 // The optional sections are the Link's config and then its shared section.
 func New(component, dialSock string, h Handlers, sections ...json.RawMessage) *Server {
 	s := &Server{component: component, dialSock: dialSock, h: h, chans: map[net.Conn]struct{}{},
-		addrs: map[string]*addrSlots{}, addrWait: UnprovenWait}
+		addrs: map[string]*addrSlots{}, addrWait: UnprovenWait, handoverWait: HandoverTimeout}
 	if len(sections) > 0 {
 		s.config = slices.Clone(sections[0])
 	}
@@ -291,8 +297,14 @@ func (s *Server) release() {
 	chans := s.chans
 	s.chans = map[net.Conn]struct{}{}
 	s.mu.Unlock()
+	// Each channel closes on its own: a socket a plugin handed over shares
+	// its file description with the plugin, which can make it blocking, and
+	// closing a blocking socket waits for a read that never ends. The
+	// shutdown in trackedConn.Close wakes such a read on the platforms
+	// Warren runs on; closing outside s.order is defence in depth, so one
+	// channel can never keep the link from coming back.
 	for c := range chans {
-		_ = c.Close()
+		go func() { _ = c.Close() }()
 	}
 	s.deliverLocked()
 }
@@ -339,10 +351,32 @@ func (s *Server) incoming(w http.ResponseWriter, r *http.Request) {
 			releaseAddress()
 		})
 	}
-	c, err := upgrade.Accept(w, r, "warren-channel", nil)
+	// The plugin may offer the connection itself with the request. Warren
+	// confirms in its answer only if nothing it read is left past the
+	// request and the connection is a unix one; the socket then comes in the
+	// exchange of internal/handover, and nothing else on it is read for
+	// descriptors.
+	offered := r.Header.Get(handover.Header) == handover.Value
+	handing := false
+	c, err := upgrade.AcceptWith(w, r, "warren-channel", func(c net.Conn, br *bufio.Reader) http.Header {
+		if _, unix := c.(*net.UnixConn); offered && unix && br.Buffered() == 0 {
+			handing = true
+			return http.Header{handover.Header: {handover.Value}}
+		}
+		return nil
+	})
 	if err != nil {
 		done()
 		return
+	}
+	if handing {
+		nc, err := s.receive(r.Context(), c)
+		_ = c.Close()
+		if err != nil {
+			done()
+			return
+		}
+		c = nc
 	}
 	tc := s.track(c)
 	if s.h.Incoming == nil {
@@ -435,6 +469,7 @@ type trackedConn struct {
 
 func (t *trackedConn) Close() error {
 	t.once.Do(t.untrack)
+	handover.Shutdown(t.Conn)
 	return t.Conn.Close()
 }
 
@@ -463,7 +498,9 @@ func (s *Server) Dial(ctx context.Context, address string) (net.Conn, error) {
 		_ = c.Close()
 		return nil, s.dialFailure(ctx, err)
 	}
-	if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", address, address); err != nil {
+	// Ask for the connection itself (see internal/handover); a plugin that
+	// cannot hand it over answers as before and copies the bytes.
+	if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s: %s\r\n\r\n", address, address, handover.Header, handover.Value); err != nil {
 		return fail(err)
 	}
 	resp, br, err := upgrade.ReadResponse(c, &http.Request{Method: "CONNECT"})
@@ -475,12 +512,55 @@ func (s *Server) Dial(ctx context.Context, address string) (net.Conn, error) {
 		e := upgrade.ReadError(resp).(*upgrade.Error)
 		return fail(&DialError{Code: e.Code, Detail: e.Detail})
 	}
+	if resp.Header.Get(handover.Header) == handover.Value {
+		// The plugin writes nothing more until it is asked, so nothing may
+		// be buffered; once asked there is no way back to plain HTTP, so any
+		// refusal from here ends the channel.
+		var nc net.Conn
+		if br.Buffered() > 0 {
+			err = errors.New("bytes followed the answer that hands over the connection")
+		} else {
+			nc, err = s.receive(ctx, c)
+		}
+		if err != nil {
+			return fail(err)
+		}
+		if !stop() {
+			_ = nc.Close()
+			_ = c.Close()
+			return nil, s.dialFailure(ctx, ctx.Err())
+		}
+		_ = c.Close()
+		return s.track(nc), nil
+	}
 	if !stop() {
 		_ = c.Close()
-		return nil, ctx.Err()
+		return nil, s.dialFailure(ctx, ctx.Err())
 	}
 	_ = c.SetDeadline(time.Time{})
 	return s.track(upgrade.Wrap(c, br)), nil
+}
+
+// receive runs the exchange of internal/handover on uc, whose HTTP message
+// is read: it asks, takes the socket, acknowledges. It leaves uc open. A
+// plugin has handoverWait to answer; ctx ending closes uc.
+func (s *Server) receive(ctx context.Context, uc net.Conn) (net.Conn, error) {
+	deadline := time.Now().Add(s.handoverWait)
+	stop := context.AfterFunc(ctx, func() { _ = uc.Close() })
+	defer stop()
+	_ = uc.SetWriteDeadline(deadline)
+	if err := handover.WriteAsk(uc); err != nil {
+		return nil, err
+	}
+	nc, err := handover.Receive(uc, deadline)
+	if err != nil {
+		return nil, err
+	}
+	if err := handover.WriteAck(uc); err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
+	return nc, nil
 }
 
 // dialFailure maps err to what the caller sees: the context's error if it

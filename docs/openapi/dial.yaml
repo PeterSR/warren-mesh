@@ -14,7 +14,10 @@ info:
     Warren gives it, also one it did not list.
 
     The request has no body. After `200` the connection is raw bytes to the
-    remote end in both directions. Warren bounds the whole exchange with a
+    remote end in both directions, unless the plugin handed the connection
+    over (`X-Warren-Hand-Over`, docs/link-api.md): then the plugin
+    writes nothing more until Warren asks, and answers the ask with one
+    byte that carries the socket. Warren bounds the whole exchange with a
     30 second deadline; the plugin should give up on its own dial sooner (10
     seconds by default in sdk/link, which the plugins that ship use).
 
@@ -36,9 +39,17 @@ paths:
           required: true
           description: Opaque to Warren; 1 to 512 bytes, without spaces or control characters (Warren refuses such an address before it connects).
           schema: {type: string, minLength: 1, maxLength: 512}
+        - name: X-Warren-Hand-Over
+          in: header
+          description: Warren asks for the dialed connection itself, to be handed over after the answer in the byte exchange of docs/link-api.md. A plugin that cannot ignores it.
+          schema: {type: string, const: fd}
       responses:
         '200':
-          description: The plugin reached the address. The connection is now raw bytes both ways.
+          description: The plugin reached the address. The connection is now raw bytes both ways, or, with X-Warren-Hand-Over, Warren asks with one byte, the plugin answers with one byte that carries the dialed socket, and Warren acknowledges with one byte.
+          headers:
+            X-Warren-Hand-Over:
+              description: The plugin will hand the dialed socket over when asked, and keeps its own copy until Warren acknowledges.
+              schema: {type: string, const: fd}
         '400':
           description: "`bad-request`: the request is not a CONNECT (or a bootstrap request, when the plugin serves bootstrap)."
           headers:

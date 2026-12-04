@@ -64,6 +64,21 @@ jobs:
           WARREN_TEST_TIMEOUT_SCALE: "4"
         run: GOMAXPROCS=1 taskset -c 0 go test -short -count=1 -shuffle=on -timeout 25m ./internal/procobs/... ./sdk/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/...
 
+  macos:
+    # macOS has no MSG_CMSG_CLOEXEC and treats a message whose descriptors do
+    # not fit its buffer differently from Linux, so the descriptor hand over
+    # (and the tests that count descriptors) run on the real thing.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: go test -race -count=1 ./internal/handover ./internal/linkapi ./sdk/link ./internal/testfd
+
   lint:
     runs-on: ubuntu-latest
     steps:

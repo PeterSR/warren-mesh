@@ -12,6 +12,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Members share the routes they learned from the joins they admitted (`GET /v1/peer/routes`), so nodes with different sponsors, such as two servers burrowed from one laptop, reach each other without fixed `--peer` routes ([architecture](docs/architecture.md#join-and-admission)).
 - `warren install` leaves a `warren` command in `$WARREN_BIN_DIR` (default `~/.local/bin`) unless a file is there already, so a burrowed node has one ([install](docs/install.md)).
 - `process.Handle` in the supervisor SDK, a handle on one process that never refers to another that took its pid.
+- A link plugin built on `sdk/link` hands Warren the TCP connection of each channel (`X-Warren-Hand-Over`) instead of copying every byte between it and Warren, which saves about a quarter of Warren's CPU per byte on a one-CPU machine and nearly doubles stream throughput on a multi-core one. The socket moves in a fixed exchange after the HTTP message that confirms it (Warren asks with one byte, the plugin answers with one byte that carries the socket, Warren acknowledges), and a descriptor attached to anything else is discarded. A plugin or Warren of an older version, and the ssh link's dialed channels, keep copying ([link API](docs/link-api.md#handing-over-the-connection)).
 
 ### Fixed
 
