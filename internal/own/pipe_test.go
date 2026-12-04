@@ -1,0 +1,231 @@
+package own
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"io"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/conntest"
+	"github.com/warren-mesh/warren-mesh/internal/testwait"
+)
+
+type piped struct {
+	a, b       *Conn    // what Pipe owns
+	farA, farB net.Conn // the two peers
+	done       <-chan [2]int64
+}
+
+// startPipe pipes two owned socket connections and returns their peers. The
+// Pipe's result arrives on done.
+func startPipe(t *testing.T) piped {
+	t.Helper()
+	a, farA := conntest.SocketPair(t)
+	b, farB := conntest.SocketPair(t)
+	p := piped{a: Wrap(a), b: Wrap(b), farA: farA, farB: farB}
+	done := make(chan [2]int64, 1)
+	go func() { ab, ba := Pipe(context.Background(), p.a, p.b); done <- [2]int64{ab, ba} }()
+	p.done = done
+	return p
+}
+
+func readAllWithin(t *testing.T, c net.Conn) string {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends when the pipe does
+	b, err := io.ReadAll(c)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return string(b)
+}
+
+func TestPipePassesAHalfCloseBothWays(t *testing.T) {
+	p := startPipe(t)
+	if _, err := p.farA.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.farA.(*net.UnixConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAllWithin(t, p.farB); got != "ping" {
+		t.Fatalf("far B read %q, want ping then the half close", got)
+	}
+	// A is still open for the answer.
+	if _, err := p.farB.Write([]byte("pong!")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.farB.(*net.UnixConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAllWithin(t, p.farA); got != "pong!" {
+		t.Fatalf("far A read %q", got)
+	}
+	counts, _ := testwait.Recv(t, p.done, "Pipe to return")
+	if counts != [2]int64{4, 5} {
+		t.Fatalf("Pipe counted %v, want [4 5]", counts)
+	}
+	// Both ends are closed when it returns.
+	for _, c := range []*Conn{p.a, p.b} {
+		select {
+		case <-c.Done():
+		default:
+			t.Fatal("an end was left open")
+		}
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The case an interrupted socket makes dangerous: shutdown makes its reads
+// say io.EOF, which looks like a clean half close, and the service on the
+// other side never writes or closes. The pipe has to see the interrupt for
+// what it is and take the other side down, or it hangs there forever.
+func TestPipeEndsWhenAnEndIsInterruptedAndTheOtherNeverWrites(t *testing.T) {
+	p := startPipe(t)
+	conntest.Behave(t, p.farB, conntest.Silent)
+	if _, err := p.farA.Write([]byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	p.a.Interrupt() // a guard revokes the stream
+	counts, _ := testwait.Recv(t, p.done, "Pipe to return after an interrupt of one end")
+	if counts[1] != 0 {
+		t.Fatalf("bytes came back from a service that never wrote: %v", counts)
+	}
+	testwait.Closed(t, p.b.Done(), "the other end to be taken down")
+	if got := readAllWithin(t, p.farA); got != "" {
+		t.Fatalf("far A read %q after the interrupt", got)
+	}
+}
+
+// The member half closes its stream and is then revoked while the service is
+// silent. Its direction has ended cleanly; the other copy is blocked reading
+// the service, which a's interrupt does not wake. The pipe has to take both
+// ends down when one is interrupted, not wait for a copy to return.
+func TestPipeEndsWhenAnEndIsInterruptedAfterItsHalfCloseWhileTheServiceIsSilent(t *testing.T) {
+	p := startPipe(t)
+	if _, err := p.farA.Write([]byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.farA.(*net.UnixConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	// The service reads the request and the half close, and never answers.
+	if got := readAllWithin(t, p.farB); got != "request" {
+		t.Fatalf("far B read %q", got)
+	}
+	p.a.Interrupt() // a guard revokes the stream
+	testwait.Recv(t, p.done, "Pipe to return with the service silent")
+	testwait.Closed(t, p.b.Done(), "the service end to be taken down")
+}
+
+func TestPipeEndsWhenTheOtherEndIsInterrupted(t *testing.T) {
+	p := startPipe(t)
+	conntest.Behave(t, p.farA, conntest.Silent)
+	p.b.Interrupt()
+	testwait.Recv(t, p.done, "Pipe to return")
+}
+
+func TestPipeAbortsBothOnAnErrorOrAHalfCloseItCannotPass(t *testing.T) {
+	t.Run("a half close the other side cannot take", func(t *testing.T) {
+		// a is a net.Pipe, which has no half close. b's peer says goodbye:
+		// the goodbye cannot be passed on, so the whole pipe ends.
+		x, farA := net.Pipe()
+		b, farB := conntest.SocketPair(t)
+		t.Cleanup(func() { _ = farA.Close() })
+		done := make(chan struct{})
+		go func() { Pipe(context.Background(), Wrap(x), Wrap(b)); close(done) }()
+		if err := farB.(*net.UnixConn).CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Closed(t, done, "Pipe to return, with the far end of the net.Pipe still open")
+		_ = farA.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends when the pipe closes
+		if _, err := farA.Read(make([]byte, 1)); err != io.EOF {
+			t.Fatalf("the net.Pipe end was left open: %v", err)
+		}
+	})
+	t.Run("a reset", func(t *testing.T) {
+		a, farA := tcpPair(t)
+		b, farB := tcpPair(t)
+		t.Cleanup(func() { _ = farB.Close() })
+		done := make(chan struct{})
+		go func() { Pipe(context.Background(), Wrap(a), Wrap(b)); close(done) }()
+		conntest.Behave(t, farA, conntest.ResetAfterHead)
+		testwait.Closed(t, done, "Pipe to return after a reset on one side")
+	})
+}
+
+func TestPipeClosesBothAndRunsTheirHooks(t *testing.T) {
+	p := startPipe(t)
+	var ran [2]bool
+	p.a.OnClose(func() { ran[0] = true })
+	p.b.OnClose(func() { ran[1] = true })
+	_ = p.farA.Close()
+	_ = p.farB.Close()
+	testwait.Recv(t, p.done, "Pipe to return")
+	if !ran[0] || !ran[1] {
+		t.Fatalf("hooks ran %v", ran)
+	}
+}
+
+func TestPipePutsBackBytesFirst(t *testing.T) {
+	a, farA := conntest.SocketPair(t)
+	b, farB := conntest.SocketPair(t)
+	ca := Wrap(a)
+	if _, err := farA.Write([]byte("head|")); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(ca)
+	if _, err := br.Peek(5); err != nil {
+		t.Fatal(err)
+	}
+	ca.Unread(br)
+	done := make(chan struct{})
+	go func() { Pipe(context.Background(), ca, Wrap(b)); close(done) }()
+	if _, err := farA.Write([]byte("tail")); err != nil {
+		t.Fatal(err)
+	}
+	_ = farA.(*net.UnixConn).CloseWrite()
+	if got := readAllWithin(t, farB); got != "head|tail" {
+		t.Fatalf("far B read %q, want the put back bytes first", got)
+	}
+	_ = farB.Close()
+	testwait.Closed(t, done, "Pipe to return")
+}
+
+// Splicing needs the views to be the sockets themselves; a lot of data is the
+// way to find that a copy lost or reordered something.
+func TestPipeCopiesALotOfData(t *testing.T) {
+	a, farA := tcpPair(t)
+	b, farB := tcpPair(t)
+	ca, cb := Wrap(a), Wrap(b)
+	// io.Copy splices only between the sockets themselves; a wrapper in
+	// either view would leave it a read and write loop.
+	for _, c := range []*Conn{ca, cb} {
+		if _, ok := c.s.view.(*net.TCPConn); !ok {
+			t.Fatalf("view is %T, not *net.TCPConn: Pipe cannot splice", c.s.view)
+		}
+	}
+	done := make(chan [2]int64, 1)
+	go func() { ab, ba := Pipe(context.Background(), ca, cb); done <- [2]int64{ab, ba} }()
+	want := make([]byte, 8<<20)
+	_, _ = rand.Read(want)
+	go func() {
+		_, _ = farA.Write(want)
+		_ = farA.(*net.TCPConn).CloseWrite()
+	}()
+	_ = farB.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a transfer
+	got, err := io.ReadAll(farB)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("read %d bytes, %v; want the %d written", len(got), err, len(want))
+	}
+	_ = farB.Close()
+	counts, _ := testwait.Recv(t, done, "Pipe to return")
+	if counts[0] != int64(len(want)) {
+		t.Fatalf("counted %d bytes, want %d", counts[0], len(want))
+	}
+}
