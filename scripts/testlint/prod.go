@@ -19,6 +19,11 @@ const fsutilAnnotation = "fsutil:ok"
 // primitives themselves and the repository's own tooling.
 var prodSkipDirs = []string{"internal/fsutil", "scripts"}
 
+// handoverDir is the one package that may take a descriptor off a socket: a
+// descriptor that arrives by recvmsg must be counted, limited and closed in
+// one place, whatever the system does with a message that does not fit.
+const handoverDir = "internal/handover"
+
 // inetNetworks are the network names that never make a Unix socket. A
 // listener whose network is anything else, or is not a string literal (or a
 // constant of the file that is one), is flagged.
@@ -65,7 +70,9 @@ func stringConsts(f *ast.File) map[string]string {
 }
 
 // checkProdFile returns the unannotated raw file system calls of a
-// production (non-test) file at rel: a Unix listener not made by
+// production (non-test) file at rel: a descriptor taken off a socket
+// (ReadMsgUnix, Recvmsg, ParseSocketControlMessage or ParseUnixRights)
+// outside internal/handover, which owns it, a Unix listener not made by
 // fsutil.ListenUnix (a client that sees the path may be refused, a close may
 // unlink a newer socket), flock or LockFileEx not through fsutil.Lock (each
 // site grows its own wait loop; flock and fcntl locks are found through the
@@ -88,6 +95,7 @@ func checkProdFile(path, rel string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	inHandover := rel == handoverDir || strings.HasPrefix(rel, handoverDir+"/")
 	allowed := allowedLines(fset, f, fsutilAnnotation)
 	var out []string
 	flag := func(pos token.Pos, what string) {
@@ -148,6 +156,8 @@ func checkProdFile(path, rel string) ([]string, error) {
 				if len(n.Args) > network && !inetNetwork(n.Args[network]) {
 					flag(n.Pos(), name+" with a network that is not a literal tcp or udp one: a raw Unix listener")
 				}
+			case !inHandover && (name == "ReadMsgUnix" || ((pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Recvmsg" || name == "ParseSocketControlMessage" || name == "ParseUnixRights"))):
+				flag(n.Pos(), name+": a descriptor is taken off a socket only by internal/handover.Receive")
 			case pkg == "os" && name == "Chtimes":
 				flag(n.Pos(), "os.Chtimes: it changes the file's change time, which invalidates every hash cache keyed by it (use of a content-addressed file belongs in an index, not its timestamps)")
 			case (pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Flock" || name == "FcntlFlock"):

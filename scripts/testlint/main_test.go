@@ -236,3 +236,26 @@ func TestProdLintChtimes(t *testing.T) {
 		t.Fatalf("got %v, want only c/bad.go:9", got)
 	}
 }
+
+// A descriptor is taken off a socket only inside internal/handover: ReadMsgUnix
+// and the control message parsers are refused anywhere else in production
+// code, test files aside.
+func TestProdLintDescriptorTaking(t *testing.T) {
+	root := t.TempDir()
+	body := "package c\n\nimport (\n\t\"net\"\n\t\"syscall\"\n)\n\nfunc f(u *net.UnixConn, b []byte) {\n\tu.ReadMsgUnix(b, b)\n\tsyscall.ParseSocketControlMessage(b)\n\tsyscall.ParseUnixRights(nil)\n\tsyscall.Recvmsg(0, b, b, 0)\n}\n"
+	write(t, root, "c/bad.go", body)
+	write(t, root, "c/bad_test.go", body)
+	write(t, root, "internal/handover/ok.go", body)
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("got %v, want the 4 calls of c/bad.go only", got)
+	}
+	for i, line := range []int{10, 11, 12, 9} { // sorted as text
+		if !strings.HasPrefix(strings.TrimPrefix(got[i], root+"/"), fmt.Sprintf("c/bad.go:%d:", line)) {
+			t.Errorf("problem %d: %s, want line %d", i, got[i], line)
+		}
+	}
+}
