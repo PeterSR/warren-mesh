@@ -11,6 +11,7 @@ internal/handover lib
 internal/h2c lib
 internal/hlc lib
 internal/openapitest lib
+internal/own lib
 internal/semver lib
 internal/termsafe lib
 internal/testfd lib

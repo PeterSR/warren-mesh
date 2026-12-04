@@ -285,14 +285,19 @@ func closeWakesRead(t testing.TB, p Pair) {
 	}
 }
 
-// socketOf is the socket that c is.
+// socketOf is the socket that c is or wraps. A connection that wraps a
+// socket says so with NetConn, as tls.Conn does.
 func socketOf(t testing.TB, c net.Conn) syscall.Conn {
 	t.Helper()
-	sc, ok := c.(syscall.Conn)
-	if !ok {
-		t.Fatalf("%T is not a socket (no SyscallConn)", c)
+	for orig := c; ; {
+		if s, ok := c.(syscall.Conn); ok {
+			return s
+		} else if u, ok := c.(interface{ NetConn() net.Conn }); ok {
+			c = u.NetConn()
+		} else {
+			t.Fatalf("%T is not a socket (no SyscallConn, no NetConn)", orig)
+		}
 	}
-	return sc
 }
 
 // parked reports whether a goroutine running a function with marker in its

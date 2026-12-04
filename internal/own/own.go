@@ -1,0 +1,361 @@
+// Package own gives a network connection exactly one owner at a time.
+//
+// The owner closes the connection, once: with a deferred CloseUnlessKept in
+// the function that holds it, in the Close method of the type that stores
+// it, or through Pipe. Ownership moves explicitly, with Keep, at the one
+// point where a callee or a stored field takes the connection over. Every
+// other party that needs a connection to stop (a context, a membership or
+// grant watch, a link going down) calls Interrupt, which wakes blocked I/O
+// for good but frees nothing. Deadlines in business code are set only by
+// Step.
+//
+// A Conn is a net.Conn, so it passes through net.Conn parameters and fields
+// for I/O. A function that adopts a connection (it will close it, or store
+// it) takes a *Conn, and its caller passes c.Keep(). Wrap panics on a *Conn,
+// so a function with a net.Conn parameter cannot adopt the caller's
+// connection behind its back.
+//
+// A descriptor handed to another process (handover.Send) is no longer this
+// process's alone. The code that sends it keeps that socket as a plain
+// net.Conn and never wraps it: Close and Interrupt shut the socket down,
+// which kills it for every process that shares it, and the receiver's copy
+// would die with the sender's.
+//
+// An interrupted or closed connection fails every Read and Write with
+// ErrInterrupted. It never reads as a clean end of stream: the system
+// reports a socket that was shut down as io.EOF, and a copy loop that took
+// that for the peer's goodbye would pass a half close on and wait for an
+// answer that no one will send.
+//
+// The package imports only the standard library.
+package own
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+var (
+	// ErrMoved is Close's answer on a handle whose connection was moved with Keep.
+	ErrMoved = errors.New("own: connection moved to another owner")
+
+	// ErrInterrupted is what Read, Write and the rest answer once the
+	// connection was interrupted or closed. It satisfies
+	// errors.Is(err, net.ErrClosed): to a caller it is a closed connection.
+	ErrInterrupted = interrupted{}
+
+	// ErrStepBusy is Step's answer when another Step is still running on the
+	// connection.
+	ErrStepBusy = errors.New("own: a Step is already running on this connection")
+)
+
+type interrupted struct{}
+
+func (interrupted) Error() string        { return "own: connection interrupted or closed" }
+func (interrupted) Is(target error) bool { return target == net.ErrClosed }
+
+// state is what the handles of one connection share.
+type state struct {
+	raw  net.Conn        // as Wrap was given it; only Close frees it
+	view net.Conn        // the layer that Read and Write go through
+	rc   syscall.RawConn // raw's socket, nil if it is not one (or not here)
+
+	// pending holds bytes put back by Unread. Only the reading goroutine
+	// touches it.
+	pending []byte
+
+	// intr is set, first of all, when Interrupt or Close starts. A Read that
+	// the shutdown woke sees it, which is why it is set before the shutdown.
+	intr     atomic.Bool
+	stepping atomic.Bool
+	done     chan struct{}
+
+	mu      sync.Mutex // guards the fields below, and view being replaced or having its deadline set
+	closed  bool
+	running bool // the hooks are running; hooks added meanwhile wait for their turn
+	hooks   []func()
+}
+
+// Conn is one owner's handle on a connection. Handles made by Keep share
+// the connection, its hooks and its interrupt state; only the ownership
+// flag is per handle.
+type Conn struct {
+	s     *state
+	moved atomic.Bool
+}
+
+var _ net.Conn = (*Conn)(nil)
+
+// Wrap takes ownership of c. It panics if c is already a *Conn: a second
+// owner of one connection is the bug this package exists to prevent. Pass
+// c.Keep() to a function that takes a *Conn instead.
+func Wrap(c net.Conn) *Conn {
+	if _, ok := c.(*Conn); ok {
+		panic("own: Wrap of a *Conn; pass c.Keep() to a function that takes a *Conn")
+	}
+	return &Conn{s: &state{raw: c, view: c, rc: rawOf(c), done: make(chan struct{})}}
+}
+
+// fail turns what the system answered into ErrInterrupted if the connection
+// was interrupted: a woken Read says io.EOF, a woken deadline says timeout,
+// and neither is the truth.
+func (c *Conn) fail(n int, err error) (int, error) {
+	if err != nil && c.s.intr.Load() {
+		return n, ErrInterrupted
+	}
+	return n, err
+}
+
+// Read returns bytes put back by Unread first, then reads from the top
+// layer. Neither it nor Write takes a lock. Once the connection was
+// interrupted or closed both fail with ErrInterrupted, buffered bytes too,
+// and a Read that an Interrupt raced returns nothing even if the system had
+// already given it bytes: the flag is checked after the read as well.
+func (c *Conn) Read(p []byte) (int, error) {
+	s := c.s
+	if s.intr.Load() {
+		return 0, ErrInterrupted // even bytes put back by Unread are gone
+	}
+	if len(s.pending) > 0 && len(p) > 0 {
+		n := copy(p, s.pending)
+		if n == len(s.pending) {
+			s.pending = nil
+		} else {
+			s.pending = s.pending[n:]
+		}
+		return n, nil
+	}
+	n, err := s.view.Read(p)
+	if s.intr.Load() {
+		// An Interrupt that raced the Read: whatever it got is not handed
+		// out, so no caller sees data from a connection it was told stopped.
+		return 0, ErrInterrupted
+	}
+	return n, err
+}
+
+// Write writes to the top layer.
+func (c *Conn) Write(p []byte) (int, error) {
+	if c.s.intr.Load() {
+		return 0, ErrInterrupted
+	}
+	return c.fail(c.s.view.Write(p))
+}
+
+func (c *Conn) LocalAddr() net.Addr  { return c.s.view.LocalAddr() }
+func (c *Conn) RemoteAddr() net.Addr { return c.s.view.RemoteAddr() }
+
+// SetDeadline, SetReadDeadline and SetWriteDeadline exist for net/http and
+// crypto/tls, which manage their own deadlines. Business code uses Step.
+// After Interrupt they do nothing: a deadline cannot undo it.
+func (c *Conn) SetDeadline(t time.Time) error {
+	return c.setDeadline(func(v net.Conn) error { return v.SetDeadline(t) })
+}
+
+func (c *Conn) SetReadDeadline(t time.Time) error {
+	return c.setDeadline(func(v net.Conn) error { return v.SetReadDeadline(t) })
+}
+
+func (c *Conn) SetWriteDeadline(t time.Time) error {
+	return c.setDeadline(func(v net.Conn) error { return v.SetWriteDeadline(t) })
+}
+
+func (c *Conn) setDeadline(set func(net.Conn) error) error {
+	s := c.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.intr.Load() {
+		return nil // Interrupt may have set a deadline in the past; leave it
+	}
+	return set(s.view)
+}
+
+// Unread puts back what br read from c past a protocol message, so the next
+// Reads return it first. Call it before anything else reads c, and do not
+// use br afterwards.
+func (c *Conn) Unread(br *bufio.Reader) {
+	n := br.Buffered()
+	if n == 0 {
+		return
+	}
+	b, _ := br.Peek(n)
+	// What br took came before whatever was still waiting here.
+	c.s.pending = append(append(make([]byte, 0, n+len(c.s.pending)), b...), c.s.pending...)
+}
+
+// Buffered is the number of bytes put back by Unread and not yet read.
+func (c *Conn) Buffered() int { return len(c.s.pending) }
+
+// Layer replaces the I/O view in place, for TLS: build gets the current
+// view and returns the new one. There is still one object and one owner, so
+// no "wrong layer closed" is possible. Bytes buffered by Unread are not
+// lost: build's view returns them first, so a layer sees what a peer sent
+// ahead of its own handshake. Layer must not run while another goroutine
+// reads or writes c. Close never goes
+// through a layer: it closes the socket, because a TLS close_notify could
+// block on a peer that stopped reading.
+func (c *Conn) Layer(build func(under net.Conn) net.Conn) error {
+	s := c.s
+	s.mu.Lock()
+	under := s.view
+	s.mu.Unlock()
+	if len(s.pending) > 0 {
+		under = &prefixed{Conn: under, prefix: s.pending}
+		s.pending = nil
+	}
+	v := build(under)
+	s.mu.Lock()
+	s.view = v
+	s.mu.Unlock()
+	return nil
+}
+
+// prefixed is a view that returns bytes first, then reads from the view under
+// it. Writes, deadlines and the rest pass through.
+type prefixed struct {
+	net.Conn
+	prefix []byte
+}
+
+// CloseWrite passes through when the view under it has a half close, so a
+// layer over buffered bytes keeps it.
+func (p *prefixed) CloseWrite() error {
+	if cw, ok := p.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return fmt.Errorf("own: %T has no half close: %w", p.Conn, errors.ErrUnsupported)
+}
+
+func (p *prefixed) Read(b []byte) (int, error) {
+	if len(p.prefix) > 0 && len(b) > 0 {
+		n := copy(b, p.prefix)
+		p.prefix = p.prefix[n:]
+		return n, nil
+	}
+	return p.Conn.Read(b)
+}
+
+// NetConn is the connection Wrap was given, for internal/handover, which
+// must see the socket itself. Do not read, close or keep it.
+func (c *Conn) NetConn() net.Conn { return c.s.raw }
+
+// OnClose adds f to run once when the connection closes, after the socket
+// is closed, last added first. Hooks are data: no wrapper type is needed to
+// run something at close. A hook added while the hooks run (from one of them,
+// say) runs after those already queued, on the closing goroutine, and a hook
+// added later, to a connection that is fully closed, runs now.
+func (c *Conn) OnClose(f func()) {
+	s := c.s
+	s.mu.Lock()
+	if !s.closed || s.running {
+		s.hooks = append(s.hooks, f)
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	f()
+}
+
+// Keep moves ownership to a new handle and returns it. Close and
+// CloseUnlessKept on this handle then do nothing. I/O through this handle
+// still reaches the same connection, but using it after Keep is a bug. A
+// callee that may still refuse keeps c only after its last check that can
+// fail, and stores or passes on the handle Keep returned.
+//
+// Keep panics on a handle that was already moved: a second Keep would make
+// two owners.
+func (c *Conn) Keep() *Conn {
+	if !c.moved.CompareAndSwap(false, true) {
+		panic("own: Keep of a connection that was already moved")
+	}
+	return &Conn{s: c.s}
+}
+
+// CloseUnlessKept closes the connection unless this handle was moved. For defer.
+func (c *Conn) CloseUnlessKept() {
+	if !c.moved.Load() {
+		_ = c.Close()
+	}
+}
+
+// Close interrupts the connection, closes the socket and runs the hooks.
+// Later calls return nil. On a moved handle it returns ErrMoved and does
+// nothing.
+func (c *Conn) Close() error {
+	if c.moved.Load() {
+		return ErrMoved
+	}
+	s := c.s
+	c.Interrupt() // so a Read that cannot be woken any other way lets go of the descriptor
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.running = true
+	s.mu.Unlock()
+	err := s.raw.Close()
+	s.runHooks()
+	return err
+}
+
+// runHooks runs the queued hooks, last added first, then any added while
+// they ran, and ends the running state under the lock so none is missed.
+func (s *state) runHooks() {
+	for {
+		s.mu.Lock()
+		hooks := s.hooks
+		s.hooks = nil
+		if len(hooks) == 0 {
+			s.running = false
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
+		for i := len(hooks) - 1; i >= 0; i-- {
+			hooks[i]()
+		}
+	}
+}
+
+// Interrupt wakes every blocked Read and Write now and for good. On a socket
+// it calls shutdown(SHUT_RDWR), which works even if another process made the
+// shared file description blocking. Otherwise it sets a past deadline that
+// later Set*Deadline calls cannot clear; if the connection cannot take a
+// deadline either, nothing wakes it until Close, which is the one thing that
+// frees it. Safe from any goroutine, idempotent, never blocks, never frees
+// anything.
+func (c *Conn) Interrupt() {
+	s := c.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.intr.Load() {
+		return
+	}
+	s.intr.Store(true) // before the shutdown, which is what wakes the readers that look at it
+	if !shutdown(s.rc) {
+		_ = s.view.SetDeadline(time.Unix(1, 0)) // nothing more to try if it fails: Close frees
+	}
+	close(s.done)
+}
+
+// Done is closed by Interrupt or Close.
+func (c *Conn) Done() <-chan struct{} { return c.s.done }
+
+// CloseWrite half-closes through the top layer if it can (TLS close_notify,
+// or a socket's shutdown(SHUT_WR)). Otherwise it returns an error wrapping
+// errors.ErrUnsupported. It never closes the connection.
+func (c *Conn) CloseWrite() error {
+	if cw, ok := c.s.view.(interface{ CloseWrite() error }); ok {
+		_, err := c.fail(0, cw.CloseWrite())
+		return err
+	}
+	return fmt.Errorf("own: %T has no half close: %w", c.s.view, errors.ErrUnsupported)
+}

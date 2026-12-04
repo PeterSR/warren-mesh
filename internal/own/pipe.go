@@ -1,0 +1,85 @@
+package own
+
+import (
+	"context"
+	"io"
+	"sync"
+)
+
+// Pipe copies between a and b both ways until both directions end, and
+// owns both: it closes them before it returns. A direction that ends
+// cleanly becomes a half close of the other side. A direction that ends with
+// an error, a half close the other side cannot take, or an interrupt of
+// either end aborts both: Pipe interrupts a and b, so the other copy wakes.
+// Cancelling ctx interrupts both, as an error does. It copies between the
+// views, so io.Copy still sees *net.TCPConn and *net.UnixConn and splices
+// where it does today. It returns the bytes
+// copied each way.
+//
+// Pipe panics if either handle was moved with Keep: a moved handle is not
+// an owner, and Pipe's closes would be refused or, worse, free what its
+// new owner holds.
+func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
+	if a.moved.Load() || b.moved.Load() {
+		panic("own: Pipe of a connection that was moved to another owner")
+	}
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() { a.Interrupt(); b.Interrupt() })
+		defer stop()
+	}
+	// An end that is interrupted or closed while a copy is blocked reading
+	// the other end (a half closed stream whose service is silent) aborts
+	// both, so that copy wakes too. The watcher ends with the copies.
+	finished := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		select {
+		case <-a.Done():
+		case <-b.Done():
+		case <-finished:
+			return
+		}
+		a.Interrupt()
+		b.Interrupt()
+	}()
+	var copies sync.WaitGroup
+	copies.Add(2)
+	go func() { defer copies.Done(); ab = pipeOne(b, a, a, b) }()
+	go func() { defer copies.Done(); ba = pipeOne(a, b, a, b) }()
+	copies.Wait()
+	close(finished)
+	wg.Wait()
+	_ = a.Close()
+	_ = b.Close()
+	return ab, ba
+}
+
+// pipeOne copies src to dst and says what it did: abort both on a failure
+// or an interrupt, a half close of dst on a clean end.
+func pipeOne(dst, src, a, b *Conn) (n int64) {
+	abort := func() { a.Interrupt(); b.Interrupt() }
+	if p := src.s.pending; len(p) > 0 {
+		src.s.pending = nil
+		m, err := dst.s.view.Write(p)
+		n += int64(m)
+		if err != nil {
+			abort()
+			return n
+		}
+	}
+	m, err := io.Copy(dst.s.view, src.s.view)
+	n += m
+	// An interrupted socket reads as a clean end, which this must not take
+	// for the peer's goodbye. The flag is set before the shutdown that woke
+	// the read, so it is seen here.
+	if err != nil || src.s.intr.Load() || dst.s.intr.Load() {
+		abort()
+		return n
+	}
+	if err := dst.CloseWrite(); err != nil {
+		abort()
+	}
+	return n
+}
