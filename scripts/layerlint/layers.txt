@@ -15,7 +15,6 @@ internal/semver lib
 internal/termsafe lib
 internal/testfd lib
 internal/testproc lib
-internal/testwait lib
 internal/upgrade lib
 
 # framework: engines and mechanisms with no Warren nouns; imports lib only.
@@ -70,6 +69,8 @@ scripts/... cmd
 
 # test-only: test harnesses, fakes and end to end tests. Importable only from
 # test files and other test-only packages.
+internal/conntest test-only
+internal/testwait test-only
 internal/e2e/... test-only
 internal/warrentest/... test-only
 scripts/installtest test-only
