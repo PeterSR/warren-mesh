@@ -35,8 +35,13 @@ func Self(name string) (path string, env map[string]string) {
 		envHelper: name,
 		envDepth:  strconv.Itoa(depth() + 1),
 	}
-	if root := os.Getenv(envRoot); root != "" {
-		env[envRoot] = root
+	// What the sandbox decided travels with the child, which a launcher
+	// gives an environment of its own: without it the child would take itself
+	// for unscoped and measure the machine at its start.
+	for _, k := range []string{envRoot, envScopeOwner, envSandbox, envTasks} {
+		if v := os.Getenv(k); v != "" {
+			env[k] = v
+		}
 	}
 	return selfPath(), env
 }

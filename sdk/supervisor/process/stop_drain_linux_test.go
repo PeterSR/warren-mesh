@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -114,11 +113,12 @@ func TestTrackerFindsDescendantsOfAMember(t *testing.T) {
 
 // A program that forks while it is stopped leaves nothing behind, and the
 // record-logs helper is not left stopped: the group is frozen before its
-// members are killed. The program forks a fixed number of short-lived
-// children, one every forkEvery, for three times the grace (see forkLeaves),
-// so it cannot run away and is still forking when the kill comes; run this
-// package only under
-// `systemd-run --user --scope -p MemoryMax=2G -p TasksMax=4096 --`.
+// members are killed. The program forks one short-lived leaf at a time, a
+// bounded 1000 of them, and takes up the stop's SIGTERM by logging it and
+// forking on. So the test waits for forks to be going, stops, and then asks
+// for what happened in order, not how fast: a fork after the "term" line is a
+// fork the grace allowed, and the bound was not what ended the forking. The
+// test binary runs in a capped scope (warrentest.Main).
 func TestStopEndsAGroupThatKeepsForking(t *testing.T) {
 	const grace = 200 * time.Millisecond
 	dir := t.TempDir()
@@ -131,35 +131,49 @@ func TestStopEndsAGroupThatKeepsForking(t *testing.T) {
 	t.Cleanup(func() { _ = syscall.Kill(-record.PID, syscall.SIGKILL) })
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	// The forking starts with the stop, and outlasts the grace.
 	if err := os.WriteFile(filepath.Join(dir, "start"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	began := time.Now()
+	testwait.For(t, "the program to be forking", func() bool { return forkCount(dir) >= 3 })
 	if err := backend.Stop(ctx, l, grace); err != nil {
 		t.Fatal(err)
 	}
 	testwait.For(t, "the launch's processes to be gone", func() bool { return len(launchProcesses(l.Nonce)) == 0 })
-	// Forking was still going on when the kill came: it did not finish its
-	// forkLeaves, and its last fork was past half the grace.
+	lines := forkLines(dir)
+	term := -1
+	for i, f := range lines {
+		if f == "term" {
+			term = i
+			break
+		}
+	}
+	if term < 0 {
+		t.Fatalf("the program never took up the stop's SIGTERM: %v", lines)
+	}
+	if after := len(lines) - term - 1; after < 1 {
+		t.Fatalf("no fork after the stop's SIGTERM: the program was not forking at the kill (%d lines)", len(lines))
+	}
+	if n := forkCount(dir); n >= forkLeaves {
+		t.Fatalf("%d forks: the bound ended the forking, not the stop", n)
+	}
+}
+
+// forkLines are the lines of the fork-loop program's log: a start time for
+// each leaf, and "term" where the group's leader took up SIGTERM.
+func forkLines(dir string) []string {
 	raw, _ := os.ReadFile(filepath.Join(dir, "forks"))
-	forks := strings.Fields(string(raw))
-	if len(forks) == 0 || len(forks) >= forkLeaves {
-		t.Fatalf("%d forks, want some but fewer than %d: the program was not forking at the kill", len(forks), forkLeaves)
-	}
-	last, err := strconv.ParseInt(forks[len(forks)-1], 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if at := time.Unix(0, last).Sub(began); at < grace/2 {
-		t.Fatalf("the last fork was %v into the stop, want past %v", at, grace/2)
-	}
+	return strings.Fields(string(raw))
 }
 
 // forkCount is how many leaves the fork-loop program has started so far.
 func forkCount(dir string) int {
-	raw, _ := os.ReadFile(filepath.Join(dir, "forks"))
-	return len(strings.Fields(string(raw)))
+	n := 0
+	for _, f := range forkLines(dir) {
+		if f != "term" {
+			n++
+		}
+	}
+	return n
 }
 
 // The freeze is what ends a program that is still forking after the grace:

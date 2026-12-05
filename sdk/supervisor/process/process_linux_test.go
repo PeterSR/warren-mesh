@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -151,17 +152,20 @@ func startChild(newSession bool) int {
 }
 
 // The fork-loop program's bounds: one generation-1 process starts at most
-// forkLeaves short-lived leaves, one every forkEvery, so the whole run is at
-// most forkLeaves+2 processes, and it lasts forkLeaves*forkEvery (600 ms),
-// well past a stop's grace.
+// forkLeaves short-lived leaves, one at a time, one every forkEvery, each
+// living 100 ms, so about five are alive at once and the whole run is at most
+// forkLeaves+2 processes. It lasts forkLeaves*forkEvery (20 s), far past any
+// stop's grace; a test that stops it is what ends it.
 const (
-	forkLeaves = 30
+	forkLeaves = 1000
 	forkEvery  = 20 * time.Millisecond
 )
 
 // forkLoop is the program: it starts generation 1, which, once the file
 // FORK_DIR/start exists, starts a leaf every forkEvery and appends the time
-// of each start, in nanoseconds, to FORK_DIR/forks.
+// of each start, in nanoseconds, to FORK_DIR/forks. Generation 1 takes up
+// SIGTERM: it appends a "term" line and keeps forking, so the lines after it
+// are forks the stop did not prevent.
 func forkLoop() int {
 	signal.Ignore(syscall.SIGTERM, syscall.SIGPIPE)
 	if os.Getenv("FORK_GEN") == "" {
@@ -173,6 +177,8 @@ func forkLoop() int {
 		time.Sleep(time.Minute) // testwait:ok bounded: the test's cleanup kills the group
 		return 0
 	}
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
 	dir := os.Getenv("FORK_DIR")
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "start")); err == nil {
@@ -184,12 +190,22 @@ func forkLoop() int {
 	if err != nil {
 		return 2
 	}
+	var mu sync.Mutex
+	go func() {
+		for range term {
+			mu.Lock()
+			fmt.Fprintln(log, "term")
+			mu.Unlock()
+		}
+	}()
 	for range forkLeaves {
 		leaf := selfCommand("fork-leaf", os.Environ()...)
 		if err := leaf.Start(); err != nil {
 			return 2
 		}
+		mu.Lock()
 		fmt.Fprintln(log, time.Now().UnixNano())
+		mu.Unlock()
 		go func() { _ = leaf.Wait() }()
 		time.Sleep(forkEvery) // testwait:ok the fork rate
 	}

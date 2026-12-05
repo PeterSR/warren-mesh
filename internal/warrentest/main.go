@@ -40,6 +40,7 @@ type MainOption func(*mainConfig)
 
 type mainConfig struct {
 	dispatch []func() (bool, int)
+	limits   *Limits
 }
 
 var (
@@ -88,7 +89,7 @@ func Main(m *testing.M, opts ...MainOption) {
 	if code, done := enter(&cfg); done {
 		os.Exit(code)
 	}
-	os.Exit(m.Run())
+	os.Exit(finishScope(m.Run()))
 }
 
 // mainRan is set once Main has run: Self refuses to start children before,
@@ -99,6 +100,11 @@ var mainRan atomic.Bool
 // the process was a child mode or was refused, and otherwise makes it the
 // root and returns done false: the tests run.
 func enter(cfg *mainConfig) (code int, done bool) {
+	if len(cfg.dispatch) > 0 && len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		// A command in argv, where a test binary gets flags only: a child
+		// mode of the product. It cannot be told apart once f has run it.
+		helperSandbox(false)
+	}
 	for _, f := range cfg.dispatch {
 		if ran, code := f(); ran {
 			return code, true
@@ -132,6 +138,7 @@ func enter(cfg *mainConfig) (code int, done bool) {
 		// os.Environ() has no mode and is refused, instead of running this
 		// helper again one generation on. HelperName keeps the name.
 		_ = os.Unsetenv(envHelper)
+		helperSandbox(true)
 		return f(), true
 	}
 	if fuzzWorker() {
@@ -158,7 +165,9 @@ func enter(cfg *mainConfig) (code int, done bool) {
 	}
 	// The root, or a test binary of another package started from one.
 	_ = os.Setenv(envRoot, strconv.Itoa(os.Getpid())+":"+self)
-	return 0, false
+	// A package that starts children moves into a capped scope, by exec, so
+	// the root keeps its pid and the marker above stays true.
+	return scopeStep(cfg)
 }
 
 // runaway reports whether root, the inherited WARREN_TEST_ROOT, names the
