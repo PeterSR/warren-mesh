@@ -95,12 +95,25 @@ func startRun(t *testing.T, seed Seed, backend Backend, mod func(*Config)) (canc
 func TestWarrenRestartBacksOff(t *testing.T) {
 	seed := testSeed(t)
 	backend := &fakeBackend{}
-	cancel, done := startRun(t, seed, backend, nil)
-	time.Sleep(2 * time.Second) // testwait:ok measures how many relaunches the backoff allows in a fixed window
-	// Delays of 150ms doubling leave room for about five relaunches in
-	// two seconds; the unthrottled loop made more than ten.
-	if n := backend.count(); n > 6 || n < 2 {
-		t.Fatalf("%d relaunches in 2s", n)
+	clock := newTestClock()
+	cancel, done := startRun(t, seed, backend, func(c *Config) { c.Now = clock.Now })
+	// The loop starts Warren, which is not running, and relaunches it as the
+	// clock allows: the first launch at once, then a doubling delay after
+	// each. Nothing here depends on how long a pass takes.
+	testwait.For(t, "the first launch", func() bool { return backend.count() >= 1 })
+	before := backend.count()
+	for step := 1; step <= 4; step++ {
+		// Inside the delay, the loop passes by (the clock is read by every
+		// pass) and relaunches nothing.
+		seen := clock.Calls()
+		testwait.For(t, "passes inside the backoff", func() bool { return clock.Calls() >= seen+6 })
+		if n := backend.count(); n != before {
+			t.Fatalf("step %d: %d launches, want %d inside the backoff", step, n, before)
+		}
+		// Past it, exactly one more.
+		clock.Advance(30 * time.Second)
+		testwait.For(t, "the relaunch once the backoff has passed", func() bool { return backend.count() > before })
+		before = backend.count()
 	}
 	begin := time.Now()
 	cancel()
