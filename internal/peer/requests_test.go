@@ -509,7 +509,9 @@ func TestRequestEvaluationRateAcrossRestart(t *testing.T) {
 	}
 	// One direct call, no retry: assertPending just made a round trip over
 	// this session, so a failure here is a real transport fault.
-	got, err := op.n.RequestOutcome(op.ctx, target.fp(), queued.Digest.String())
+	ctx, cancel := context.WithTimeout(op.ctx, 5*time.Second)
+	defer cancel()
+	got, err := op.n.RequestOutcome(ctx, target.fp(), queued.Digest.String())
 	if err != nil || got.Outcome != store.OutcomeCommitted {
 		t.Fatalf("the committed decision over the session: %q, %v", got.Outcome, err)
 	}
