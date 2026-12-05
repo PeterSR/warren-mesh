@@ -7,6 +7,7 @@ package upgrade
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,35 +15,59 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	"github.com/warren-mesh/warren-mesh/internal/own"
 )
 
 // Accept answers r with 101 for protocol proto, with extra headers, and
 // returns the raw connection. Bytes the server already buffered are not lost.
+// The connection is an *own.Conn, whose owner is the caller.
 func Accept(w http.ResponseWriter, r *http.Request, proto string, extra http.Header) (net.Conn, error) {
-	return AcceptWith(w, r, proto, func(net.Conn, *bufio.Reader) http.Header { return extra })
+	c, err := AcceptConn(w, r, proto, func(*own.Conn) http.Header { return extra })
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
-// AcceptWith is Accept with the extra headers chosen once the connection is
-// taken over: extra gets the raw connection and the reader holding what the
-// server buffered past the request, before anything is written.
-func AcceptWith(w http.ResponseWriter, r *http.Request, proto string, extra func(c net.Conn, buffered *bufio.Reader) http.Header) (net.Conn, error) {
+// AcceptConn is Accept that returns the *own.Conn, with the extra headers
+// chosen once the connection is taken over: extra gets it, holding what the
+// server buffered past the request as Buffered bytes, before anything is
+// written. A connection that hijacks from a server that already holds it as
+// an *own.Conn (httpx.ServeOne) is used as it is. If the 101 cannot be
+// written the connection is closed.
+func AcceptConn(w http.ResponseWriter, r *http.Request, proto string, extra func(c *own.Conn) http.Header) (*own.Conn, error) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), proto) {
 		return nil, fmt.Errorf("upgrade: want Upgrade: %s", proto)
 	}
 	rc := http.NewResponseController(w)
-	c, rw, err := rc.Hijack()
+	hc, rw, err := rc.Hijack()
 	if err != nil {
 		return nil, err
 	}
+	c := adopt(hc)
+	c.Unread(rw.Reader)
 	var b bytes.Buffer
 	b.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + proto + "\r\n")
-	_ = extra(c, rw.Reader).Write(&b)
+	if extra != nil {
+		_ = extra(c).Write(&b)
+	}
 	b.WriteString("\r\n")
 	if _, err := c.Write(b.Bytes()); err != nil {
-		c.Close()
+		_ = c.Close()
 		return nil, err
 	}
-	return Wrap(c, rw.Reader), nil
+	return c, nil
+}
+
+// adopt is the *own.Conn of c: c itself if it is one (a connection that a
+// server of httpx.ServeOne hands out), else c wrapped. It is for the
+// functions here that take a connection over, as their documentation says.
+func adopt(c net.Conn) *own.Conn {
+	if oc, ok := c.(*own.Conn); ok {
+		return oc
+	}
+	return own.Wrap(c) // own:ok the caller gives the connection up, as documented
 }
 
 // WantUpgrade checks that r asks to switch to proto. If not it answers 400
@@ -57,29 +82,43 @@ func WantUpgrade(w http.ResponseWriter, r *http.Request, proto string) bool {
 }
 
 // Dial sends req on c and expects 101 with Upgrade: proto. On success it
-// returns the connection (with any bytes read past the response) and the
-// response; on any other status it returns an *Error with the decoded body.
+// returns the connection (an *own.Conn, with any bytes read past the
+// response) and the response; on any other status it returns an *Error with
+// the decoded body. c is not closed on failure.
 func Dial(c net.Conn, req *http.Request, proto string) (net.Conn, *http.Response, error) {
+	oc := adopt(c)
+	resp, err := DialConn(oc, req, proto)
+	if err != nil {
+		return nil, resp, err
+	}
+	return oc, resp, nil
+}
+
+// DialConn is Dial on a connection that is already an *own.Conn: it sends
+// req, reads the answer and, on 101, puts back what it read past it
+// (Unread). The caller sets any deadline, with Step.
+func DialConn(c *own.Conn, req *http.Request, proto string) (*http.Response, error) {
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", proto)
 	if req.Host == "" {
 		req.Host = "warren"
 	}
 	if err := req.Write(c); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	resp, br, err := ReadResponse(c, req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		defer resp.Body.Close()
-		return nil, resp, ReadError(resp)
+		return resp, ReadError(resp)
 	}
 	if !strings.EqualFold(resp.Header.Get("Upgrade"), proto) {
-		return nil, resp, fmt.Errorf("upgrade: server switched to %q, want %q", resp.Header.Get("Upgrade"), proto)
+		return resp, fmt.Errorf("upgrade: server switched to %q, want %q", resp.Header.Get("Upgrade"), proto)
 	}
-	return Wrap(c, br), resp, nil
+	c.Unread(br)
+	return resp, nil
 }
 
 // MaxHeaderBytes bounds the status line and headers of an answer read with
@@ -188,10 +227,15 @@ func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 // CloseWrite half-closes the underlying connection if it can.
 func (b *bufConn) CloseWrite() error { return CloseWrite(b.Conn) }
 
-// CloseWrite half-closes c if it supports it, or closes it.
+// CloseWrite half-closes c if it supports it, or closes it. An *own.Conn
+// whose layers have no half close answers errors.ErrUnsupported, which here
+// also closes.
 func CloseWrite(c net.Conn) error {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
+		err := cw.CloseWrite()
+		if !errors.Is(err, errors.ErrUnsupported) {
+			return err
+		}
 	}
 	return c.Close()
 }
@@ -199,30 +243,12 @@ func CloseWrite(c net.Conn) error {
 // Pipe copies between a and b in both directions, passing on half closes,
 // and closes both when both directions have ended. It returns then. A copy
 // that ends with an error (a reset, a failed write) is not a half close: it
-// closes both ends at once.
+// aborts both ends at once. Pipe owns a and b.
 func Pipe(a, b net.Conn) { PipeCount(a, b) }
 
 // PipeCount is Pipe, and returns the bytes copied from a to b and from b to a.
 func PipeCount(a, b net.Conn) (ab, ba int64) {
-	done := make(chan struct{}, 2)
-	cp := func(dst, src net.Conn, n *int64) {
-		var err error
-		*n, err = io.Copy(dst, src)
-		if err != nil {
-			_ = a.Close()
-			_ = b.Close()
-		} else {
-			_ = CloseWrite(dst)
-		}
-		done <- struct{}{}
-	}
-	go cp(b, a, &ab)
-	go cp(a, b, &ba)
-	<-done
-	<-done
-	_ = a.Close()
-	_ = b.Close()
-	return ab, ba
+	return own.Pipe(context.Background(), adopt(a), adopt(b))
 }
 
 // WriteError writes a Warren error answer.

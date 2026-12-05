@@ -4,7 +4,6 @@
 package linkapi
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -20,6 +19,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/handover"
 	"github.com/warren-mesh/warren-mesh/internal/httpx"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/link"
 )
@@ -354,8 +354,8 @@ func (s *Server) incoming(w http.ResponseWriter, r *http.Request) {
 	// descriptors.
 	offered := r.Header.Get(handover.Header) == handover.Value
 	handing := false
-	c, err := upgrade.AcceptWith(w, r, "warren-channel", func(c net.Conn, br *bufio.Reader) http.Header {
-		if _, unix := handover.Unix(c); offered && unix && br.Buffered() == 0 {
+	uc, err := upgrade.AcceptConn(w, r, "warren-channel", func(c *own.Conn) http.Header {
+		if _, unix := handover.Unix(c); offered && unix && c.Buffered() == 0 {
 			handing = true
 			return http.Header{handover.Header: {handover.Value}}
 		}
@@ -365,6 +365,7 @@ func (s *Server) incoming(w http.ResponseWriter, r *http.Request) {
 		done()
 		return
 	}
+	var c net.Conn = uc
 	if handing {
 		nc, err := s.receive(c)
 		_ = c.Close()
