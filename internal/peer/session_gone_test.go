@@ -163,7 +163,7 @@ func TestSessionRefusedAfterWaitDoesNotDeadlock(t *testing.T) {
 	defer far.Close()
 	done := make(chan error, 1)
 	go func() {
-		s, err := a.n.session(a.ctx, b.fp(), false, c, "")
+		s, err := a.n.session(a.ctx, b.fp(), false, own.Wrap(c), "")
 		if err == nil {
 			s.Close()
 		}

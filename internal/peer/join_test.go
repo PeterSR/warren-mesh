@@ -44,7 +44,7 @@ func TestFailedPeerProofKeepsNoPrefix(t *testing.T) {
 		raw, err := dial(d.ctx, h, b.name, b.fp(), d.key)
 		must(t, err)
 		defer raw.Close()
-		_, _, err = request(raw, openPath, openRequest{Purpose: "peer", Mesh: mesh, Chain: wrapEnvelopes(chain)}, true)
+		_, err = request(raw, openPath, openRequest{Purpose: "peer", Mesh: mesh, Chain: wrapEnvelopes(chain)}, true)
 		if !upgrade.IsCode(err, "not-member") || b.has(prefix) {
 			t.Fatalf("failed proof changed its valid prefix: %v", err)
 		}
