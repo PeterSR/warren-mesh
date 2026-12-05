@@ -947,6 +947,10 @@ components:
             $ref: '#/components/schemas/Program'
         generation: {type: integer, minimum: 0, description: The newest generation of committed changes.}
         staged: {type: integer, minimum: 0, description: Objects waiting for init or join to be committed.}
+        stagedUnreadable:
+          type: array
+          description: Staged rows (`Kind/name`) that cannot be read. They are not counted in `staged`; deleting `Kind/name` drops one. Left out when there are none.
+          items: {type: string}
         staleBy:
           type: array
           description: |

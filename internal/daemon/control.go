@@ -921,6 +921,7 @@ func (d *Daemon) deleteObjects(ctx context.Context, node string, refs []ObjectRe
 		return nil, err
 	}
 	var objs []object.Object
+	var unreadable []Change
 	for _, r := range refs {
 		var o object.Object
 		i := slices.IndexFunc(cur, func(o object.Object) bool { return o.Kind == r.Kind && o.Metadata.Name == r.Name })
@@ -937,6 +938,12 @@ func (d *Daemon) deleteObjects(ctx context.Context, node string, refs []ObjectRe
 			}
 		}
 		if o.Kind == "" {
+			if dropped, err := d.dropUnreadableStaged(r.Kind, r.Name); err != nil {
+				return nil, err
+			} else if dropped {
+				unreadable = append(unreadable, Change{Kind: r.Kind, Name: r.Name, Outcome: "dropped"})
+				continue
+			}
 			return nil, refuse(404, "no-target", "no %s called %q", r.Kind, r.Name)
 		}
 		if object.IsReservedProgram(o.Kind, o.Metadata.Name) {
@@ -946,7 +953,7 @@ func (d *Daemon) deleteObjects(ctx context.Context, node string, refs []ObjectRe
 	}
 	sortObjects(objs)
 	slices.Reverse(objs)
-	var out []Change
+	out := unreadable
 	for _, o := range objs {
 		if d.node.Mesh() == "" {
 			if err = d.stage(o, true); err != nil {

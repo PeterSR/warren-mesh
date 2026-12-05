@@ -307,4 +307,21 @@ func TestPoisonedStagedRowDoesNotStopTheOthers(t *testing.T) {
 	if _, err := d.staged(); err != nil {
 		t.Fatalf("staged failed on a bad row: %v", err)
 	}
+	// Status names it apart and does not count it as pending, so nothing
+	// that waits for Staged to reach 0 waits on it forever.
+	st := d.Status()
+	if st.Staged != 0 || len(st.StagedUnreadable) != 1 || st.StagedUnreadable[0] != object.KindProgram+"/poison" {
+		t.Fatalf("status: staged %d, unreadable %v", st.Staged, st.StagedUnreadable)
+	}
+	// The operator drops it with delete.
+	ch, err := d.Delete(context.Background(), "", []ObjectRef{{Kind: object.KindProgram, Name: "poison"}})
+	if err != nil || len(ch) != 1 || ch[0].Outcome != "dropped" {
+		t.Fatalf("delete of the unreadable row: %v %v", ch, err)
+	}
+	if rows, _ := d.node.Store().MetaByPrefix(stagedPrefix); len(rows) != 0 {
+		t.Fatalf("rows left: %v", rows)
+	}
+	if st := d.Status(); len(st.StagedUnreadable) != 0 {
+		t.Fatalf("still reported: %v", st.StagedUnreadable)
+	}
 }

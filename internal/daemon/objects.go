@@ -223,6 +223,30 @@ func (d *Daemon) unstage(kind, name string) error {
 	return err
 }
 
+// dropUnreadableStaged removes the staged row of an identity when that row
+// cannot be read, which no other command can see: it only waits to be
+// dropped by the operator (`warren delete Kind/name`).
+func (d *Daemon) dropUnreadableStaged(kind, name string) (bool, error) {
+	rows, err := d.node.Store().MetaByPrefix(stagedKey(kind, name))
+	if err != nil {
+		return false, err
+	}
+	raw, ok := rows[""]
+	if !ok || strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	var o object.Object
+	if json.Unmarshal([]byte(raw), &o) == nil {
+		return false, nil
+	}
+	if err := d.unstage(kind, name); err != nil {
+		return false, err
+	}
+	d.stagedBad.Delete(kind + "/" + name)
+	d.log.Info("dropped an unreadable staged row", "object", kind+"/"+name)
+	return true, nil
+}
+
 // flushStaged commits the staged objects once this node is a member. Each is
 // removed from the staging area only after its commit, so a crash in between
 // repeats a commit and loses nothing.
@@ -240,7 +264,7 @@ func (d *Daemon) flushStaged() error {
 		if err := d.unstage(o.Kind, o.Metadata.Name); err != nil {
 			return err
 		}
-		d.log.Info("dropped a staged change superseded by a newer commit", "object", o.Kind+"/"+o.Metadata.Name)
+		d.log.Info("dropped a staged row that is already committed or superseded by a newer commit", "object", o.Kind+"/"+o.Metadata.Name)
 	}
 	for _, o := range objs {
 		id := o.Kind + "/" + o.Metadata.Name
