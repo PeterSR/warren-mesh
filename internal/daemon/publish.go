@@ -51,6 +51,22 @@ type ProgramStatus struct {
 	Instances  []supervisor.Status `json:"instances"`
 }
 
+// formatSince is how a program's start shows in its status. It keeps the
+// fraction of a second: health checks measure how long a program has run
+// from it, and a whole-second value would count up to a second that never
+// passed (a program that crashes at once would look to have run 1s).
+func formatSince(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+// ranFor is how long the program has been in its current run at now, and
+// false when its status carries no usable start.
+func (p ProgramStatus) ranFor(now time.Time) (time.Duration, bool) {
+	since, err := time.Parse(time.RFC3339Nano, p.Since)
+	if err != nil {
+		return 0, false
+	}
+	return now.Sub(since), true
+}
+
 // Programs is every reconciled program with its status, by name.
 func (d *Daemon) Programs() []ProgramStatus {
 	st := d.sup.Status()
@@ -91,7 +107,7 @@ func (d *Daemon) Programs() []ProgramStatus {
 				ps.Detail = s.LastExit.Reason
 			}
 			if !s.Since.IsZero() {
-				ps.Since = s.Since.UTC().Format(time.RFC3339)
+				ps.Since = formatSince(s.Since)
 			}
 		}
 		out = append(out, ps)

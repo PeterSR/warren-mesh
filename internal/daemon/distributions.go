@@ -657,8 +657,8 @@ func (d *Daemon) markHealthy() {
 			if !p.Enabled {
 				continue
 			}
-			since, err := time.Parse(time.RFC3339, p.Since)
-			if p.State != "running" || err != nil || now.Sub(since) < healthyAfter {
+			ran, ok := p.ranFor(now)
+			if p.State != "running" || !ok || ran < healthyAfter {
 				healthy = false
 				break
 			}

@@ -189,9 +189,9 @@ func (d *Daemon) checkRollouts() {
 			if !p.Enabled {
 				continue
 			}
-			since, err := time.Parse(time.RFC3339, p.Since)
-			if p.State != supervisor.StateRunning || err != nil || now.Sub(since) < c.Running ||
-				(changed[key] && since.Before(committedAt.Truncate(time.Second))) {
+			ran, ok := p.ranFor(now)
+			if p.State != supervisor.StateRunning || !ok || ran < c.Running ||
+				(changed[key] && now.Add(-ran).Before(committedAt)) {
 				healthy = false
 				break
 			}
