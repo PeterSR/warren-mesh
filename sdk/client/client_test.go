@@ -159,9 +159,13 @@ func TestPresentRetriesA503(t *testing.T) {
 }
 
 func TestDialHonoursCancelWithoutDeadline(t *testing.T) {
-	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	arrived := make(chan struct{}, 1)
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { arrived <- struct{}{}; <-r.Context().Done() }))
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(200 * time.Millisecond); cancel() }() // testwait:ok cancel arrives after Dial is in flight, with no deadline; the test is that Dial honours it
+	defer cancel()
+	// The cancel lands once the request is at the server, so Dial is inside
+	// its step, waiting for an answer that never comes.
+	go func() { <-arrived; cancel() }()
 	done := make(chan error, 1)
 	go func() { _, err := c.Dial(ctx, "x@y", ""); done <- err }()
 	if err, _ := testwait.Recv(t, done, "Dial to honour cancellation"); !errors.Is(err, context.Canceled) {
@@ -235,5 +239,103 @@ func TestRedial(t *testing.T) {
 	var e *client.Error
 	if !errors.As(err, &e) || e.Status != 403 || used.Load() != 3 {
 		t.Fatalf("got %v after %d streams", err, used.Load())
+	}
+}
+
+// hijacked answers a Dial with raw bytes on the hijacked connection and
+// then reads one byte, reporting what that read returned.
+func hijacked(t *testing.T, answer string, readErr chan<- error) *client.Client {
+	return fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		t.Cleanup(func() { hj.Close() })
+		io.WriteString(hj, answer)
+		if readErr != nil {
+			_, err := hj.Read(make([]byte, 1))
+			readErr <- err
+		}
+	}))
+}
+
+// Bytes the server sends in the same write as the 101 are the stream's
+// first bytes.
+func TestDialKeepsBytesBehind101(t *testing.T) {
+	c := hijacked(t, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\nhello", nil)
+	s, err := c.Dial(context.Background(), "x@y", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got := make(chan string, 1)
+	go func() {
+		b := make([]byte, 5)
+		_, err := io.ReadFull(s, b)
+		if err != nil {
+			got <- err.Error()
+			return
+		}
+		got <- string(b)
+	}()
+	if v, _ := testwait.Recv(t, got, "the bytes behind the 101"); v != "hello" {
+		t.Fatalf("read %q", v)
+	}
+}
+
+// A refused Dial closes its connection: the far side sees EOF.
+func TestDialRefusalCloses(t *testing.T) {
+	eof := make(chan error, 1)
+	c := hijacked(t, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nX-Warren-Error: refused\r\n\r\n", eof)
+	_, err := c.Dial(context.Background(), "x@y", "")
+	var e *client.Error
+	if !errors.As(err, &e) || e.Code != "refused" {
+		t.Fatalf("got %v", err)
+	}
+	if err, _ := testwait.Recv(t, eof, "the far side to see the close"); err != io.EOF {
+		t.Fatalf("far side read %v, want EOF", err)
+	}
+}
+
+// A 101 that does not switch to warren-stream is a refusal that Redial
+// does not retry.
+func TestDialBareUpgradeIsNotRetryable(t *testing.T) {
+	var n atomic.Int32
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		hj, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer hj.Close()
+		io.WriteString(hj, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\n")
+	}))
+	_, err := c.Dial(context.Background(), "x@y", "")
+	var e *client.Error
+	if !errors.As(err, &e) || e.Status != 101 || e.Code != "bad-upgrade" {
+		t.Fatalf("got %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Redial(context.Background(), "x@y", "", func(net.Conn) error { return nil })
+	}()
+	err, _ = testwait.Recv(t, done, "Redial to give up")
+	if !errors.As(err, &e) || n.Load() != 2 {
+		t.Fatalf("Redial: %v after %d opens", err, n.Load())
+	}
+}
+
+// A refusal with no code of its own carries the status text, from every
+// call alike.
+func TestRefusalWithoutCodeIsTheStatusText(t *testing.T) {
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(502) }))
+	_, err := c.Self(context.Background())
+	var e *client.Error
+	if !errors.As(err, &e) || e.Status != 502 || e.Code != "Bad Gateway" {
+		t.Fatalf("Self: %v", err)
+	}
+	_, err = c.Dial(context.Background(), "x@y", "")
+	if !errors.As(err, &e) || e.Status != 502 || e.Code != "Bad Gateway" {
+		t.Fatalf("Dial: %v", err)
 	}
 }

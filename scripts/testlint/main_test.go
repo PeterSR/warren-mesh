@@ -763,15 +763,24 @@ func TestConnectionRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := formatBaseline(found)
-	// afterfunc has no baseline any more: its one finding is always reported.
+	// afterfunc has no baseline any more: its one finding is always reported,
+	// and no rule reports anything the list below and this one do not name.
 	after := 0
 	for _, f := range found {
-		if f.rule == "afterfunc" && f.fn == "afterFuncs" {
+		switch {
+		case f.rule == "afterfunc":
 			after++
+			if f.fn != "afterFuncs" {
+				t.Errorf("unexpected afterfunc finding in %s", f.fn)
+			}
+		case f.rule == "fsutil" && f.fn == "notConnections":
+			// os.Open and os.Create there are the files that have deadlines of their own
+		case !baselinedRules[f.rule]:
+			t.Errorf("unexpected %s finding in %s", f.rule, f.fn)
 		}
 	}
 	if after != 1 {
-		t.Fatalf("afterfunc findings in afterFuncs: %d, want 1", after)
+		t.Fatalf("afterfunc findings: %d, want 1", after)
 	}
 	want := "deadline internal/x/x.go controllers 1\n" + // only other.SetDeadline: the three controllers are exempt
 		"deadline internal/x/x.go deadlines 4\n" + // three bare calls, and an annotation without a reason

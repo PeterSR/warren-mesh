@@ -72,6 +72,9 @@ func readErr(resp *http.Response) error {
 	if e.Code == "" {
 		e.Code = resp.Header.Get("X-Warren-Error")
 	}
+	if e.Code == "" {
+		e.Code = http.StatusText(resp.StatusCode) // as upgrade.ReadError does, so Dial and the rest agree
+	}
 	return e
 }
 
@@ -222,7 +225,9 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 
 // Dial opens a stream to the service at address ("svc@node"), speaking
 // protocol ("" for the target's first). Cancelling ctx, or its deadline,
-// abandons the open and closes the connection.
+// abandons the open and closes the connection. A server that answers 101
+// without Upgrade: warren-stream is refused with an *Error (status 101, code
+// "bad-upgrade"), which Redial does not retry.
 func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, error) {
 	raw, err := fsutil.DialUnix(ctx, nil, filepath.Join(c.dir, "service.sock"))
 	if err != nil {
@@ -237,14 +242,19 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 		req.Header.Set("X-Warren-Protocol", protocol)
 	}
 	// Only ctx bounds the open (d is 0), as it always has.
+	var resp *http.Response
 	err = oc.Step(ctx, 0, func() error {
-		_, err := upgrade.DialConn(oc, req, "warren-stream")
+		var err error
+		resp, err = upgrade.DialConn(oc, req, "warren-stream")
 		return err
 	})
 	if err != nil {
 		var ue *upgrade.Error
 		if errors.As(err, &ue) {
 			return nil, &Error{Status: ue.Status, Code: ue.Code, Detail: ue.Detail}
+		}
+		if resp != nil && resp.StatusCode == http.StatusSwitchingProtocols {
+			return nil, &Error{Status: resp.StatusCode, Code: "bad-upgrade", Detail: err.Error()}
 		}
 		return nil, err
 	}
@@ -360,7 +370,10 @@ func refuse(w http.ResponseWriter, status int, code, detail string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "detail": detail})
 }
 
-// CloseWrite half-closes a stream (or any conn that supports it).
+// CloseWrite half-closes a stream (or any conn that supports it). A stream
+// is an internal connection whose CloseWrite returns an error that wraps
+// errors.ErrUnsupported when its socket cannot half-close; it does not fall
+// back to Close then.
 func CloseWrite(c net.Conn) error {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		return cw.CloseWrite()
