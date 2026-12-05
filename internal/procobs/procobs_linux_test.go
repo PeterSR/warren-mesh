@@ -16,30 +16,33 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/internal/warrentest"
 )
 
-// mainThreadExit makes this executable a child that ends only its main
-// thread and keeps running on another: what a process looks like while a
-// thread other than its main one execs, and what a program that exits its
-// main thread first looks like for as long as it runs.
-const mainThreadExit = "PROCOBS_TEST_MAIN_THREAD_EXIT"
+// mainThreadExit is the helper that makes this executable a child that ends
+// only its main thread and keeps running on another: what a process looks
+// like while a thread other than its main one execs, and what a program that
+// exits its main thread first looks like for as long as it runs.
+const mainThreadExit = "main-thread-exit"
 
 func init() {
-	if os.Getenv(mainThreadExit) != "" {
-		// Keeps TestMain on the main thread.
+	if warrentest.HelperName() == mainThreadExit {
+		// Keeps the helper on the main thread.
 		runtime.LockOSThread()
 	}
 }
 
-func TestMain(m *testing.M) {
-	if os.Getenv(mainThreadExit) != "" {
+func init() {
+	warrentest.RegisterHelper(mainThreadExit, func() int {
 		go func() {
 			time.Sleep(time.Hour) // testwait:ok keeps the process alive without its main thread
 		}()
 		syscall.RawSyscall(syscall.SYS_EXIT, 0, 0, 0)
-	}
-	os.Exit(m.Run())
+		return 0
+	})
 }
+
+func TestMain(m *testing.M) { warrentest.Main(m) }
 
 // both runs fn with a pidfd handle and with the fallback.
 func both(t *testing.T, fn func(t *testing.T)) {
@@ -116,8 +119,7 @@ func is(want string) func(string) bool { return func(s string) bool { return s =
 // and its image reads through the live thread: Running.
 func TestMainThreadExitIsRunning(t *testing.T) {
 	both(t, func(t *testing.T) {
-		cmd := exec.Command(os.Args[0])
-		cmd.Env = append(os.Environ(), mainThreadExit+"=1")
+		cmd := warrentest.Command(t, mainThreadExit)
 		start(t, cmd)
 		pid := cmd.Process.Pid
 		testwait.For(t, "the main thread to be a zombie", func() bool { return state(t, pid) == "Z" })

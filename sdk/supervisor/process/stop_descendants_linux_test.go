@@ -3,6 +3,7 @@ package process
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/internal/warrentest"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 )
 
@@ -25,21 +27,18 @@ func launchWithChild(t *testing.T, mode, childMode string) (*execBackend, superv
 // trigger file and of a grandchild's pid file, in the state directory.
 func launchWithChildEnv(t *testing.T, mode, childMode string) (*execBackend, supervisor.Launch, string) {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe, env := warrentest.Self(mode)
 	bin, err := testBinary(exe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
 	pidFile := filepath.Join(state, "child.pid")
+	maps.Copy(env, map[string]string{"CHILD_MODE": childMode, "CHILD_PIDFILE": pidFile,
+		"TRIGGER": filepath.Join(state, "trigger"), "GRANDCHILD_PIDFILE": filepath.Join(state, "grand.pid")})
 	backend := New(supervisor.Seed{StateDir: state}).(*execBackend)
 	l := supervisor.Launch{Binary: bin, Mesh: "alpha", Program: "app", Instance: "i1", Nonce: supervisor.Nonce(),
-		Env: map[string]string{testProgram: mode, "CHILD_MODE": childMode, "CHILD_PIDFILE": pidFile,
-			"TRIGGER": filepath.Join(state, "trigger"), "GRANDCHILD_PIDFILE": filepath.Join(state, "grand.pid")},
-		Log: filepath.Join(state, "logs", "app", "i1.log")}
+		Env: env, Log: filepath.Join(state, "logs", "app", "i1.log")}
 	if err := backend.Start(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

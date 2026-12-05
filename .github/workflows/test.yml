@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # The jobs run the process tests without a scope (the fallback limits a helper's
+  # threads); the scope job below turns the scope on and requires it.
+  WARREN_TEST_SANDBOX: fallback
+
 jobs:
   test:
     strategy:
@@ -64,6 +69,48 @@ jobs:
           WARREN_TEST_TIMEOUT_SCALE: "4"
         run: GOMAXPROCS=1 taskset -c 0 go test -short -count=1 -shuffle=on -timeout 25m ./internal/procobs/... ./sdk/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/...
 
+  scope:
+    # The path a developer machine takes: the test binaries re-exec into a
+    # resource-capped systemd user scope. The runner has no user manager until
+    # linger starts one.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      WARREN_TEST_SANDBOX: require
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: start a user systemd manager
+        run: |
+          uid=$(id -u)
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+          for _ in $(seq 60); do
+            if systemctl is-active --quiet "user@$uid.service"; then exit 0; fi
+            sleep 1
+          done
+          systemctl status "user@$uid.service" || true
+          exit 1
+      # The harness's own tests run first, alone, with the slice reset test
+      # (which uncaps the shared slice for a moment), and fail if a scope
+      # test was skipped: a skip would mean the scope was never exercised.
+      - name: the harness in a scope
+        shell: bash
+        env:
+          WARREN_TEST_SLICE_RESET: "1"
+        run: |
+          go test -race -count=1 -v -timeout 20m ./internal/warrentest/... | tee scope.log
+          if grep -E -- '--- SKIP: ' scope.log | grep -vE -- '--- SKIP: TestNested'; then
+            echo "a test that is not a nested inner test was skipped"
+            exit 1
+          fi
+      - run: go test -race -count=1 -timeout 25m ./sdk/supervisor/... ./internal/procobs/... ./cmd/warren-systemd/... ./internal/daemon/...
+
   macos:
     # macOS has no MSG_CMSG_CLOEXEC and treats a message whose descriptors do
     # not fit its buffer differently from Linux, so the descriptor hand over
@@ -77,7 +124,21 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-      - run: go test -race -count=1 ./internal/handover ./internal/linkapi ./sdk/link ./sdk/link/tcplink ./internal/testfd ./internal/fsutil ./internal/peer
+      - run: go test -race -count=1 ./internal/handover ./internal/linkapi ./sdk/link ./sdk/link/tcplink ./internal/testfd ./internal/fsutil ./internal/peer ./internal/warrentest
+
+  windows:
+    # The harness's parent check reads the parent's image path through the
+    # Windows API; run its tests there (the ones that need sh skip).
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: go test -count=1 ./internal/warrentest/...
 
   lint:
     runs-on: ubuntu-latest
