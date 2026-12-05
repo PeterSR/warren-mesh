@@ -87,8 +87,10 @@ type state struct {
 // and what CloseWrite writes. It is guarded by state.mu and reachable only
 // through (*state).withHC, which runs a function on it with the lock held
 // (TestHalfCloseStateIsReachedOnlyThroughWithHC parses this package and fails on
-// any other way in: another selector of hc or wclosed, a literal of the type,
-// an embedding, a pointer that leaves the function). Interrupt decides and acts
+// the usual other ways in: a selector of hc or wclosed elsewhere, a literal,
+// variable or new of the type, an embedding, a withHC argument that is not a
+// function literal, a use of its parameter other than .wclosed. It is a lint of
+// the common slips, not a proof against a determined bypass). Interrupt decides and acts
 // under the lock, so a field that a writer could change without it would make
 // the decision stale. The scheduler of the owntest suites treats the locked
 // body as atomic, which holds only so.
