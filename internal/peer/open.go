@@ -23,59 +23,80 @@ import (
 
 // Incoming bridges linkapi.Handlers.Incoming to the peer protocol. The
 // context belongs to the link lifetime and past releases its pre-auth slot.
-func (n *Node) Incoming(ctx context.Context, raw *own.Conn, address string, past func()) {
+// c is the handle the link handed over: Incoming closes it, unless a session
+// or a stream took it with Keep.
+func (n *Node) Incoming(ctx context.Context, c *own.Conn, address string, past func()) {
+	defer c.CloseUnlessKept()
+	slot := own.Hold(past)
+	defer slot.Drop()
 	select {
 	case n.preauth <- struct{}{}:
 	default:
-		if past != nil {
-			past()
-		}
-		_ = raw.Close()
 		return
 	}
-	release := func() {
-		<-n.preauth
-		if past != nil {
-			past()
-		}
-	}
-	handedOff := false
-	defer func() {
-		release()
-		if !handedOff {
-			_ = raw.Close()
-		}
-	}()
-	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
-	defer stop()
+	defer func() { <-n.preauth }()
 
 	// The handshake and the request headers must arrive within
 	// acceptTimeout of now (the link took the channel's slots just
 	// before; any wait for them came earlier), then the body and answer
 	// get handshakeTimeout.
-	deadline := time.Now().Add(n.acceptTimeout)
-	actx, cancel := context.WithDeadline(ctx, deadline)
-	c, key, err := authenticate(actx, raw, n.key, true)
-	cancel()
-	if err != nil || key == n.engine.Self() {
-		return
-	}
-	_ = c.SetDeadline(deadline)
-	limited := &upgrade.HeaderLimit{R: c, Left: headerBytes, Err: errHeaderLimit}
-	br := bufio.NewReader(limited)
-	req, err := http.ReadRequest(br)
+	var key string
+	var req *http.Request
+	var br *bufio.Reader
+	err := c.Step(ctx, n.acceptTimeout, func() error {
+		var err error
+		if key, err = handshake(c, n.key, true); err != nil {
+			return err
+		}
+		if key == n.engine.Self() {
+			return errSelf
+		}
+		limited := &upgrade.HeaderLimit{R: c, Left: headerBytes, Err: errHeaderLimit}
+		br = bufio.NewReader(limited)
+		if req, err = http.ReadRequest(br); err != nil {
+			return err
+		}
+		limited.Lift()
+		return nil
+	})
 	if err != nil {
 		return
 	}
-	limited.Lift()
-	_ = c.SetDeadline(time.Now().Add(handshakeTimeout))
+	var spent int64 // the open's body size that it holds of openBudget
+	defer func() { n.openSpent.Add(-spent) }()
+	var start func()
+	var abandon func() // what to close if the step fails after the answer took something
+	err = c.Step(ctx, handshakeTimeout, func() error {
+		start = n.answer(ctx, c, br, key, address, req, &spent, &abandon)
+		return nil
+	})
+	if err != nil {
+		if abandon != nil {
+			abandon()
+		}
+		return
+	}
+	if start == nil {
+		return
+	}
+	// After the step: its end clears the deadline, and what starts here
+	// (a session's server, a stream's handler) sets its own.
+	start()
+}
+
+var errSelf = errors.New("peer: the channel is from this node")
+
+// answer reads the request's body and answers it on c. It returns what to
+// start once the answer is out and the step has ended, or nil if nothing
+// goes on. A session or a stream that takes c over keeps it first (Keep).
+func (n *Node) answer(ctx context.Context, c *own.Conn, br *bufio.Reader, key, address string, req *http.Request, spent *int64, abandon *func()) (start func()) {
 	limit := int64(openBytes)
 	if req.URL.Path == leavePath {
 		limit = leaveBytes
 	}
 	if req.Method != http.MethodPost || req.ContentLength <= 0 || req.ContentLength > limit {
 		_ = refuse(c, http.StatusBadRequest, "bad-request", errors.New("invalid request body or method"))
-		return
+		return nil
 	}
 	switch req.URL.Path {
 	case openPath:
@@ -85,41 +106,50 @@ func (n *Node) Incoming(ctx context.Context, raw *own.Conn, address string, past
 			if n.openSpent.Add(size) > openBudget {
 				n.openSpent.Add(-size)
 				_ = refuse(c, http.StatusServiceUnavailable, "busy", errors.New("too many large opens in progress"))
-				return
+				return nil
 			}
-			defer n.openSpent.Add(-size)
+			*spent = size
 		}
 		var o openRequest
 		if err := readBody(req.Body, req.ContentLength, &o); err != nil || o.Validate() != nil {
 			_ = refuse(c, http.StatusBadRequest, "bad-request", receive.ErrProof)
-			return
+			return nil
 		}
 		if err := n.refreshPolicy(); err != nil {
 			_ = refuse(c, http.StatusServiceUnavailable, "not-available", err)
-			return
+			return nil
 		}
 		n.mu.Lock()
 		listen := n.listen
 		n.mu.Unlock()
 		if !listen {
 			_ = refuse(c, http.StatusForbidden, "refused", receive.ErrNotMember)
-			return
+			return nil
 		}
 		switch o.Purpose {
 		case "peer":
 			if req.Header.Get("Upgrade") != protocol {
 				_ = refuse(c, http.StatusBadRequest, "bad-request", errors.New("missing peer upgrade"))
-				return
+				return nil
 			}
-			handedOff = n.answerPeer(ctx, upgrade.Wrap(c, br), key, o)
+			c.Unread(br)
+			return n.answerPeer(ctx, c, key, o, abandon)
 		case "join":
-			n.answerJoin(ctx, c, key, address, o)
+			// The admission roles may take until joinAnswerTimeout, so the
+			// answer is a step of its own, after this one.
+			return func() {
+				_ = c.Step(ctx, joinAnswerTimeout+handshakeTimeout, func() error {
+					n.answerJoin(ctx, c, key, address, o)
+					return nil
+				})
+			}
 		case "stream":
 			if req.Header.Get("Upgrade") != StreamProtocol {
 				_ = refuse(c, http.StatusBadRequest, "bad-request", errors.New("missing stream upgrade"))
-				return
+				return nil
 			}
-			handedOff = n.answerStream(ctx, upgrade.Wrap(c, br), key, o, req)
+			c.Unread(br)
+			return n.answerStream(ctx, c, key, o, req)
 		default:
 			_ = refuse(c, http.StatusBadRequest, "bad-request", errors.New("unknown purpose"))
 		}
@@ -127,14 +157,16 @@ func (n *Node) Incoming(ctx context.Context, raw *own.Conn, address string, past
 		var r reverseRequest
 		if err := readJSON(req.Body, headerBytes, &r); err != nil || r.Validate() != nil || req.Header.Get("Upgrade") != protocol {
 			_ = refuse(c, http.StatusBadRequest, "bad-request", receive.ErrProof)
-			return
+			return nil
 		}
-		handedOff = n.answerReverse(upgrade.Wrap(c, br), key, r)
+		c.Unread(br)
+		return n.answerReverse(c, key, r, abandon)
 	case leavePath:
 		n.answerLeave(c, key, req)
 	default:
 		_ = refuse(c, http.StatusNotFound, "no-target", errors.New("unknown peer endpoint"))
 	}
+	return nil
 }
 
 func refuse(c net.Conn, status int, code string, err error) error {
@@ -142,54 +174,60 @@ func refuse(c net.Conn, status int, code string, err error) error {
 	return writeResponse(c, status, headers, &upgrade.Error{Status: status, Code: code, Detail: err.Error()})
 }
 
-func (n *Node) answerPeer(ctx context.Context, c net.Conn, key string, o openRequest) bool {
+// answerPeer answers a peer open. The session takes c (it keeps it, once its
+// own checks pass); the returned function starts the session's server.
+func (n *Node) answerPeer(ctx context.Context, c *own.Conn, key string, o openRequest, abandon *func()) func() {
 	if err := n.engine.Authorize(key, o.Mesh, unwrapEnvelopes(o.Chain)); err != nil {
 		_ = refuse(c, http.StatusForbidden, "not-member", err)
-		return false
+		return nil
 	}
 	mesh, chain, err := n.engine.Proof(n.engine.Self())
 	if err != nil {
 		_ = refuse(c, http.StatusForbidden, "not-member", err)
-		return false
+		return nil
 	}
 	body, err := json.Marshal(chain)
 	if err != nil || len(body) > openBytes {
 		_ = refuse(c, http.StatusForbidden, "proof-too-large", receive.ErrProof)
-		return false
+		return nil
 	}
 	s, err := n.session(ctx, key, true, c, rand.Text())
 	if err != nil {
 		_ = refuse(c, http.StatusConflict, "session", err)
-		return false
+		return nil
 	}
+	*abandon = s.Close // the session holds c: if the step fails before start, nothing else closes it
 	headers := make(http.Header)
 	headers.Set("X-Warren-Mesh", mesh)
 	headers.Set("X-Warren-Chain", base64.StdEncoding.EncodeToString(body))
 	headers.Set("X-Warren-Reverse", s.nonce)
-	if err := writeResponse(c, http.StatusSwitchingProtocols, headers, nil); err != nil {
+	if err := writeResponse(s.parent, http.StatusSwitchingProtocols, headers, nil); err != nil {
 		s.Close()
-		return false
+		return nil
 	}
-	_ = c.SetDeadline(time.Time{})
-	timer := time.AfterFunc(handshakeTimeout, func() {
-		n.mu.Lock()
-		pending := s.reverse == nil
-		n.mu.Unlock()
-		if pending {
-			s.Close()
-		}
-	})
-	s.run(func() {
-		defer timer.Stop()
-		s.serve(c)
-	})
-	return true
+	return func() {
+		timer := time.AfterFunc(handshakeTimeout, func() {
+			n.mu.Lock()
+			pending := s.reverse == nil
+			n.mu.Unlock()
+			if pending {
+				s.Close()
+			}
+		})
+		s.run(func() {
+			defer timer.Stop()
+			s.serve(s.parent)
+		})
+	}
 }
 
-func (n *Node) answerReverse(c net.Conn, key string, r reverseRequest) bool {
+// answerReverse pairs a reverse pipe with its session, which keeps c; the
+// returned function starts the session's pull. It sets abandon to close the
+// session, for the caller to run if the step ends in an error.
+func (n *Node) answerReverse(c *own.Conn, key string, r reverseRequest, abandon *func()) func() {
 	if err := n.refreshPolicy(); err != nil {
 		_ = refuse(c, http.StatusServiceUnavailable, "not-available", err)
-		return false
+		return nil
 	}
 	inc, _, active, _ := n.engine.Channel(key)
 	mesh := n.engine.State().Mesh
@@ -199,55 +237,63 @@ func (n *Node) answerReverse(c net.Conn, key string, r reverseRequest) bool {
 		r.Opener != key || r.Answerer != n.engine.Self() || r.Mesh != mesh || r.Nonce != s.nonce {
 		n.mu.Unlock()
 		_ = refuse(c, http.StatusForbidden, "reverse-refused", receive.ErrProof)
-		return false
+		return nil
 	}
-	s.reverse = c // consume the nonce before responding
+	reverse := c.Keep()
+	s.reverse = reverse // consume the nonce before responding
 	n.mu.Unlock()
-	if err := writeResponse(c, http.StatusSwitchingProtocols, nil, nil); err != nil {
+	// The session holds the reverse pipe from here: if the step fails (its
+	// context ended) before the pull starts, nothing else closes either.
+	*abandon = s.Close
+	if err := writeResponse(reverse, http.StatusSwitchingProtocols, nil, nil); err != nil {
 		s.Close()
-		return false
+		return nil
 	}
-	_ = c.SetDeadline(time.Time{})
-	n.mu.Lock()
-	if s.closed {
+	return func() {
+		// After the Step has ended, so h2 never starts on a connection whose
+		// deadline the Step is still clearing.
+		n.mu.Lock()
+		if s.closed {
+			n.mu.Unlock()
+			return
+		}
+		s.setClient(reverse)
+		close(s.clientReady)
+		client := s.client
 		n.mu.Unlock()
-		return false
+		s.run(func() { s.pull(client) })
+		s.run(func() { n.sessionUp(s) })
 	}
-	s.setClient(c)
-	close(s.clientReady)
-	client := s.client
-	n.mu.Unlock()
-	s.run(func() { s.pull(client) })
-	s.run(func() { n.sessionUp(s) })
-	return true
 }
 
 // ErrKeyMismatch is wrapped in the error of a dial whose far side
 // authenticated as another key than the one expected.
 var ErrKeyMismatch = errors.New("the node at the address has another key")
 
-func dial(ctx context.Context, link Link, address, expected string, key *nodekey.Key) (net.Conn, error) {
+// dial opens a channel on the link and authenticates the far side as
+// expected. The caller owns the result.
+func dial(ctx context.Context, link Link, address, expected string, key *nodekey.Key) (*own.Conn, error) {
 	if object.CanonicalKey(expected) != nil || expected == key.Fingerprint() {
 		return nil, receive.ErrProof
 	}
-	raw, err := link.Dial(ctx, address)
+	c, err := link.Dial(ctx, address)
 	if err != nil {
 		return nil, err
 	}
-	c, fp, err := authenticate(ctx, raw, key, false)
-	if err != nil || fp != expected {
-		_ = raw.Close()
-		if err != nil {
-			return nil, err
-		}
+	defer c.CloseUnlessKept()
+	var fp string
+	err = c.Step(ctx, handshakeTimeout, func() error {
+		var err error
+		fp, err = handshake(c, key, false)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if fp != expected {
 		return nil, fmt.Errorf("%w: %w", receive.ErrProof, ErrKeyMismatch)
 	}
-	deadline := time.Now().Add(handshakeTimeout)
-	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
-		deadline = dl
-	}
-	_ = c.SetDeadline(deadline)
-	return c, nil
+	return c.Keep(), nil
 }
 
 // Connect dials an authenticated parent and pairs its reverse on a second raw
@@ -257,19 +303,17 @@ func (n *Node) Connect(ctx context.Context, link Link, address, expected string)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := dial(ctx, link, address, expected, n.key)
+	parent, err := dial(ctx, link, address, expected, n.key)
 	if err != nil {
 		return nil, err
 	}
-	pending := true
-	defer func() {
-		if pending {
-			_ = raw.Close()
-		}
-	}()
-	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
-	defer stop()
-	resp, parent, err := request(raw, openPath, openRequest{Purpose: "peer", Mesh: mesh, Chain: wrapEnvelopes(chain)}, true)
+	defer parent.CloseUnlessKept()
+	var resp *http.Response
+	err = parent.Step(ctx, handshakeTimeout, func() error {
+		var err error
+		resp, err = request(parent, openPath, openRequest{Purpose: "peer", Mesh: mesh, Chain: wrapEnvelopes(chain)}, true)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +329,7 @@ func (n *Node) Connect(ctx context.Context, link Link, address, expected string)
 	if err := n.engine.Authorize(expected, resp.Header.Get("X-Warren-Mesh"), unwrapEnvelopes(reply)); err != nil {
 		return nil, err
 	}
-	s, err := n.session(ctx, expected, false, parent, "")
+	s, err := n.session(ctx, expected, false, parent, "") // keeps parent
 	if err != nil {
 		return nil, err
 	}
@@ -294,30 +338,28 @@ func (n *Node) Connect(ctx context.Context, link Link, address, expected string)
 		s.Close()
 		return nil, err
 	}
-	stopReverse := context.AfterFunc(ctx, func() { _ = reverse.Close() })
-	defer stopReverse()
-	_, paired, err := request(reverse, reversePath, reverseRequest{
-		Mesh: mesh, Opener: n.engine.Self(), Answerer: expected, Nonce: nonce,
-	}, true)
+	defer reverse.CloseUnlessKept()
+	err = reverse.Step(ctx, handshakeTimeout, func() error {
+		_, err := request(reverse, reversePath, reverseRequest{
+			Mesh: mesh, Opener: n.engine.Self(), Answerer: expected, Nonce: nonce,
+		}, true)
+		return err
+	})
 	if err != nil {
-		_ = reverse.Close()
 		s.Close()
 		return nil, err
 	}
-	_ = parent.SetDeadline(time.Time{})
-	_ = paired.SetDeadline(time.Time{})
 	n.mu.Lock()
 	if s.closed {
 		n.mu.Unlock()
-		_ = paired.Close()
 		return nil, receive.ErrNotMember
 	}
+	paired := reverse.Keep()
 	s.reverse = paired
-	s.setClient(parent)
+	s.setClient(s.parent)
 	close(s.clientReady)
 	client := s.client
 	n.mu.Unlock()
-	pending = false
 	s.run(func() { s.serve(paired) })
 	s.run(func() { s.pull(client) })
 	s.run(func() { n.sessionUp(s) })
@@ -331,7 +373,6 @@ type wireAdmission struct {
 }
 
 func (n *Node) answerJoin(ctx context.Context, c net.Conn, key, address string, o openRequest) {
-	_ = c.SetDeadline(time.Time{})
 	ctx, cancel := context.WithTimeout(ctx, joinAnswerTimeout) // the admission roles bound their checks; this bounds the whole join
 	defer cancel()
 	state := n.engine.State()
@@ -342,7 +383,6 @@ func (n *Node) answerJoin(ctx context.Context, c net.Conn, key, address string, 
 	}
 	req := JoinRequest{Key: key, Mesh: state.Mesh, Name: o.Node, Secret: o.Secret, Address: address, Advertised: o.Address}
 	via, err := n.admit(ctx, req)
-	_ = c.SetWriteDeadline(time.Now().Add(handshakeTimeout))
 	if err != nil || ctx.Err() != nil {
 		_ = refuse(c, http.StatusForbidden, "untrusted", errors.New("local admission denied"))
 		return
@@ -401,17 +441,17 @@ func (n *Node) Join(ctx context.Context, link Link, address, sponsor, mesh, name
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
-	defer stop()
-	// The sponsor may wait on an admission role for up to joinAnswerTimeout.
-	_ = c.SetDeadline(time.Now().Add(joinAnswerTimeout + handshakeTimeout))
-	resp, _, err := request(c, openPath, openRequest{Purpose: "join", Mesh: mesh, Node: name, Secret: secret, Address: advertise}, false)
-	if err != nil {
-		return err
-	}
+	defer c.CloseUnlessKept()
 	var answer wireAdmission
-	if err := readJSON(resp.Body, openBytes, &answer); err != nil {
+	// The sponsor may wait on an admission role for up to joinAnswerTimeout.
+	err = c.Step(ctx, joinAnswerTimeout+handshakeTimeout, func() error {
+		resp, err := request(c, openPath, openRequest{Purpose: "join", Mesh: mesh, Node: name, Secret: secret, Address: advertise}, false)
+		if err != nil {
+			return err
+		}
+		return readJSON(resp.Body, openBytes, &answer)
+	})
+	if err != nil {
 		return err
 	}
 	if mesh == "" {
@@ -526,15 +566,16 @@ func (n *Node) sendLeave(ctx context.Context, link Link, address, expected strin
 	if err != nil {
 		return ack, err
 	}
-	defer c.Close()
-	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
-	defer stop()
-	resp, _, err := request(c, leavePath, message, false)
-	if err != nil {
-		return ack, err
-	}
-	if err := readJSON(resp.Body, headerBytes, &ack); err != nil {
-		return ack, fmt.Errorf("peer: bad Leave acknowledgement: %w", err)
-	}
-	return ack, nil
+	defer c.CloseUnlessKept()
+	err = c.Step(ctx, handshakeTimeout, func() error {
+		resp, err := request(c, leavePath, message, false)
+		if err != nil {
+			return err
+		}
+		if err := readJSON(resp.Body, headerBytes, &ack); err != nil {
+			return fmt.Errorf("peer: bad Leave acknowledgement: %w", err)
+		}
+		return nil
+	})
+	return ack, err
 }

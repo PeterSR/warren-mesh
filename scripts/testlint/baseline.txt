@@ -24,15 +24,7 @@ testgo sdk/link/link_test.go TestIncomingDiscardsADescriptorOnTheAnswer 1
 # internal/handover, which owns the one exempt read deadline). Goes away as
 # each package moves to own; a deliberate exception is annotated in the code
 # with // own:ok <reason>, not listed here.
-deadline internal/peer/open.go (*Node).Connect 2
-deadline internal/peer/open.go (*Node).Incoming 2
-deadline internal/peer/open.go (*Node).Join 1
-deadline internal/peer/open.go (*Node).answerJoin 2
-deadline internal/peer/open.go (*Node).answerPeer 1
-deadline internal/peer/open.go (*Node).answerReverse 1
-deadline internal/peer/open.go dial 1
 deadline internal/peer/stream.go (*Node).OpenStream 2
-deadline internal/peer/stream.go (*Node).answerStream 1
 deadline internal/peer/stream.go AcceptStream 2
 deadline internal/peer/stream.go RefuseStream 1
 deadline internal/svc/stream.go (*Registry).deliver 2
@@ -44,10 +36,6 @@ deadline sdk/link/link.go (*Client).handOver 1
 # afterfunc: a closure that stops a connection or an http.Server when a
 # context ends. Each becomes a Step, a guard goroutine that interrupts, or
 # httpx.
-afterfunc internal/peer/open.go (*Node).Connect 2
-afterfunc internal/peer/open.go (*Node).Incoming 1
-afterfunc internal/peer/open.go (*Node).Join 1
-afterfunc internal/peer/open.go (*Node).sendLeave 1
 afterfunc internal/peer/stream.go (*Node).OpenStream 1
 afterfunc sdk/admission/admission.go (*Plugin).Serve 1
 afterfunc sdk/admission/admission.go handshake 1
@@ -57,7 +45,6 @@ afterfunc sdk/client/client.go (*Client).Dial 1
 # OnClose, or goes away with the thing it wrapped.
 embed internal/h2c/h2c.go goneConn 1
 embed internal/peer/stream.go guarded 1
-embed internal/peer/wire.go tlsPipe 1
 embed internal/svc/child.go childConn 1
 embed internal/svc/stream.go grantConn 1
 embed internal/svc/stream.go relConn 1

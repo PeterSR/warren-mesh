@@ -55,7 +55,7 @@ func TestLargeOpenBodiesShareABudget(t *testing.T) {
 	raw, err := dial(h.ctx, h, a.name, a.fp(), c.key)
 	must(t, err)
 	defer raw.Close()
-	if _, _, err := request(raw, openPath, openRequest{Purpose: "peer", Mesh: mesh, Chain: wrapEnvelopes(chain)}, true); err != nil {
+	if _, err := request(raw, openPath, openRequest{Purpose: "peer", Mesh: mesh, Chain: wrapEnvelopes(chain)}, true); err != nil {
 		t.Fatalf("a member's open while the budget is spent: %v", err)
 	}
 

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 )
@@ -55,12 +56,17 @@ func (n *Node) PeersUp() []string {
 // Identify learns which key answers on a route. It proves nothing about
 // membership: Connect and OpenStream check that.
 func (n *Node) Identify(ctx context.Context, link Link, address string) (string, error) {
-	raw, err := link.Dial(ctx, address)
+	c, err := link.Dial(ctx, address)
 	if err != nil {
 		return "", err
 	}
-	defer raw.Close()
-	_, key, err := authenticate(ctx, raw, n.key, false)
+	defer c.CloseUnlessKept()
+	var key string
+	err = c.Step(ctx, handshakeTimeout, func() error {
+		var err error
+		key, err = handshake(c, n.key, false)
+		return err
+	})
 	return key, err
 }
 
@@ -127,25 +133,27 @@ func (n *Node) guard(ctx context.Context, key string, c net.Conn, inbound bool) 
 	return g
 }
 
-func (n *Node) answerStream(ctx context.Context, c net.Conn, key string, o openRequest, req *http.Request) bool {
+// answerStream answers a stream open. The returned function hands the
+// connection to the stream handler, which owns it from then on (it is kept
+// there, after the step that read the request has ended).
+func (n *Node) answerStream(ctx context.Context, c *own.Conn, key string, o openRequest, req *http.Request) func() {
 	if err := n.engine.Authorize(key, o.Mesh, unwrapEnvelopes(o.Chain)); err != nil {
 		_ = refuse(c, http.StatusForbidden, "not-member", err)
-		return false
+		return nil
 	}
 	n.mu.Lock()
 	h := n.streams
 	n.mu.Unlock()
 	if h == nil {
 		_ = refuse(c, http.StatusNotFound, "no-target", errors.New("no services here"))
-		return false
+		return nil
 	}
-	_ = c.SetDeadline(time.Time{})
-	g := n.guard(ctx, key, c, true)
-	if !n.spawn(func() { h(ctx, key, req, g) }) {
-		_ = g.Close()
-		return false
+	return func() {
+		g := n.guard(ctx, key, c.Keep(), true)
+		if !n.spawn(func() { h(ctx, key, req, g) }) {
+			_ = g.Close()
+		}
 	}
-	return true
 }
 
 // OpenStream opens a new channel to an active member on a direct route and

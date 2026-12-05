@@ -95,6 +95,7 @@ type Node struct {
 	lifeMu  sync.Mutex
 	closing bool
 	wg      sync.WaitGroup
+	spawned atomic.Int64 // goroutines spawn started, for tests that show nothing was started
 }
 
 // spawn runs f in a goroutine the node waits for in Wait. It reports false,
@@ -103,6 +104,7 @@ func (n *Node) spawn(f func()) bool {
 	if !n.enter() {
 		return false
 	}
+	n.spawned.Add(1)
 	go func() {
 		defer n.wg.Done()
 		f()
@@ -269,7 +271,7 @@ type Session struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	incarnation uint64
-	parent      net.Conn
+	parent      *own.Conn
 	nonce       string
 	// opened is the engine's elapsed clock when the session was
 	// authenticated: a guard confirm counts only over a session opened
@@ -279,7 +281,7 @@ type Session struct {
 	guardClosed atomic.Bool
 
 	// node.mu protects the pairing and close state.
-	reverse     net.Conn
+	reverse     *own.Conn
 	client      *http.Client
 	clientReady chan struct{}
 	closed      bool
@@ -397,7 +399,9 @@ func (s *Session) setClient(c net.Conn) *http.Client {
 	return client
 }
 
-func (n *Node) session(ctx context.Context, key string, inbound bool, c net.Conn, nonce string) (*Session, error) {
+// session registers the session for key, which keeps c as its parent pipe
+// once the checks pass. A refused session leaves c to its owner.
+func (n *Node) session(ctx context.Context, key string, inbound bool, c *own.Conn, nonce string) (*Session, error) {
 	inc, _, allowed, _ := n.engine.Channel(key)
 	if !allowed {
 		return nil, receive.ErrNotMember
@@ -416,7 +420,7 @@ func (n *Node) session(ctx context.Context, key string, inbound bool, c net.Conn
 	}
 	n.wg.Add(1) // the second goroutine; the first count keeps Wait from returning
 	ctx, cancel := context.WithCancel(ctx)
-	s := &Session{node: n, id: id, ctx: ctx, cancel: cancel, parent: c, nonce: nonce, incarnation: inc, clientReady: make(chan struct{}),
+	s := &Session{node: n, id: id, ctx: ctx, cancel: cancel, parent: c.Keep(), nonce: nonce, incarnation: inc, clientReady: make(chan struct{}),
 		opened: n.engine.Elapsed()}
 	n.sessions[id] = s
 	n.noteSession(key, 1)

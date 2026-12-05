@@ -279,7 +279,7 @@ func TestThreeNodesOverPairedPipes(t *testing.T) {
 	b.n.mu.Unlock()
 	raw, err := dial(c.ctx, h, b.name, b.fp(), c.key)
 	must(t, err)
-	_, _, err = request(raw, reversePath, reverseRequest{c.e.State().Mesh, c.fp(), b.fp(), nonce}, true)
+	_, err = request(raw, reversePath, reverseRequest{c.e.State().Mesh, c.fp(), b.fp(), nonce}, true)
 	_ = raw.Close()
 	if !upgrade.IsCode(err, "reverse-refused") {
 		t.Fatalf("replayed reverse nonce: %v", err)
