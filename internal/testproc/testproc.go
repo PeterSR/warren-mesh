@@ -56,7 +56,14 @@ func MkdirOwned(parent, prefix string) (dir string, release func(), err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, ownerFile), []byte(selfIdentity()), 0o600); err != nil {
+	// The owner file appears whole or not at all: a concurrent Sweep that
+	// read it half written (empty) would take a live run for a dead one.
+	tmp := filepath.Join(dir, ownerFile+".tmp")
+	if err := os.WriteFile(tmp, []byte(selfIdentity()), 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", nil, err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, ownerFile)); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", nil, err
 	}
