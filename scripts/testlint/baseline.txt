@@ -24,8 +24,6 @@ testgo sdk/link/link_test.go TestIncomingDiscardsADescriptorOnTheAnswer 1
 # internal/handover, which owns the one exempt read deadline). Goes away as
 # each package moves to own; a deliberate exception is annotated in the code
 # with // own:ok <reason>, not listed here.
-deadline internal/linkapi/linkapi.go (*Server).Dial 2
-deadline internal/linkapi/linkapi.go (*Server).receive 1
 deadline internal/peer/open.go (*Node).Connect 2
 deadline internal/peer/open.go (*Node).Incoming 2
 deadline internal/peer/open.go (*Node).Join 1
@@ -46,7 +44,6 @@ deadline sdk/link/link.go (*Client).handOver 1
 # afterfunc: a closure that stops a connection or an http.Server when a
 # context ends. Each becomes a Step, a guard goroutine that interrupts, or
 # httpx.
-afterfunc internal/linkapi/linkapi.go (*Server).Dial 1
 afterfunc internal/peer/open.go (*Node).Connect 2
 afterfunc internal/peer/open.go (*Node).Incoming 1
 afterfunc internal/peer/open.go (*Node).Join 1
@@ -59,7 +56,6 @@ afterfunc sdk/client/client.go (*Client).Dial 1
 # embed: a wrapper type that embeds a connection. Each becomes own.Wrap with
 # OnClose, or goes away with the thing it wrapped.
 embed internal/h2c/h2c.go goneConn 1
-embed internal/linkapi/linkapi.go trackedConn 1
 embed internal/peer/stream.go guarded 1
 embed internal/peer/wire.go tlsPipe 1
 embed internal/svc/child.go childConn 1

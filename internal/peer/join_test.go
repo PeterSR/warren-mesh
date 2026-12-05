@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
@@ -52,7 +53,7 @@ func TestFailedPeerProofKeepsNoPrefix(t *testing.T) {
 		payload, err := json.Marshal(wrapEnvelopes(chain))
 		must(t, err)
 		reply := make(chan error, 1)
-		link := linkFunc(func(ctx context.Context, _ string) (net.Conn, error) {
+		link := linkFunc(func(ctx context.Context, _ string) (*own.Conn, error) {
 			client, server := net.Pipe()
 			go func() {
 				defer server.Close()
@@ -75,7 +76,7 @@ func TestFailedPeerProofKeepsNoPrefix(t *testing.T) {
 					"X-Warren-Reverse": {strings.Repeat("x", minNonce)},
 				}, nil)
 			}()
-			return client, nil
+			return own.Wrap(client), nil
 		})
 		_, err = b.n.Connect(b.ctx, link, d.name, d.fp())
 		must(t, <-reply)
@@ -85,9 +86,9 @@ func TestFailedPeerProofKeepsNoPrefix(t *testing.T) {
 	})
 }
 
-type linkFunc func(context.Context, string) (net.Conn, error)
+type linkFunc func(context.Context, string) (*own.Conn, error)
 
-func (f linkFunc) Dial(ctx context.Context, address string) (net.Conn, error) {
+func (f linkFunc) Dial(ctx context.Context, address string) (*own.Conn, error) {
 	return f(ctx, address)
 }
 

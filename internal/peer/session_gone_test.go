@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )
@@ -84,7 +85,7 @@ type cutLink struct {
 	conns []*cutConn
 }
 
-func (l *cutLink) Dial(ctx context.Context, address string) (net.Conn, error) {
+func (l *cutLink) Dial(ctx context.Context, address string) (*own.Conn, error) {
 	c, err := l.h.Dial(ctx, address)
 	if err != nil {
 		return nil, err
@@ -94,7 +95,7 @@ func (l *cutLink) Dial(ctx context.Context, address string) (net.Conn, error) {
 	l.mu.Lock()
 	l.conns = append(l.conns, cc)
 	l.mu.Unlock()
-	return cc, nil
+	return own.Wrap(cc), nil
 }
 
 // A session whose client pipe dies closes, even while its pull waits for
