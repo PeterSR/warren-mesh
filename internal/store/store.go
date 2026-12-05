@@ -129,6 +129,14 @@ func Open(dir string, opts Options) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	// An install made before the mode was enforced has a wider directory.
+	// The directory is the mesh's own state directory (state/<mesh>), which
+	// Warren creates and fills with its secrets (node key, database), so 0700
+	// is right for all of it. The files are another matter: the store
+	// tightens only its own, below, and leaves the rest to their owners.
+	if err := fsutil.TightenDir(dir); err != nil {
+		return nil, err
+	}
 	if opts.Schema != 0 {
 		found := false
 		for i, m := range opts.Migrations {
@@ -154,8 +162,32 @@ func Open(dir string, opts Options) (*Store, error) {
 		s.teardown()
 		return nil, err
 	}
+	// The database holds secret ciphertexts and the object store. SQLite
+	// gives its -wal and -shm the mode of the database, so these are 0600
+	// from the start on a new store; this repairs one made with the umask's.
+	if err := fsutil.TightenNamed(dir, storeFiles...); err != nil {
+		s.teardown()
+		return nil, err
+	}
+	// Snapshots are copies of the database: the same goes for them. A store
+	// that never took one has no snapshot directory yet.
+	if err := fsutil.TightenDir(s.snapDir()); err == nil {
+		err = fsutil.TightenFiles(s.snapDir())
+		if err != nil {
+			s.teardown()
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		s.teardown()
+		return nil, err
+	}
 	return s, nil
 }
+
+// storeFiles are the files the store itself keeps in its directory: the
+// database with SQLite's -wal and -shm, the journal and the file its
+// compaction writes, and the lock.
+var storeFiles = []string{"warren.db", "warren.db-wal", "warren.db-shm", "journal.log", "journal.log.compact", "store.lock"}
 
 func (s *Store) open() error {
 	if s.opts.Restore != "" {
@@ -183,6 +215,13 @@ func (s *Store) open() error {
 }
 
 func openDB(path string) (*sql.DB, error) {
+	// Create the file private before SQLite does: it creates the -wal and
+	// -shm with the database's mode.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
 	dsn := mainDSN(path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
