@@ -35,8 +35,16 @@ func ExecLogged(binary supervisor.Binary, args []string) error {
 	defer dst.Close()
 	logger := exec.Command(exe, RecordLogsCommand)
 	// The caller's environment holds the program's secret env values; the
-	// helper needs none of it, and only the program may hold them.
+	// helper needs none of it, and only the program may hold them. It keeps
+	// the two launch markers (a nonce and a mesh name, no secrets), so a
+	// stop can tell the helper is the launch's even after the program has
+	// exited and cleared its own environment.
 	logger.Env = []string{}
+	for _, name := range []string{"WARREN_LAUNCH", "WARREN_MESH"} {
+		if value, ok := os.LookupEnv(name); ok {
+			logger.Env = append(logger.Env, name+"="+value)
+		}
+	}
 	logger.Stdin, logger.Stdout, logger.Stderr = src, os.Stdout, os.Stderr
 	if err := logger.Start(); err != nil {
 		src.Close()

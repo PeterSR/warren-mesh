@@ -215,7 +215,51 @@ func GroupMembers(pgid int) ([]int, error) {
 	return members, nil
 }
 
-type stat struct{ state, start string }
+// Member is one process of a tree: its pid and start identity.
+type Member struct {
+	PID   int
+	Start string
+}
+
+// Descendants lists every process below root in the process tree (children,
+// their children, and so on), whatever process group or session they have
+// moved to. A process whose parent has exited is no longer below root: it
+// has been reparented. Callers prove root is the process they mean, before
+// and after the call.
+func Descendants(root int) ([]Member, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	children := map[int][]Member{}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		st, err := readStat(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil || !live(st.state) {
+			continue
+		}
+		children[st.ppid] = append(children[st.ppid], Member{PID: pid, Start: st.start})
+	}
+	var out []Member
+	queue := []int{root}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		for _, m := range children[pid] {
+			out = append(out, m)
+			queue = append(queue, m.PID)
+		}
+	}
+	return out, nil
+}
+
+type stat struct {
+	state, start string
+	ppid         int
+}
 
 // readStatFile reads a /proc stat file, a variable so a test can make the
 // read fail as it does for a process being reaped.
@@ -237,9 +281,11 @@ func readStat(path string) (stat, error) {
 	}
 	_, suffix, _ := strings.Cut(string(raw)[end:], ") ")
 	fields := strings.Fields(suffix)
-	// The state first, the start time (field 22) at index 19.
+	// The state first, the parent pid next, the start time (field 22) at
+	// index 19.
 	if len(fields) < 20 {
 		return stat{}, fmt.Errorf("%s: %d fields", path, len(fields))
 	}
-	return stat{state: fields[0], start: fields[19]}, nil
+	ppid, _ := strconv.Atoi(fields[1])
+	return stat{state: fields[0], start: fields[19], ppid: ppid}, nil
 }

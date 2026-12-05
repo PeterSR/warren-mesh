@@ -199,3 +199,39 @@ func GroupMembers(pgid int) ([]int, error) {
 	}
 	return members, nil
 }
+
+// Member is one process of a tree: its pid and start identity.
+type Member struct {
+	PID   int
+	Start string
+}
+
+// Descendants lists every process below root in the process tree, whatever
+// process group or session they have moved to. A process whose parent has
+// exited has been reparented and is no longer below root.
+func Descendants(root int) ([]Member, error) {
+	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
+	if err != nil {
+		return nil, err
+	}
+	children := map[int][]Member{}
+	for i := range procs {
+		k := &procs[i]
+		if k.Proc.P_stat == szomb {
+			continue
+		}
+		ppid := int(k.Eproc.Ppid)
+		children[ppid] = append(children[ppid], Member{PID: int(k.Proc.P_pid), Start: startOf(k)})
+	}
+	var out []Member
+	queue := []int{root}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		for _, m := range children[pid] {
+			out = append(out, m)
+			queue = append(queue, m.PID)
+		}
+	}
+	return out, nil
+}

@@ -26,3 +26,12 @@ func (h *Handle) Signal(syscall.Signal) error { return ErrUnsupported }
 func (h *Handle) Close() error                { return nil }
 func (h *Handle) environ() ([]byte, error)    { return nil, ErrUnsupported }
 func (h *Handle) imageSum() (string, error)   { return "", ErrUnsupported }
+
+// Member is one process of a tree: its pid and start identity.
+type Member struct {
+	PID   int
+	Start string
+}
+
+// Descendants is unsupported on this platform.
+func Descendants(int) ([]Member, error) { return nil, ErrUnsupported }

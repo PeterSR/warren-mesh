@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -53,6 +54,34 @@ func TestMain(m *testing.M) {
 		}
 		fmt.Println("ready")
 		time.Sleep(time.Hour) // testwait:ok runs until the test stops it
+	case "setsid-child", "group-child":
+		// Start a child that clears its environment, in a new session or in
+		// this group, and record its pid. A setsid-child program runs on
+		// until stopped; a group-child program exits at once.
+		child := exec.Command(os.Args[0])
+		child.Env = []string{testProgram + "=" + os.Getenv("CHILD_MODE"), "CHILD_PIDFILE=" + os.Getenv("CHILD_PIDFILE")}
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if os.Getenv(testProgram) == "setsid-child" {
+			child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		}
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		fmt.Println("ready")
+		if os.Getenv(testProgram) == "group-child" {
+			os.Exit(0)
+		}
+		time.Sleep(time.Hour) // testwait:ok runs until the test stops it
+	case "ends-on-term", "ignores-term":
+		// A child: log until stopped, and end on SIGTERM only when asked.
+		if os.Getenv(testProgram) == "ignores-term" {
+			signal.Ignore(syscall.SIGTERM, syscall.SIGPIPE)
+		}
+		_ = os.WriteFile(os.Getenv("CHILD_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		for {
+			fmt.Println("tick")
+			time.Sleep(50 * time.Millisecond) // testwait:ok a child that logs until stopped
+		}
 	case "main-thread-exit":
 		// End the main thread and keep running on another.
 		fmt.Println("ready")
@@ -272,7 +301,7 @@ func TestLogHelperGetsNoSecretEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{secret, "API_TOKEN", "PLAIN=x", "WARREN_LAUNCH"} {
+	for _, v := range []string{secret, "API_TOKEN", "PLAIN=x"} {
 		if strings.Contains(string(env), v) {
 			t.Errorf("the record-logs helper's environment holds %q", v)
 		}

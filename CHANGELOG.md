@@ -26,6 +26,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A program that logs while it shuts down is no longer killed by its own log pipe. A stop signals the program's whole process group or unit, which included the helper that records its output; the helper died first, so the program's next line raised SIGPIPE and ended it before it finished. `docker compose up` run as a Program left its containers running that way. The helper now ignores the stop signals and ends when the program closes its output.
 
+- Stopping or uninstalling a Program on the exec backend (`warren-exec`) also ends the children that left its process group or session, and the helper that records its output, after the grace period. A child could keep running and logging after its Program was stopped and its binaries removed.
+
 ### Security
 - A node's store (`warren.db` and its `-wal` and `-shm` files) is readable by its user only (0600), in a directory only its user can enter (0700), and an existing install is tightened when Warren opens it. It was 0644.
 - Text from other nodes, remote hosts and plugins can no longer print a forged extra line or reach the terminal unescaped: everything `warren` prints goes through one cleaning writer, `warren add --node` included, and `warren secret reveal` escapes control, bidi and format characters in its JSON. A single raw value (`secret reveal <s> <value>`) stays raw for a pipe and refuses a terminal unless `--raw` is given.

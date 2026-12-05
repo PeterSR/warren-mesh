@@ -352,33 +352,41 @@ func (b *execBackend) Stop(ctx context.Context, l supervisor.Launch, grace time.
 		return err
 	}
 	if !proc.Running {
-		return b.finishStop(wait, base, l, stale)
+		return b.finishStop(wait, base, l, stale, time.Now().Add(grace))
 	}
 	// The launch's process leads its own process group, and the whole
 	// group is signalled. A process that left that group (setsid or
-	// setpgid) is signalled alone, through its handle: its pid and start
-	// time are proven, the group it joined is not the launch's. Members
-	// left in the launch's group are ended by finishStop, which checks each
-	// one.
+	// setpgid) is found through the process tree while its parent lives:
+	// every descendant of the leader is remembered by pid and start time,
+	// signalled alone through its handle, and waited for after the leader
+	// has gone. What is left in the launch's group at the end is ended by
+	// finishStop, which checks each one.
+	tracked := newTracker(base)
+	defer tracked.close()
+	tracked.scan()
 	signal := func(sig syscall.Signal) error {
 		h, err := openRecord(base)
-		if errors.Is(err, procobs.ErrGone) {
-			return nil
-		}
-		if err != nil {
+		leads := false
+		switch {
+		case errors.Is(err, procobs.ErrGone):
+		case err != nil:
 			return err
+		default:
+			defer h.Close()
+			leads = true
+			if err := h.SignalGroup(sig); err != nil && !errors.Is(err, procobs.ErrGone) {
+				return fmt.Errorf("pid %d: %w", h.PID(), err)
+			}
 		}
-		defer h.Close()
-		if err := h.SignalGroup(sig); err != nil && !errors.Is(err, procobs.ErrGone) {
-			return fmt.Errorf("pid %d: %w", h.PID(), err)
-		}
+		tracked.signal(sig, leads)
 		return nil
 	}
 	if grace > 0 {
 		_ = signal(syscall.SIGTERM)
 	}
 	deadline := time.Now().Add(grace)
-	for proc.Running {
+	lastScan := time.Now()
+	for proc.Running || tracked.alive() {
 		if !time.Now().Before(deadline) {
 			if err := signal(syscall.SIGKILL); err != nil {
 				return err
@@ -393,8 +401,83 @@ func (b *execBackend) Stop(ctx context.Context, l supervisor.Launch, grace time.
 		if err != nil {
 			return err
 		}
+		if proc.Running && time.Since(lastScan) >= scanEvery {
+			tracked.scan()
+			lastScan = time.Now()
+		}
 	}
-	return b.finishStop(wait, base, l, stale)
+	return b.finishStop(wait, base, l, stale, deadline)
+}
+
+// scanEvery is how often a stop looks for new descendants of the launch's
+// process while it waits for it to end.
+const scanEvery = 100 * time.Millisecond
+
+// tracker remembers the descendants of a launch's process, each by a handle
+// that never refers to another process, so a stop can end the ones that left
+// its process group. Where the platform cannot list a process tree it
+// remembers none.
+type tracker struct {
+	base    string
+	members map[int]*procobs.Handle
+}
+
+func newTracker(base string) *tracker {
+	return &tracker{base: base, members: map[int]*procobs.Handle{}}
+}
+
+// scan adds the descendants of the launch's process. They are only the
+// launch's while that process is the one recorded: its handle is held across
+// the listing, and a listing made after it exited is dropped.
+func (t *tracker) scan() {
+	leader, err := openRecord(t.base)
+	if err != nil {
+		return
+	}
+	defer leader.Close()
+	found, err := procobs.Descendants(leader.PID())
+	if err != nil || leader.Exited() {
+		return
+	}
+	for _, m := range found {
+		if t.members[m.PID] != nil {
+			continue
+		}
+		if h, err := procobs.Open(m.PID, m.Start); err == nil {
+			t.members[m.PID] = h
+		}
+	}
+}
+
+// alive reports whether a remembered process still runs.
+func (t *tracker) alive() bool {
+	for _, h := range t.members {
+		if !h.Exited() {
+			return true
+		}
+	}
+	return false
+}
+
+// signal sends sig to each remembered process that is alive. When the
+// launch's group was signalled (leads), the ones still in it were reached
+// already and are skipped, so a program is not sent a stop signal twice.
+func (t *tracker) signal(sig syscall.Signal, leads bool) {
+	record, ok, err := readRecord(t.base)
+	for pid, h := range t.members {
+		if leads && err == nil && ok {
+			if g, err := syscall.Getpgid(pid); err == nil && g == record.PID {
+				continue
+			}
+		}
+		_ = h.Signal(sig)
+	}
+}
+
+func (t *tracker) close() {
+	for _, h := range t.members {
+		h.Close()
+	}
 }
 
 // stopWait bounds a stop: grace for the process to end on its own, then
@@ -419,11 +502,11 @@ func (b *execBackend) inspectToStop(ctx context.Context, l supervisor.Launch) (s
 	return proc, err
 }
 
-// finishStop kills any orphaned group and then deletes the launch records.
+// finishStop ends any orphaned group (see stopOrphanGroup) and then deletes the launch records.
 // The records stay when the helper may still be about to start (no .pid
 // yet and the .stop is fresh), because .stop is what retires it.
-func (b *execBackend) finishStop(ctx context.Context, base string, l supervisor.Launch, stale bool) error {
-	if err := b.stopOrphanGroup(base, l); err != nil {
+func (b *execBackend) finishStop(ctx context.Context, base string, l supervisor.Launch, stale bool, until time.Time) error {
+	if err := b.stopOrphanGroup(ctx, base, l, until); err != nil {
 		return err
 	}
 	b.mu.Lock()
@@ -493,32 +576,60 @@ func (b *execBackend) sweep() {
 	}
 }
 
-// stopOrphanGroup kills what is left of the launch's process group once its
-// leader has exited: members that hold the launch's environment (its
-// program's children) prove the group is still the launch's.
-func (b *execBackend) stopOrphanGroup(base string, l supervisor.Launch) error {
+// stopOrphanGroup ends what is left of the launch's process group once its
+// leader has exited. A member that holds the launch's environment (the
+// program's children, and the record-logs helper, which keeps the launch's
+// markers) proves the group is still the launch's. The group is sent
+// SIGTERM, given until the time `until` to drain (the helper ends at the
+// end of its pipe once the writers are gone, after the last log lines), and
+// then killed, the helper and any writer that cleared its environment with
+// it.
+func (b *execBackend) stopOrphanGroup(ctx context.Context, base string, l supervisor.Launch, until time.Time) error {
 	record, ok, err := readRecord(base)
 	if err != nil || !ok {
 		return err
 	}
-	pids, err := procobs.GroupMembers(record.PID)
-	if err != nil {
-		return err
-	}
-	for _, pid := range pids {
-		h, err := procobs.Open(pid, "")
+	proven := func() (bool, error) {
+		pids, err := procobs.GroupMembers(record.PID)
 		if err != nil {
-			continue
+			return false, err
 		}
-		ours, err := h.HasEnv(launchEnv(l))
-		h.Close()
-		if err == nil && ours {
-			// The group has a member, so its id cannot have been taken.
+		for _, pid := range pids {
+			h, err := procobs.Open(pid, "")
+			if err != nil {
+				continue
+			}
+			ours, err := h.HasEnv(launchEnv(l))
+			h.Close()
+			if err == nil && ours {
+				// The group has a member, so its id cannot have been taken.
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	termed := false
+	for {
+		ours, err := proven()
+		if err != nil || !ours {
+			return err
+		}
+		if !time.Now().Before(until) {
 			if err := syscall.Kill(-record.PID, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
 				return err
 			}
 			return nil
 		}
+		if !termed {
+			termed = true
+			if err := syscall.Kill(-record.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
 	}
-	return nil
 }
