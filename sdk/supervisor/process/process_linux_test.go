@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -53,6 +54,89 @@ func TestMain(m *testing.M) {
 		}
 		fmt.Println("ready")
 		time.Sleep(time.Hour) // testwait:ok runs until the test stops it
+	case "setsid-child", "group-child":
+		// Start a child that clears its environment, in a new session or in
+		// this group, and record its pid. A setsid-child program runs on
+		// until stopped; a group-child program exits at once.
+		child := exec.Command(os.Args[0])
+		child.Env = []string{testProgram + "=" + os.Getenv("CHILD_MODE"), "CHILD_PIDFILE=" + os.Getenv("CHILD_PIDFILE"),
+			"TRIGGER=" + os.Getenv("TRIGGER"), "GRANDCHILD_PIDFILE=" + os.Getenv("GRANDCHILD_PIDFILE")}
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if os.Getenv(testProgram) == "setsid-child" {
+			child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		}
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		fmt.Println("ready")
+		if os.Getenv(testProgram) == "group-child" {
+			os.Exit(0)
+		}
+		time.Sleep(time.Hour) // testwait:ok runs until the test stops it
+	case "burst-on-term":
+		// Writes a burst of lines when asked to stop, then ignores the rest.
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		signal.Ignore(syscall.SIGPIPE)
+		fmt.Println("ready")
+		<-term
+		for i := 0; i < 100; i++ {
+			fmt.Printf("burst-%03d\n", i)
+		}
+		time.Sleep(time.Hour) // testwait:ok ignores the stop until killed
+	case "fork-loop":
+		// Forks a fixed, small number of generations in the launch's group:
+		// each process starts one child, ignoring SIGTERM, and exits, and the
+		// last one sleeps (one live child at a time, at most forkGenerations
+		// processes ever). It cannot run away, whatever the stop does.
+		signal.Ignore(syscall.SIGTERM, syscall.SIGPIPE)
+		gen, _ := strconv.Atoi(os.Getenv("FORK_GEN"))
+		if gen == 0 {
+			fmt.Println("ready")
+		}
+		if gen >= forkGenerations {
+			time.Sleep(time.Minute) // testwait:ok bounded: the test's cleanup kills the group
+			os.Exit(0)
+		}
+		g := exec.Command(os.Args[0])
+		g.Env = append(os.Environ(), "FORK_GEN="+strconv.Itoa(gen+1))
+		g.Stdout, g.Stderr = os.Stdout, os.Stderr
+		if err := g.Start(); err != nil {
+			os.Exit(2)
+		}
+		if gen == 0 {
+			time.Sleep(time.Minute) // testwait:ok bounded, like the last generation
+		}
+		os.Exit(0)
+	case "spawner":
+		// A child that starts a grandchild in a session of its own once the
+		// trigger file exists, and records both pids.
+		_ = os.WriteFile(os.Getenv("CHILD_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		fmt.Println("tick")
+		for {
+			if _, err := os.Stat(os.Getenv("TRIGGER")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond) // testwait:ok waits for the test's trigger
+		}
+		g := exec.Command(os.Args[0])
+		g.Env = []string{testProgram + "=ignores-term", "CHILD_PIDFILE=" + os.Getenv("GRANDCHILD_PIDFILE")}
+		g.Stdout, g.Stderr = os.Stdout, os.Stderr
+		g.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := g.Start(); err != nil {
+			os.Exit(2)
+		}
+		time.Sleep(time.Hour) // testwait:ok runs until the test stops it
+	case "ends-on-term", "ignores-term":
+		// A child: log until stopped, and end on SIGTERM only when asked.
+		if os.Getenv(testProgram) == "ignores-term" {
+			signal.Ignore(syscall.SIGTERM, syscall.SIGPIPE)
+		}
+		_ = os.WriteFile(os.Getenv("CHILD_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		for {
+			fmt.Println("tick")
+			time.Sleep(50 * time.Millisecond) // testwait:ok a child that logs until stopped
+		}
 	case "main-thread-exit":
 		// End the main thread and keep running on another.
 		fmt.Println("ready")
@@ -272,7 +356,12 @@ func TestLogHelperGetsNoSecretEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{secret, "API_TOKEN", "PLAIN=x", "WARREN_LAUNCH"} {
+	// Neither the secrets nor the launch's token: the helper has a marker of
+	// its own, derived from the nonce.
+	if !strings.Contains(string(env), helperEnvName+"="+helperMarker(l.Nonce)) {
+		t.Errorf("the record-logs helper has no marker of its own: %q", env)
+	}
+	for _, v := range []string{secret, "API_TOKEN", "PLAIN=x", "WARREN_LAUNCH", l.Nonce} {
 		if strings.Contains(string(env), v) {
 			t.Errorf("the record-logs helper's environment holds %q", v)
 		}
@@ -281,6 +370,9 @@ func TestLogHelperGetsNoSecretEnv(t *testing.T) {
 
 // launchSelf starts this test executable as the program of a launch, doing
 // what mode says, and waits until it has.
+// forkGenerations bounds the fork-loop program: at most this many processes.
+const forkGenerations = 30
+
 func launchSelf(t *testing.T, mode string) (*execBackend, supervisor.Launch) {
 	t.Helper()
 	exe, err := os.Executable()

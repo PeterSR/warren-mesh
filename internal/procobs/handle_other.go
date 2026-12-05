@@ -26,3 +26,18 @@ func (h *Handle) Signal(syscall.Signal) error { return ErrUnsupported }
 func (h *Handle) Close() error                { return nil }
 func (h *Handle) environ() ([]byte, error)    { return nil, ErrUnsupported }
 func (h *Handle) imageSum() (string, error)   { return "", ErrUnsupported }
+
+// Member is one process of a tree: its pid and start identity.
+type Member struct {
+	PID   int
+	Start string
+}
+
+// Snapshot is unavailable on this platform.
+type Snapshot struct{}
+
+// Below lists nothing: Tree is unsupported here.
+func (Snapshot) Below(int) []Member { return nil }
+
+// Tree is unsupported on this platform.
+func Tree() (Snapshot, error) { return Snapshot{}, ErrUnsupported }

@@ -220,6 +220,21 @@ The rules behind it:
   only while its leader has not exited, which keeps the id from being
   anyone else's.
 
+The exec backend's reach has a limit. A stop ends the program's process
+group and the descendants it tracked while the program ran (children that
+left the group, in a session of their own, are found by walking the process
+tree). A program that daemonises before the stop, so that its child is
+reparented away from the tree, escapes the exec backend: nothing ties that
+process to the launch any more. The systemd backend does not have this limit,
+because the launch's cgroup holds every process that descends from it, however
+it detached.
+
+A second limit applies when the program has already exited before the stop: a
+child still in its group that cleared its environment and does not hold the
+log pipe cannot be proven to be the launch's, so it survives the stop (for
+example `env -i cmd >/dev/null 2>&1 & exit`). The systemd backend's cgroup
+covers this case.
+
 The first-party plugins adopt a launch only after checking its recorded
 identity. `warren-systemd` uses user units named per mesh, Program, instance,
 and nonce. `warren-exec` uses process groups and validates the recorded
