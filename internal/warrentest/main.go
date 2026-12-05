@@ -89,7 +89,13 @@ func Main(m *testing.M, opts ...MainOption) {
 	if code, done := enter(&cfg); done {
 		os.Exit(code)
 	}
-	os.Exit(finishScope(m.Run()))
+	cleanup := func() {}
+	if wantsScope(&cfg) {
+		cleanup = exportDiskTemp()
+	}
+	code := m.Run()
+	cleanup()
+	os.Exit(finishScope(code))
 }
 
 // mainRan is set once Main has run: Self refuses to start children before,
