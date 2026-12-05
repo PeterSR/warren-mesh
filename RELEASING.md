@@ -109,7 +109,7 @@ environment's secrets.
 2. Set `Release` in `sdk/version/version.go` to the new version's `X.Y.Z`, never with a pre-release.
    The release build stamps `channel=release` and, from the tag, the pre-release (`prerelease=rc.1`
    for `v0.1.0-rc.1`), so the binaries report the tag without its `v`. Any other build reports
-   `X.Y.Z-dev.g<commit>`, which sorts below every candidate and the release. The workflow fails the
+   `X.Y.Z-dev.<commit time as YYYYMMDDHHMMSS>.g<hash7>` (`.dirty` before the hash for a modified tree), which sorts below every candidate and the release. The workflow fails the
    release when the stamped version differs from the tag without its `v`.
 3. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a new empty
    `## [Unreleased]` above it, and add or update the version links at the bottom. The release

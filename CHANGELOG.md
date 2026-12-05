@@ -17,7 +17,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Version strings: release builds report the tag (for example `0.1.1`), and every other build reports a pre-release that sorts below it, such as `0.1.1-dev.g1a2b3c4` (`.dirty` for a modified tree). Snapshot and other non-release builds report a development version too. A development build looks named presets up in the release it works towards and says so when that is not published; set `WARREN_PRESET_DIR` or pass a preset file.
+- Version strings: release builds report the tag (for example `0.1.1`), and every other build reports a pre-release that sorts below it, such as `0.1.1-dev.20261205170804.g1a2b3c4` (the commit time, then the short hash, with `.dirty` before the hash for a modified tree). Snapshot and other non-release builds report a development version too. A development build looks named presets up in the release it works towards and says so when that is not published; set `WARREN_PRESET_DIR` or pass a preset file.
 
 ### Fixed
 

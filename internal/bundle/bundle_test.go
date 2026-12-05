@@ -451,7 +451,7 @@ func TestCheckProgramScripts(t *testing.T) {
 // A development build (a pre-release of the release it works towards) can be
 // moved to that release, and a development build is below it.
 func TestCoreVersionWithDevBuild(t *testing.T) {
-	dev := "0.1.1-dev.g0123456"
+	dev := "0.1.1-dev.20261205170804.g0123456"
 	for _, v := range []string{"0.1.1", "0.1.2", dev} {
 		if err := CheckCoreVersion(v, dev); err != nil {
 			t.Fatalf("%s over %s: %v", v, dev, err)

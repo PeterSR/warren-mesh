@@ -36,7 +36,7 @@ func TestCompose(t *testing.T) {
 		// the revision: that build is not the release.
 		{"build of the tagged commit", "dev", "", tagged(rev, when), "0.1.1-dev.20261205170804.g0123456"},
 		{"module version without vcs", "dev", "", tagged(), "0.1.1"},
-		{"dev with commit", "dev", "", info(rev), "0.1.1-dev.g0123456"},
+		{"dev with commit", "dev", "", info(rev), "0.1.1-dev.0.g0123456"},
 		{"dev with commit time", "dev", "", info(rev, when), "0.1.1-dev.20261205170804.g0123456"},
 		{"dev dirty", "dev", "", info(rev, when, debug.BuildSetting{Key: "vcs.modified", Value: "true"}), "0.1.1-dev.20261205170804.dirty.g0123456"},
 		{"dev without vcs", "dev", "", info(), "0.1.1-dev"},
@@ -75,6 +75,11 @@ func TestDevVersionOrders(t *testing.T) {
 		}
 		return compose(Release, "dev", "", info(set...))
 	}
+	// A build with no commit time sorts below every timed one.
+	untimed := compose(Release, "dev", "", info(debug.BuildSetting{Key: "vcs.revision", Value: "ffffffffff"}))
+	if c, err := semver.CompareStrings(untimed, at("0000001bbbb", "2026-12-05T11:00:00Z", false)); err != nil || c != -1 {
+		t.Errorf("an untimed dev build is not below a timed one: %d %v", c, err)
+	}
 	older := at("f000000aaaa", "2026-12-05T10:00:00Z", false)
 	newer := at("0000001bbbb", "2026-12-05T11:00:00Z", false)
 	for _, c := range []struct {
@@ -108,7 +113,7 @@ func TestTestBuildIsDev(t *testing.T) {
 // in the exact version of a release build, candidates included.
 func TestPublished(t *testing.T) {
 	for _, c := range []struct{ version, channel, want string }{
-		{"0.1.1-dev.g0123456", "dev", "0.1.1"},
+		{"0.1.1-dev.20261205170804.g0123456", "dev", "0.1.1"},
 		{"0.1.1", "dev", "0.1.1"},
 		{"0.1.1", "release", "0.1.1"},
 		{"0.1.1-rc.1", "release", "0.1.1-rc.1"},

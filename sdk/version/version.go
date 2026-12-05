@@ -28,7 +28,8 @@ var prerelease = ""
 
 // Version is the version a binary reports. A release build says Release, plus
 // "-" and the pre-release for a candidate. Any other build is older than all
-// of those and says so, for example 0.1.1-dev.g1a2b3c4: "dev" sorts before
+// of those and says so, for example 0.1.1-dev.20261205170804.g1a2b3c4 (the commit time, then the
+// short hash, with .dirty before the hash for a modified tree): "dev" sorts before
 // "rc", and the suffix is a semver pre-release (no build metadata, which
 // bundle and preset versions refuse). A binary installed with `go install
 // module@v0.1.1` is that release.
@@ -85,9 +86,13 @@ func compose(release, channel, pre string, read func() (*debug.BuildInfo, bool))
 	// all-digit short hash from being a numeric identifier, which semver
 	// forbids a leading zero in. A modified tree puts "dirty" before the hash,
 	// so it sorts below the clean build of its commit, never above it.
+	// Without a commit time the identifier is 0, which sorts below any timed
+	// build (a number sorts by value, and a time has 14 digits).
+	stamp := "0"
 	if t, err := time.Parse(time.RFC3339, when); err == nil {
-		v += "." + t.UTC().Format("20060102150405")
+		stamp = t.UTC().Format("20060102150405")
 	}
+	v += "." + stamp
 	if dirty {
 		v += ".dirty"
 	}
