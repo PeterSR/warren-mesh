@@ -619,6 +619,7 @@ func TestLearnedRouteWithAnotherKeyIsDropped(t *testing.T) {
 	// The address b gave now belongs to another node.
 	d := startNode(t, ctx, "other")
 	waitLink(t, d)
+	a.learnMu.Lock() // as every writer of the list does: a dial's write-back would undo this
 	a.mu.Lock()
 	for i := range a.learned {
 		if a.learned[i].Name == "server" {
@@ -626,6 +627,7 @@ func TestLearnedRouteWithAnotherKeyIsDropped(t *testing.T) {
 		}
 	}
 	a.mu.Unlock()
+	a.learnMu.Unlock()
 	a.setRoutes("tcp", nil)
 	a.mu.Lock()
 	st := a.routes[routeKey{"tcp", d.link.Address()}]
@@ -737,6 +739,8 @@ func TestLearnedRoutesLoadTolerantly(t *testing.T) {
 // moveLearned points the learned route of the node called name at address and
 // makes the table claim that key answered there, as if it had earlier.
 func moveLearned(a *tnode, name, address, key string) routeKey {
+	a.learnMu.Lock() // as every writer of the list does: a dial's write-back would undo this
+	defer a.learnMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for i := range a.learned {
@@ -1038,9 +1042,11 @@ func TestStaleEntryDoesNotBlockANewJoiner(t *testing.T) {
 	a, _, _ := joinedTrio(t, ctx)
 	e := startNode(t, ctx, "extra")
 	waitLink(t, e)
+	a.learnMu.Lock()
 	a.mu.Lock()
 	a.learned = append(a.learned, learnedRoute{Link: "tcp", Address: e.link.Address(), Key: "ed25519:ghost", Name: "ghost"})
 	a.mu.Unlock()
+	a.learnMu.Unlock()
 	code, err := a.Invite("", "tcp", time.Minute)
 	if err != nil {
 		t.Fatal(err)
