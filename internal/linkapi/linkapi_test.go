@@ -752,6 +752,20 @@ func TestDescriptorOnAnHTTPRequestIsDiscarded(t *testing.T) {
 	})
 }
 
+// refusalTolerant is a test whose reports of a write that Warren's refusal
+// beat (a broken pipe, a reset) are not failures.
+type refusalTolerant struct{ testing.TB }
+
+func (r refusalTolerant) Error(args ...any) {
+	r.Helper()
+	if len(args) == 1 {
+		if err, ok := args[0].(error); ok && (errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)) {
+			return
+		}
+	}
+	r.TB.Error(args...)
+}
+
 // An incoming offer that Warren confirmed and the plugin then breaks ends
 // the channel, frees its handshake slot and keeps no socket.
 func TestIncomingHandOverRefused(t *testing.T) {
@@ -759,9 +773,16 @@ func TestIncomingHandOverRefused(t *testing.T) {
 	// Warren has refused. A sentinel travels with the descriptors that are
 	// refused, and must be gone from this process afterwards: Warren keeps
 	// no socket it refuses.
+	// attach is the plugin's write. Warren may refuse and close before the
+	// write lands (the wait is short, a loaded machine can outrun it), and
+	// then the write fails with a broken pipe or a reset: that is a refusal
+	// too, and the checks after the do step are what assert it.
+	attach := func(t *testing.T, c net.Conn, conns ...syscall.Conn) {
+		testfd.Attach(refusalTolerant{t}, c, "S", conns...)
+	}
 	two := func(t *testing.T, p *plugin, sent *testfd.Sentinel) func(*testing.T) {
 		a, _ := tcpPairFor(t)
-		testfd.Attach(t, p.c, "S", a.(*net.TCPConn), sent.File)
+		attach(t, p.c, a.(*net.TCPConn), sent.File)
 		return nil
 	}
 	listener := func(t *testing.T, p *plugin, _ *testfd.Sentinel) func(*testing.T) {
@@ -771,7 +792,7 @@ func TestIncomingHandOverRefused(t *testing.T) {
 		}
 		t.Cleanup(func() { ln.Close() })
 		id := testfd.IDOf(t, ln.(*net.TCPListener))
-		testfd.Attach(t, p.c, "S", ln.(*net.TCPListener))
+		attach(t, p.c, ln.(*net.TCPListener))
 		return func(t *testing.T) {
 			// Only the test's own descriptor for the listener is left.
 			if fds := testfd.Snapshot(t).Referring(id); len(fds) != 1 {
@@ -786,7 +807,7 @@ func TestIncomingHandOverRefused(t *testing.T) {
 		{"two descriptors", two},
 		{"a listener", listener},
 		{"no descriptor", func(t *testing.T, p *plugin, _ *testfd.Sentinel) func(*testing.T) {
-			testfd.Attach(t, p.c, "S")
+			attach(t, p.c)
 			return nil
 		}},
 		{"never answers", func(t *testing.T, p *plugin, _ *testfd.Sentinel) func(*testing.T) { return nil }},

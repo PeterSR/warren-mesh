@@ -46,7 +46,10 @@ func leakedAfter(before map[string]string) []string {
 		if _, old := before[id]; old {
 			continue
 		}
-		frames, _, _ := strings.Cut(block, "created by") // a test's own goroutines are not the daemon's
+		frames, creator, _ := strings.Cut(block, "created by")
+		if strings.Contains(creator, "_test.go") {
+			continue // the test's own goroutines (still unwinding after their Done) are not the daemon's
+		}
 		for _, pkg := range []string{"internal/daemon.", "internal/mesh.", "internal/peer."} {
 			if strings.Contains(frames, "warren-mesh/"+pkg) {
 				out = append(out, block)
