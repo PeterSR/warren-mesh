@@ -18,7 +18,7 @@ import (
 // reserved for them, for as long as the sender likes.
 //
 // So nothing here depends on the flag. Every system call made for Read and
-// Write carries MSG_DONTWAIT, which makes that one call non-blocking
+// Write carries MSG_DONTWAIT (on macOS also MSG_NBIO, see msgSendNoWait), which makes that one call non-blocking
 // whatever the description's flags are, and a would-block is handed back to
 // Go's poller, which waits for readiness with the connection's deadlines and
 // Close acting on it, as on any net.Conn. No call can block in the kernel,
@@ -122,7 +122,7 @@ func recvDontWait(fd int, p []byte) (int, error) {
 // would-block comes back as EAGAIN.
 func sendDontWait(fd int, p []byte) (int, error) {
 	for {
-		n, err := syscall.SendmsgN(fd, p, nil, nil, syscall.MSG_DONTWAIT|msgNoSignal)
+		n, err := syscall.SendmsgN(fd, p, nil, nil, msgSendNoWait|msgNoSignal)
 		if err != syscall.EINTR {
 			return n, err
 		}
