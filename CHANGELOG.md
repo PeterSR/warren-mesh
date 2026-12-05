@@ -15,6 +15,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `process.Handle` in the supervisor SDK, a handle on one process that never refers to another that took its pid.
 - A link plugin built on `sdk/link` hands Warren the TCP connection of each channel (`X-Warren-Hand-Over`) instead of copying every byte between it and Warren, which saves about a quarter of Warren's CPU per byte on a one-CPU machine and nearly doubles stream throughput on a multi-core one. The socket moves in a fixed exchange after the HTTP message that confirms it (Warren asks with one byte, the plugin answers with one byte that carries the socket, Warren acknowledges), and a descriptor attached to anything else is discarded. A plugin or Warren of an older version, and the ssh link's dialed channels, keep copying ([link API](docs/link-api.md#handing-over-the-connection)).
 
+### Changed
+
+- `client.Dial` and the streams `client.Listen` hands out, like the admission plugin's session connection, are now backed by an internal connection type that has exactly one owner, instead of a bare `*net.UnixConn` or a wrapper that appeared only when bytes were buffered. They are still `net.Conn`s and `client.CloseWrite` still half-closes them. A program that type-asserted a stream to `*net.UnixConn` no longer gets it; that held only when no bytes were buffered behind the handshake, so it was never promised. `client.Dial` also checks that Warren switched to `warren-stream`, and a refusal with no error code carries the HTTP status text as its `Code`.
+
 ### Fixed
 
 - `warren-systemd` no longer runs `systemctl --user show` for every launch several times a second, which kept the user manager at 20 to 28% of a CPU on an idle node. It watches a running unit's main process through a handle and asks systemd only once that process has exited.
