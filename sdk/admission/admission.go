@@ -7,7 +7,6 @@
 package admission
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -25,6 +24,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/h2c"
 	"github.com/warren-mesh/warren-mesh/internal/own"
+	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 )
 
 // Socket is the file name of the admission socket in a program directory.
@@ -158,11 +158,6 @@ func (p *Plugin) Serve(ctx context.Context) (bool, error) {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer conn.CloseUnlessKept()
-	// A long-lived watch on the session, not a step: the context ending
-	// wakes the blocked checks request, and the deferred close above frees
-	// the connection.
-	stop := context.AfterFunc(sctx, conn.Interrupt) // own:ok the session's lifetime watch, interrupt only
-	defer stop()
 	s := Session{ID: hdr.Get("X-Warren-Admission-Session"), Node: hdr.Get("X-Warren-Node"), NodeKey: hdr.Get("X-Warren-Node-Key")}
 	if c := hdr.Get("X-Warren-Admission-Config"); c != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(c)
@@ -243,8 +238,7 @@ func handshake(ctx context.Context, sock string, body []byte) (*own.Conn, http.H
 		if _, err := c.Write(body); err != nil {
 			return err
 		}
-		br := bufio.NewReader(c)
-		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
+		resp, br, err := upgrade.ReadResponse(c, &http.Request{Method: http.MethodPost})
 		if err != nil {
 			return err
 		}
