@@ -20,16 +20,29 @@ func TestHoistGlobalFlags(t *testing.T) {
 		{[]string{"--state-dir", "/s", "--runtime-dir=/r", "logs", "-f", "web"}, []string{"logs", "-f", "web", "--state-dir", "/s", "--runtime-dir=/r"}},
 		{[]string{"--help"}, []string{"--help"}},
 		{[]string{"--mesh", "x"}, []string{"--mesh", "x"}},
-		{[]string{"--mesh"}, []string{"--mesh"}},
-		{[]string{"--debug", "status"}, []string{"--debug", "status"}},
+		{[]string{"--mesh", "x", "--debug", "status"}, []string{"status", "--mesh", "x", "--debug"}},
+		{[]string{"--mesh", "a", "status", "--mesh", "a"}, []string{"status", "--mesh", "a", "--mesh", "a"}},
 	} {
-		if got := hoistGlobalFlags(c.in); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%v: got %v, want %v", c.in, got, c.want)
+		if got, err := hoistGlobalFlags(c.in); err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%v: got %v (%v), want %v", c.in, got, err, c.want)
 		}
 	}
 }
 
 // The mesh flag works before the command as it does after it.
+func TestHoistGlobalFlagsErrors(t *testing.T) {
+	for _, in := range [][]string{
+		{"--mesh"},
+		{"--bogus", "status"},
+		{"--mesh", "a", "status", "--mesh", "b"},
+		{"--mesh=a", "status", "--mesh", "b"},
+	} {
+		if got, err := hoistGlobalFlags(in); err == nil {
+			t.Errorf("%v: no error, got %v", in, got)
+		}
+	}
+}
+
 func TestMeshFlagBeforeCommand(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "warren")
 	if runtime.GOOS == "windows" {

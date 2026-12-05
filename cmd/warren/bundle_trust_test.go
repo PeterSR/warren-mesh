@@ -39,8 +39,19 @@ func TestBundleHonoursTrustKey(t *testing.T) {
 	flags := func(trust ...string) offlineFlags {
 		return offlineFlags{out: filepath.Join(t.TempDir(), "preset.tar.gz"), trust: trust, store: &artifact.Store{Dir: lib(t)}}
 	}
-	if _, _, _, err := buildBundle(flags(), dir); err == nil || !strings.Contains(err.Error(), "no trusted key") {
+	refused := flags()
+	if _, _, _, err := buildBundle(refused, dir); err == nil || !strings.Contains(err.Error(), "no trusted key") {
 		t.Fatalf("a bundle signed by an unknown key was accepted: %v", err)
+	}
+	// Nothing of a refused bundle is left behind.
+	if _, err := os.Lstat(refused.out); !os.IsNotExist(err) {
+		t.Fatalf("the refused archive was written: %v", err)
+	}
+	if _, err := os.Lstat(refused.out + ".partial"); !os.IsNotExist(err) {
+		t.Fatalf("the partial archive stayed: %v", err)
+	}
+	if ents, _ := os.ReadDir(refused.store.Dir); len(ents) != 0 {
+		t.Fatalf("a refused bundle was stored: %v", ents)
 	}
 	_, _, b, err := buildBundle(flags(key.String()), dir)
 	if err != nil {

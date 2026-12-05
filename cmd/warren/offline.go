@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -92,14 +94,23 @@ func buildBundle(f offlineFlags, dir string) (out, hash string, b *bundle.Bundle
 	if err != nil {
 		return "", "", nil, err
 	}
-	if err := os.WriteFile(out, buf.Bytes(), 0o644); err != nil {
+	// Verify a temporary copy first: a bundle that is refused is neither
+	// left at out nor stored.
+	sum := sha256.Sum256(buf.Bytes())
+	tmp := out + ".partial"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+		return "", "", nil, err
+	}
+	b, err = bundle.Read(tmp, bundle.Options{SHA256: hex.EncodeToString(sum[:]), Trust: trust})
+	if err != nil {
+		os.Remove(tmp)
+		return "", "", nil, err
+	}
+	if err := os.Rename(tmp, out); err != nil {
+		os.Remove(tmp)
 		return "", "", nil, err
 	}
 	hash, _, err = f.store.PutFile(out)
-	if err != nil {
-		return "", "", nil, err
-	}
-	b, err = bundle.Read(out, bundle.Options{SHA256: hash, Trust: trust})
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -163,7 +174,7 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 		if len(pos) == 0 && f.want.Name != "" && f.want.Platform != "" && f.artifacts != "" && f.key != "" {
 			v := f.want.Version
 			if v == "" {
-				v = version.Release
+				v = version.Published
 			}
 			yaml, err := preset.Build(f.want.Name, f.want.Platform, v, f.artifacts)
 			if err != nil {

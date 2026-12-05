@@ -214,45 +214,95 @@ func pickMesh(flagValue, stateBase string) (string, error) {
 }
 
 // globalFlags are the flags that may stand before the command as well as
-// after it. All take a value.
-var globalFlags = map[string]bool{"mesh": true, "node": true, "runtime-dir": true, "state-dir": true}
+// after it. Those with a value are in globalValueFlags, the rest are booleans.
+var (
+	globalValueFlags = map[string]bool{"mesh": true, "node": true, "runtime-dir": true, "state-dir": true}
+	globalBoolFlags  = map[string]bool{"debug": true}
+)
 
 // hoistGlobalFlags moves the global flags that precede the command behind it
-// (`warren --mesh x status` is `warren status --mesh x`). Anything else
-// leading, such as -h, is left for the command word to be recognised.
-func hoistGlobalFlags(args []string) []string {
+// (`warren --mesh x status` is `warren status --mesh x`). A value given both
+// before and after the command must agree. Another flag before the command is
+// an error, except -h and --help, which are left for the command word.
+func hoistGlobalFlags(args []string) ([]string, error) {
 	var lead []string
 	i := 0
 	for i < len(args) {
-		name := strings.TrimLeft(args[i], "-")
-		if len(name) == len(args[i]) || len(args[i])-len(name) > 2 {
+		arg := args[i]
+		name := strings.TrimLeft(arg, "-")
+		if len(name) == len(arg) || len(arg)-len(name) > 2 || name == "" {
 			break
+		}
+		if name == "h" || name == "help" {
+			return args, nil
 		}
 		name, _, hasValue := strings.Cut(name, "=")
-		if !globalFlags[name] {
-			break
-		}
-		if hasValue {
-			lead = append(lead, args[i])
+		switch {
+		case globalBoolFlags[name]:
+			lead = append(lead, arg)
 			i++
-			continue
+		case globalValueFlags[name] && hasValue:
+			lead = append(lead, arg)
+			i++
+		case globalValueFlags[name] && i+1 < len(args):
+			lead = append(lead, arg, args[i+1])
+			i += 2
+		case globalValueFlags[name]:
+			return nil, fmt.Errorf("flag %s needs a value", arg)
+		default:
+			return nil, fmt.Errorf("flag %s comes before the command; only --mesh, --node, --runtime-dir, --state-dir and --debug may, put it after the command", arg)
 		}
-		if i+1 >= len(args) {
-			break
-		}
-		lead = append(lead, args[i], args[i+1])
-		i += 2
 	}
 	if len(lead) == 0 || i >= len(args) {
-		return args
+		return args, nil
 	}
-	out := []string{args[i]}
-	out = append(out, args[i+1:]...)
-	return append(out, lead...)
+	rest := args[i+1:]
+	if err := checkSameGlobals(lead, rest); err != nil {
+		return nil, err
+	}
+	out := append([]string{args[i]}, rest...)
+	return append(out, lead...), nil
+}
+
+// globalValues reads the value-taking global flags out of args (stopping at
+// nothing: a later positional equal to a flag name is not a case worth
+// supporting).
+func globalValues(args []string) map[string]string {
+	vals := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		name := strings.TrimLeft(args[i], "-")
+		if len(name) == len(args[i]) || len(args[i])-len(name) > 2 {
+			continue
+		}
+		name, v, hasValue := strings.Cut(name, "=")
+		if !globalValueFlags[name] {
+			continue
+		}
+		if !hasValue && i+1 < len(args) {
+			v = args[i+1]
+			i++
+		}
+		vals[name] = v
+	}
+	return vals
+}
+
+func checkSameGlobals(lead, rest []string) error {
+	after := globalValues(rest)
+	for name, v := range globalValues(lead) {
+		if w, ok := after[name]; ok && w != v {
+			return fmt.Errorf("--%s is given twice, before the command as %q and after it as %q", name, v, w)
+		}
+	}
+	return nil
 }
 
 func main() {
-	argv := hoistGlobalFlags(os.Args[1:])
+	argv, err := hoistGlobalFlags(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(termErr(), "warren:", err)
+		os.Exit(2)
+	}
 	if len(argv) < 1 {
 		usage(termErr())
 		os.Exit(2)
