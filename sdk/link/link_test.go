@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/handover"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testfd"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
@@ -234,7 +235,7 @@ func TestConnectCopiesWhenWarrenDoesNotAsk(t *testing.T) {
 }
 
 // confirmAll answers a channel request as a Warren that takes the hand over.
-func confirmAll(net.Conn, *bufio.Reader) http.Header {
+func confirmAll(*own.Conn) http.Header {
 	return http.Header{handover.Header: {handover.Value}}
 }
 
@@ -246,11 +247,11 @@ func warrenSide(t *testing.T, confirm bool, steps func(c net.Conn) error) (sock 
 	ln := unixListener(t)
 	result = make(chan error, 1)
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		extra := func(net.Conn, *bufio.Reader) http.Header { return nil }
+		extra := func(*own.Conn) http.Header { return nil }
 		if confirm {
 			extra = confirmAll
 		}
-		c, err := upgrade.AcceptWith(w, r, "warren-channel", extra)
+		c, err := upgrade.AcceptConn(w, r, "warren-channel", extra)
 		if err != nil {
 			result <- err
 			return

@@ -1,17 +1,22 @@
 package upgrade
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/conntest"
+	"github.com/warren-mesh/warren-mesh/internal/httpx"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )
 
@@ -232,4 +237,134 @@ func TestDialBoundsResponseHeaders(t *testing.T) {
 			}
 		})
 	}
+}
+
+// AcceptConn and DialConn put back what they read past the message, so the
+// first Read of the connection returns it.
+func TestAcceptConnAndDialConnKeepBufferedBytes(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := AcceptConn(w, r, "x-proto", func(c *own.Conn) http.Header {
+			return http.Header{"X-Buffered": {strconv.Itoa(c.Buffered())}}
+		})
+		if err != nil {
+			got <- err.Error()
+			return
+		}
+		defer c.Close()
+		// What the server sends with the 101 reaches the client in the same
+		// segment as the answer.
+		_, _ = c.Write([]byte("from the server"))
+		b := make([]byte, len("from the client"))
+		if _, err := io.ReadFull(c, b); err != nil {
+			got <- err.Error()
+			return
+		}
+		got <- string(b)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := own.Wrap(raw)
+	defer c.Close()
+	// The client's first bytes follow the request in one write, so the server
+	// holds them past it.
+	req := "GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: x-proto\r\n\r\nfrom the client"
+	if _, err := io.WriteString(raw, req); err != nil {
+		t.Fatal(err)
+	}
+	resp, br, err := ReadResponse(c, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols || resp.Header.Get("X-Buffered") == "" {
+		t.Fatalf("answer %d, headers %v", resp.StatusCode, resp.Header)
+	}
+	c.Unread(br)
+	b := make([]byte, len("from the server"))
+	if _, err := io.ReadFull(c, b); err != nil || string(b) != "from the server" {
+		t.Fatalf("client read %q, %v", b, err)
+	}
+	if v, _ := testwait.Recv(t, got, "the server to read"); v != "from the client" {
+		t.Fatalf("server read %q", v)
+	}
+}
+
+func TestDialConnReadsTheAnswerAndPutsBackWhatFollows(t *testing.T) {
+	a, b := conntest.SocketPair(t)
+	go func() {
+		_, _ = io.WriteString(b, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x-proto\r\n\r\nrest")
+	}()
+	c := own.Wrap(a)
+	t.Cleanup(func() { _ = c.Close() })
+	req, _ := http.NewRequest("GET", "http://warren/", nil)
+	resp, err := DialConn(c, req, "x-proto")
+	if err != nil || resp.StatusCode != 101 {
+		t.Fatalf("DialConn = %v, %v", resp, err)
+	}
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != "rest" {
+		t.Fatalf("read %q, %v", got, err)
+	}
+}
+
+func TestDialConnRefusalIsAnError(t *testing.T) {
+	a, b := conntest.SocketPair(t)
+	go func() {
+		_, _ = io.WriteString(b, "HTTP/1.1 429 Too Many Requests\r\nX-Warren-Error: busy\r\nContent-Length: 0\r\n\r\n")
+	}()
+	c := own.Wrap(a)
+	t.Cleanup(func() { _ = c.Close() })
+	req, _ := http.NewRequest("GET", "http://warren/", nil)
+	if _, err := DialConn(c, req, "x-proto"); !IsCode(err, "busy") {
+		t.Fatalf("DialConn = %v, want the busy refusal", err)
+	}
+}
+
+// A server that serves one connection with httpx.ServeOne holds it as an
+// *own.Conn, so a hijack gets that handle, not a second owner.
+func TestAcceptConnOfAHijackedOwnConn(t *testing.T) {
+	mine, far := conntest.SocketPair(t)
+	c := own.Wrap(mine)
+	accepted := make(chan *own.Conn, 1)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		oc, err := AcceptConn(w, r, "x-proto", nil)
+		if err != nil {
+			t.Error(err)
+			close(accepted)
+			return
+		}
+		accepted <- oc
+	})
+	served := make(chan error, 1)
+	go func() { served <- httpx.ServeOne(context.Background(), &http.Server{Handler: h}, c) }()
+	if _, err := io.WriteString(far, "GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: x-proto\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	oc, _ := testwait.Recv(t, accepted, "the accept")
+	if oc != c {
+		t.Fatalf("AcceptConn returned a different handle than the server's")
+	}
+	_ = oc.Close()
+	testwait.Recv(t, served, "ServeOne to end")
+}
+
+// CloseWrite falls back to Close for a connection that cannot half close,
+// also when it is an *own.Conn that says so with ErrUnsupported.
+func TestCloseWriteFallsBackToClose(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	c := own.Wrap(a)
+	if err := CloseWrite(c); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Closed(t, c.Done(), "the connection to be closed")
 }
