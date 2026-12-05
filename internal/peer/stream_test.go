@@ -30,12 +30,12 @@ func TestRevokedMembersStreamsAreInterruptedInBothDirections(t *testing.T) {
 	must(t, a.n.SetPolicy(true, false))
 	must(t, b.n.SetPolicy(true, false))
 	taken := make(chan *own.Conn, 2)
-	handler := func(_ context.Context, _ string, _ *http.Request, c net.Conn) {
+	handler := func(_ context.Context, _ string, _ *http.Request, c *own.Conn) {
 		if err := AcceptStream(c); err != nil {
 			_ = c.Close()
 			return
 		}
-		taken <- c.(*own.Conn)
+		taken <- c
 	}
 	a.n.SetStreamHandler(handler)
 	b.n.SetStreamHandler(handler)
@@ -119,12 +119,12 @@ func TestAStreamFromAMemberLearnedByTheOpenIsNotInterrupted(t *testing.T) {
 	}
 	must(t, a.n.SetPolicy(true, false))
 	taken := make(chan *own.Conn, 1)
-	a.n.SetStreamHandler(func(_ context.Context, _ string, _ *http.Request, c net.Conn) {
+	a.n.SetStreamHandler(func(_ context.Context, _ string, _ *http.Request, c *own.Conn) {
 		if err := AcceptStream(c); err != nil {
 			_ = c.Close()
 			return
 		}
-		taken <- c.(*own.Conn)
+		taken <- c
 	})
 	out, err := g.n.OpenStream(g.ctx, h, a.name, a.fp(), nil)
 	must(t, err)

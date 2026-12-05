@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net"
 	"net/http"
 	"slices"
 	"time"
@@ -22,7 +20,7 @@ const StreamProtocol = "warren-stream"
 
 // StreamHandler takes a stream channel an active member opened to this node.
 // It owns c and answers with AcceptStream or RefuseStream.
-type StreamHandler func(ctx context.Context, key string, req *http.Request, c net.Conn)
+type StreamHandler func(ctx context.Context, key string, req *http.Request, c *own.Conn)
 
 // SetStreamHandler sets who takes stream opens (the service layer).
 func (n *Node) SetStreamHandler(h StreamHandler) {
@@ -70,25 +68,21 @@ func (n *Node) Identify(ctx context.Context, link Link, address string) (string,
 	return key, err
 }
 
-// AcceptStream writes the 101 that turns a stream channel into the stream.
-// The connection must be the *own.Conn the stream handler was given; any
-// other connection is an error, and the caller keeps owning it.
-func AcceptStream(c net.Conn) error {
-	oc, ok := c.(*own.Conn)
-	if !ok {
-		return fmt.Errorf("peer: AcceptStream of a %T, not the handler's *own.Conn", c)
-	}
-	return oc.Step(context.Background(), handshakeTimeout, func() error {
-		_, err := oc.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + StreamProtocol + "\r\n\r\n"))
+// AcceptStream writes the 101 that turns a stream channel into the stream. c
+// is the connection the stream handler was given.
+func AcceptStream(c *own.Conn) error {
+	return c.Step(context.Background(), handshakeTimeout, func() error {
+		_, err := c.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + StreamProtocol + "\r\n\r\n"))
 		return err
 	})
 }
 
-// RefuseStream answers a stream channel with an error and closes it.
-func RefuseStream(c net.Conn, status int, code, detail string) {
-	_ = c.SetWriteDeadline(time.Now().Add(handshakeTimeout))
-	_ = refuse(c, status, code, errors.New(detail))
-	_ = c.Close()
+// RefuseStream answers a stream channel with an error. It does not close it:
+// the handler's deferred CloseUnlessKept does.
+func RefuseStream(c *own.Conn, status int, code, detail string) {
+	_ = c.Step(context.Background(), handshakeTimeout, func() error {
+		return refuse(c, status, code, errors.New(detail))
+	})
 }
 
 // guard interrupts a stream when its peer stops being an active member or
@@ -158,7 +152,7 @@ func (n *Node) answerStream(ctx context.Context, c *own.Conn, key string, o open
 // OpenStream opens a new channel to an active member on a direct route and
 // sends a stream open carrying hdr. On 101 the connection is the stream.
 // Failures the other node reported come back as *upgrade.Error.
-func (n *Node) OpenStream(ctx context.Context, link Link, address, expected string, hdr http.Header) (net.Conn, error) {
+func (n *Node) OpenStream(ctx context.Context, link Link, address, expected string, hdr http.Header) (*own.Conn, error) {
 	mesh, chain, err := n.engine.Proof(n.engine.Self())
 	if err != nil {
 		return nil, err

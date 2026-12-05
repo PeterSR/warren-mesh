@@ -167,6 +167,13 @@ type inbound struct {
 // and runs h; with refuse set it answers that status instead.
 func serveIn(t testing.TB, n *tnode, id string, h func(in inbound, c net.Conn)) {
 	t.Helper()
+	serveInRaw(t, n, id, func(in inbound, _, c net.Conn) { h(in, c) })
+}
+
+// serveInRaw is serveIn whose handler also gets the accepted socket itself,
+// for a test that acts on the descriptor.
+func serveInRaw(t testing.TB, n *tnode, id string, h func(in inbound, raw, c net.Conn)) {
+	t.Helper()
 	ln, err := net.Listen("unix", filepath.Join(n.dir(id), Instance, "in.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +193,7 @@ func serveIn(t testing.TB, n *tnode, id string, h func(in inbound, c net.Conn)) 
 					return
 				}
 				fmt.Fprint(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n")
-				h(inbound{req.Header.Get(HeaderFrom), req.Header.Get(HeaderTo), req.Header.Get(HeaderProtocol), req.Header.Get(HeaderStream), req.Header.Get(HeaderCallerKey), req.Header.Get(HeaderVerified)}, upgrade.Wrap(c, br))
+				h(inbound{req.Header.Get(HeaderFrom), req.Header.Get(HeaderTo), req.Header.Get(HeaderProtocol), req.Header.Get(HeaderStream), req.Header.Get(HeaderCallerKey), req.Header.Get(HeaderVerified)}, c, upgrade.Wrap(c, br))
 			}()
 		}
 	}()
