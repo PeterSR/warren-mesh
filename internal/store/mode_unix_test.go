@@ -5,6 +5,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -38,6 +39,8 @@ func requirePrivate(t *testing.T, dir string, want ...string) {
 // The database and its -wal and -shm are private on a new store, whatever
 // the umask, and an install made with wider modes is tightened when opened.
 func TestStateFilesArePrivate(t *testing.T) {
+	// The modes must not depend on the umask of whoever runs the test.
+	defer syscall.Umask(syscall.Umask(0o022))
 	e := newEnv(t)
 	s := e.open()
 	commitOwn(t, s, e.key, e.prog("bench", mustSeq(t, s), "/bin/a"), "first")
@@ -72,4 +75,32 @@ func TestStateFilesArePrivate(t *testing.T) {
 	}
 	defer s2.Close()
 	requirePrivate(t, e.dir, "warren.db")
+}
+
+// A snapshot is a copy of the database: private too, whatever the umask,
+// and one an earlier version left wide is tightened when the store opens.
+func TestSnapshotsArePrivate(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0o022))
+	e := newEnv(t)
+	s := e.open()
+	commitOwn(t, s, e.key, e.prog("bench", mustSeq(t, s), "/bin/a"), "first")
+	sn, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapDir := filepath.Join(e.dir, "snapshots")
+	requirePrivate(t, snapDir, filepath.Base(sn.Path))
+	if err := os.Chmod(filepath.Join(snapDir, filepath.Base(sn.Path)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(snapDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.lock.Close()
+	s2, err := e.openErr()
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	requirePrivate(t, snapDir, filepath.Base(sn.Path))
 }

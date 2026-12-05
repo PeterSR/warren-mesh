@@ -165,6 +165,18 @@ func Open(dir string, opts Options) (*Store, error) {
 		s.teardown()
 		return nil, err
 	}
+	// Snapshots are copies of the database: the same goes for them. A store
+	// that never took one has no snapshot directory yet.
+	if err := fsutil.TightenDir(s.snapDir()); err == nil {
+		err = fsutil.TightenFiles(s.snapDir())
+		if err != nil {
+			s.teardown()
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		s.teardown()
+		return nil, err
+	}
 	return s, nil
 }
 

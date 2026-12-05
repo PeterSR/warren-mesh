@@ -186,6 +186,11 @@ func (s *Store) snapshotLocked(from, to int) (Snapshot, error) {
 		os.Remove(tmp)
 		return Snapshot{}, err
 	}
+	// VACUUM INTO creates the file with the umask's mode.
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		os.Remove(tmp)
+		return Snapshot{}, err
+	}
 	if err := syncFile(tmp); err != nil {
 		os.Remove(tmp)
 		return Snapshot{}, err
