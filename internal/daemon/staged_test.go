@@ -313,6 +313,13 @@ func TestPoisonedStagedRowDoesNotStopTheOthers(t *testing.T) {
 	if st.Staged != 0 || len(st.StagedUnreadable) != 1 || st.StagedUnreadable[0] != object.KindProgram+"/poison" {
 		t.Fatalf("status: staged %d, unreadable %v", st.Staged, st.StagedUnreadable)
 	}
+	// A delete that names a missing object too changes nothing.
+	if _, err := d.Delete(context.Background(), "", []ObjectRef{{Kind: object.KindProgram, Name: "poison"}, {Kind: object.KindProgram, Name: "nothing-here"}}); err == nil {
+		t.Fatal("a delete of a missing object succeeded")
+	}
+	if rows, _ := d.node.Store().MetaByPrefix(stagedPrefix); rows[object.KindProgram+"/poison"] == "" {
+		t.Fatal("the unreadable row was dropped by a delete that failed")
+	}
 	// The operator drops it with delete.
 	ch, err := d.Delete(context.Background(), "", []ObjectRef{{Kind: object.KindProgram, Name: "poison"}})
 	if err != nil || len(ch) != 1 || ch[0].Outcome != "dropped" {

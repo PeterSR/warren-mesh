@@ -223,10 +223,10 @@ func (d *Daemon) unstage(kind, name string) error {
 	return err
 }
 
-// dropUnreadableStaged removes the staged row of an identity when that row
-// cannot be read, which no other command can see: it only waits to be
-// dropped by the operator (`warren delete Kind/name`).
-func (d *Daemon) dropUnreadableStaged(kind, name string) (bool, error) {
+// isUnreadableStaged reports whether the identity has a staged row that
+// cannot be read, which no other command can see: it only waits to be dropped
+// by the operator (`warren delete Kind/name`, see dropStaged).
+func (d *Daemon) isUnreadableStaged(kind, name string) (bool, error) {
 	rows, err := d.node.Store().MetaByPrefix(stagedKey(kind, name))
 	if err != nil {
 		return false, err
@@ -236,15 +236,17 @@ func (d *Daemon) dropUnreadableStaged(kind, name string) (bool, error) {
 		return false, nil
 	}
 	var o object.Object
-	if json.Unmarshal([]byte(raw), &o) == nil {
-		return false, nil
-	}
+	return json.Unmarshal([]byte(raw), &o) != nil, nil
+}
+
+// dropStaged removes an identity's staged row.
+func (d *Daemon) dropStaged(kind, name string) error {
 	if err := d.unstage(kind, name); err != nil {
-		return false, err
+		return err
 	}
 	d.stagedBad.Delete(kind + "/" + name)
 	d.log.Info("dropped an unreadable staged row", "object", kind+"/"+name)
-	return true, nil
+	return nil
 }
 
 // flushStaged commits the staged objects once this node is a member. Each is

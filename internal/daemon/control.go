@@ -938,9 +938,9 @@ func (d *Daemon) deleteObjects(ctx context.Context, node string, refs []ObjectRe
 			}
 		}
 		if o.Kind == "" {
-			if dropped, err := d.dropUnreadableStaged(r.Kind, r.Name); err != nil {
+			if bad, err := d.isUnreadableStaged(r.Kind, r.Name); err != nil {
 				return nil, err
-			} else if dropped {
+			} else if bad {
 				unreadable = append(unreadable, Change{Kind: r.Kind, Name: r.Name, Outcome: "dropped"})
 				continue
 			}
@@ -950,6 +950,13 @@ func (d *Daemon) deleteObjects(ctx context.Context, node string, refs []ObjectRe
 			return nil, refuse(400, "bad-request", "Program/%s is Warren's own", object.WarrenProgram)
 		}
 		objs = append(objs, o)
+	}
+	// Every ref has been checked: only now is anything changed, so a ref that
+	// cannot be deleted leaves the others alone.
+	for _, c := range unreadable {
+		if err := d.dropStaged(c.Kind, c.Name); err != nil {
+			return nil, err
+		}
 	}
 	sortObjects(objs)
 	slices.Reverse(objs)

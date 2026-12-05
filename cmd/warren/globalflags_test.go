@@ -22,6 +22,7 @@ func TestSplitGlobalFlags(t *testing.T) {
 		{[]string{"--debug", "--help"}, []string{"--help"}, nil},
 		{[]string{"--mesh", "x", "-h"}, []string{"-h"}, nil},
 		{[]string{"--mesh", "x"}, nil, []string{"--mesh", "x"}},
+		{[]string{"--mesh", "aa", "--", "status"}, nil, []string{"--mesh", "aa"}},
 		{[]string{"--bogus", "--help"}, []string{"--help"}, nil},
 		{[]string{"--mesh", "a", "run", "--", "--mesh", "b"}, []string{"run", "--", "--mesh", "b"}, []string{"--mesh", "a"}},
 		{[]string{"--mesh", "x", "--debug", "status"}, []string{"status"}, []string{"--mesh", "x", "--debug"}},
@@ -78,6 +79,18 @@ func TestMeshFlagBeforeCommand(t *testing.T) {
 	before := run("--mesh", "Bad_Name", "status")
 	if !strings.Contains(after, "not a lower case DNS label") {
 		t.Fatalf("the mesh name was not checked after the command: %q", after)
+	}
+	// Flags after a bare -- are positional: they neither override the mesh nor
+	// are they parsed as flags.
+	dashes := run("--mesh", "Bad_Name", "status", "--", "x", "--mesh", "good")
+	if dashes != after {
+		t.Fatalf("a flag after -- changed the mesh:\n%q\nwant %q", dashes, after)
+	}
+	if out := run("status", "--", "a", "-b"); strings.Contains(out, "not defined") {
+		t.Fatalf("a flag after -- was parsed: %q", out)
+	}
+	if out := run("--mesh", "aa", "--", "status"); !strings.Contains(out, "usage") {
+		t.Fatalf("no command did not print usage: %q", out)
 	}
 	if before != after {
 		t.Fatalf("flag before the command differs:\nbefore: %q\nafter:  %q", before, after)

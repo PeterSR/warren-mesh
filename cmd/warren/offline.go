@@ -127,8 +127,16 @@ func buildBundle(f offlineFlags, dir string) (out, hash string, b *bundle.Bundle
 			return "", "", nil, err
 		}
 	}
-	// An archive is never paired with an older signature: the previous one is
-	// removed before the archive is replaced, and the new one lands by rename.
+	// Everything that can fail on the disk is written before anything is
+	// replaced, so the window below holds only renames. An archive is never
+	// paired with an older signature: the previous one is removed first.
+	sigTmp := tmp + ".minisig"
+	if sig != nil {
+		defer os.Remove(sigTmp)
+		if err := os.WriteFile(sigTmp, sig, 0o644); err != nil {
+			return "", "", nil, err
+		}
+	}
 	if err := os.Remove(out + ".minisig"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", nil, err
 	}
@@ -136,11 +144,6 @@ func buildBundle(f offlineFlags, dir string) (out, hash string, b *bundle.Bundle
 		return "", "", nil, err
 	}
 	if sig != nil {
-		sigTmp := tmp + ".minisig"
-		defer os.Remove(sigTmp)
-		if err := os.WriteFile(sigTmp, sig, 0o644); err != nil {
-			return "", "", nil, err
-		}
 		if err := os.Rename(sigTmp, out+".minisig"); err != nil {
 			return "", "", nil, err
 		}

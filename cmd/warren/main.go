@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -254,7 +255,7 @@ func splitGlobalFlags(args []string) (rest, lead []string, err error) {
 			return nil, nil, fmt.Errorf("flag %s comes before the command; only --mesh, --node, --runtime-dir, --state-dir and --debug may, put it after the command", arg)
 		}
 	}
-	if i >= len(args) {
+	if i >= len(args) || args[i] == "--" {
 		// Only flags: no command, which is usage.
 		return nil, lead, nil
 	}
@@ -428,6 +429,11 @@ func main() {
 	_ = fs.Parse(leadFlags)
 	// Flags may come after positional arguments.
 	var pos []string
+	// What follows a bare "--" is positional, flags included.
+	var afterDashes []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, afterDashes = args[:i], args[i+1:]
+	}
 	for len(args) > 0 {
 		_ = fs.Parse(args)
 		args = fs.Args()
@@ -436,6 +442,7 @@ func main() {
 			args = args[1:]
 		}
 	}
+	pos = append(pos, afterDashes...)
 	if cmd == "version" {
 		outln(version.Version)
 		return
