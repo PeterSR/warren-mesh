@@ -3,6 +3,7 @@ package mesh
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -38,6 +39,8 @@ func squatFixture(t *testing.T, ctx context.Context) (a, b, c, d, e *tnode) {
 // forget drops what n learned about key, to model the window before a
 // route reaches it.
 func (n *Node) forgetLearned(key string) {
+	n.learnMu.Lock()
+	defer n.learnMu.Unlock()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	var kept []learnedRoute
@@ -219,19 +222,113 @@ func TestTrimLearnedQuotaPerGiver(t *testing.T) {
 	}
 }
 
-// An unproven candidate never evicts a proven route, even when the proven
-// ones are all there is of the biggest giver, and the own routes are
-// counted apart from the shared ones.
+// A giver at the cap that is all proven evicts its own oldest proven route
+// for a newcomer's candidate, never the other giver's, and the own routes
+// are counted apart from the shared ones.
 func TestTrimLearnedProvenSurvivesACandidate(t *testing.T) {
 	list := givenRoutes("big", maxLearnedRoutes, maxLearnedRoutes)
 	list = append(list, givenRoutes("small", 1, 0)...)
 	keep, gone := trimLearned(list)
-	if len(gone) != 1 || gone[0].Via != "small" || len(keep) != maxLearnedRoutes {
+	if len(gone) != 1 || gone[0].Via != "big" || gone[0].Name != "big0" || len(keep) != maxLearnedRoutes {
 		t.Fatalf("gone %v", gone)
 	}
 	own := givenRoutes("", maxLearnedRoutes+1, 0)
 	keep, gone = trimLearned(append(own, givenRoutes("g", 3, 0)...))
 	if len(gone) != 1 || gone[0].Name != "0" || len(keep) != maxLearnedRoutes+3 {
 		t.Fatalf("own: gone %v", gone)
+	}
+}
+
+func countByGiver(list []learnedRoute) map[string]int {
+	by := map[string]int{}
+	for _, r := range list {
+		by[r.Via]++
+	}
+	return by
+}
+
+// The probe's scenario: one giver holds 256 proven routes, another shares
+// unproven ones one at a time, and this node has routes of its own. Nothing
+// of the other giver or of this node goes.
+func TestTrimLearnedProvenFlooderKeepsOthers(t *testing.T) {
+	list := givenRoutes("own", 10, 0)
+	for i := range list {
+		list[i].Via = ""
+	}
+	list = append(list, givenRoutes("honest", 4, 2)...)
+	list = append(list, givenRoutes("flood", maxLearnedRoutes, maxLearnedRoutes)...)
+	for _, r := range givenRoutes("late", 3, 0) {
+		list = append(list, r)
+		var gone []learnedRoute
+		list, gone = trimLearned(list)
+		for _, g := range gone {
+			if g.Via != "flood" {
+				t.Fatalf("evicted %+v of another giver", g)
+			}
+		}
+	}
+	by := countByGiver(list)
+	if by[""] != 10 || by["honest"] != 4 || by["late"] != 3 {
+		t.Errorf("kept per giver: %v", by)
+	}
+	if by["flood"] != maxLearnedRoutes-7 {
+		t.Errorf("the flood kept %d", by["flood"])
+	}
+	for _, r := range list {
+		if r.Via == "honest" && r.Name == "honest0" && !r.Proven {
+			t.Errorf("a proven route changed: %+v", r)
+		}
+	}
+}
+
+// Past the cap, a giver under its share loses nothing: the cut is the
+// bigger giver's alone.
+func TestTrimLearnedUnderShareEvictsNothing(t *testing.T) {
+	small := maxLearnedRoutes/2 - 10
+	list := append(givenRoutes("a", maxLearnedRoutes-small+1, 5), givenRoutes("b", small, 0)...)
+	keep, gone := trimLearned(list)
+	if len(gone) != 1 || len(keep) != maxLearnedRoutes {
+		t.Fatalf("kept %d, gone %d, want %d and 1", len(keep), len(gone), maxLearnedRoutes)
+	}
+	if gone[0].Via != "a" {
+		t.Fatalf("evicted %+v, want one of a's", gone[0])
+	}
+	b := 0
+	for _, r := range keep {
+		if r.Via == "b" {
+			b++
+		}
+	}
+	if b != small {
+		t.Fatalf("b kept %d of %d", b, small)
+	}
+}
+
+// A giver that leaves loses its entries (pruneLearned) and the others get
+// the room: the survivor can then fill the whole group without a cut.
+func TestPruneLearnedGiverLeavesOthersRegainRoom(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	a, _, _ := joinedTrio(t, ctx)
+	var member string
+	testwait.For(t, "server is a member", func() bool { member = a.KeyOf("server"); return member != "" })
+	stay := givenRoutes("stay", 1, 0)
+	stay[0].Key = member
+	list := append(stay, givenRoutes("left", maxLearnedRoutes-1, 0)...) // keys that are not members
+	a.learnMu.Lock()
+	a.mu.Lock()
+	a.learned = list
+	a.mu.Unlock()
+	a.learnMu.Unlock()
+	a.pruneLearned()
+	a.mu.Lock()
+	kept := slices.Clone(a.learned)
+	a.mu.Unlock()
+	if len(kept) != 1 || kept[0].Key != member {
+		t.Fatalf("kept %v", kept)
+	}
+	more := append(kept, givenRoutes("stay", maxLearnedRoutes-1, 0)...)
+	if keep, gone := trimLearned(more); len(gone) != 0 || len(keep) != maxLearnedRoutes {
+		t.Errorf("no room regained: gone %d", len(gone))
 	}
 }

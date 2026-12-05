@@ -422,10 +422,14 @@ being an active member.
 Several routes can name one address: a node keeps a candidate per key there,
 its own and shared ones side by side, and only a dial's proof decides, after
 which the candidates for other keys go and the surviving one is recorded as
-proven (also across restarts). At the cap a node evicts from the giver
-holding the most entries (the oldest unproven one first), so one member that
-floods cannot push out another's routes, and a candidate never evicts a
-route whose key a dial proved.
+proven (also across restarts). This node's own routes and the shared ones
+are separate groups of 256 each, and in each group every giver (this node
+for its own, each member for the routes it shares) has a fair share: the
+cap divided by the givers that hold entries. At the cap a node evicts from the
+giver holding the most entries, which is over its share, and only from that
+giver: its oldest unproven route first, else its oldest proven one. So one
+member that floods, with routes that are all proven, can only push out its
+own, and a giver under its share loses nothing.
 
 An invite code is `wrn1.` followed by base64url JSON with the mesh, the node
 name, the link and route address of the inviter, the inviter's key and a

@@ -378,12 +378,14 @@ type learnedRoute struct {
 }
 
 // trimLearned keeps at most maxLearnedRoutes of the routes this node
-// learned itself and as many shared ones, and returns what it dropped. Past
-// the cap it evicts from the giver holding the most entries (this node for
-// its own routes, the sharing member for the others), the oldest entry that
-// no dial has proven first, so one giver that floods cannot push out
-// another's routes. An entry whose key a dial proved goes only when every
-// entry of the group is proven.
+// learned itself and as many shared ones, and returns what it dropped. Each
+// giver (this node for its own routes, the sharing member for the others)
+// has a fair share of the cap, the cap divided by the givers that hold
+// entries. Past the cap the eviction comes from the giver holding the most
+// entries, which is over its share whenever the group is over the cap, and
+// from that giver only: first its oldest entry that no dial has proven, else
+// its oldest proven one. So a giver under its share loses nothing, and one
+// that floods, proven routes included, can only push out its own.
 func trimLearned(list []learnedRoute) (keep, gone []learnedRoute) {
 	evicted := make([]bool, len(list))
 	for _, own := range []bool{true, false} {
@@ -398,32 +400,26 @@ func trimLearned(list []learnedRoute) (keep, gone []learnedRoute) {
 			for _, i := range idx {
 				count[list[i].Via]++
 			}
-			victim := -1 // position in idx
-			for _, onlyUnproven := range []bool{true, false} {
-				best := 0
-				for _, i := range idx {
-					// The biggest giver; of equal ones, the one that gave
-					// the newest entry. Its oldest entry goes.
-					if n := count[list[i].Via]; (!onlyUnproven || !list[i].Proven) && n >= best {
-						best = n
-					}
+			// The biggest giver; of equal ones, the one that gave the newest
+			// entry (the last in the list).
+			giver, best := "", 0
+			for _, i := range idx {
+				if n := count[list[i].Via]; n >= best {
+					giver, best = list[i].Via, n
 				}
-				if best == 0 {
+			}
+			victim := -1 // position in idx
+			for pos, i := range idx {
+				if list[i].Via != giver {
 					continue
 				}
-				giver := ""
-				for _, i := range idx {
-					if (!onlyUnproven || !list[i].Proven) && count[list[i].Via] == best {
-						giver = list[i].Via // the last such entry wins: the newest
-					}
+				if !list[i].Proven {
+					victim = pos
+					break
 				}
-				for pos, i := range idx {
-					if list[i].Via == giver && (!onlyUnproven || !list[i].Proven) {
-						victim = pos
-						break
-					}
+				if victim < 0 {
+					victim = pos // the oldest proven one, if none is unproven
 				}
-				break
 			}
 			evicted[idx[victim]] = true
 			idx = slices.Delete(idx, victim, victim+1)
