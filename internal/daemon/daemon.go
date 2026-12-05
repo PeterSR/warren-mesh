@@ -21,6 +21,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/supapi"
@@ -253,7 +254,7 @@ func Start(ctx context.Context, cfg Config) (*Daemon, error) {
 		return fail(err)
 	}
 	if cfg.SupervisorConn != nil {
-		d.spawn(func() { _ = d.sup.ServeConn(ctx, cfg.SupervisorConn) })
+		d.spawn(func() { _ = d.sup.ServeConn(ctx, own.Wrap(cfg.SupervisorConn)) })
 	}
 	d.heartbeat.Store(time.Now().UnixNano())
 	if m != nil {

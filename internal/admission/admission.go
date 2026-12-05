@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/h2c"
+	"github.com/warren-mesh/warren-mesh/internal/httpx"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 )
 
@@ -142,13 +143,7 @@ func (h *Hub) ServeConfigured(ctx context.Context, component string, ln net.List
 }
 
 func serveMux(ctx context.Context, ln net.Listener, h http.Handler) error {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	stop := context.AfterFunc(ctx, func() { srv.Close() })
-	defer stop()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return httpx.Serve(ctx, &http.Server{Handler: h}, ln)
 }
 
 // sockMux is the routes of the admission socket: the handshake, which turns
