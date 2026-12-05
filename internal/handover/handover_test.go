@@ -500,3 +500,26 @@ func TestPassedDeadlineLeavesAnOrdinarySocketUsable(t *testing.T) {
 		t.Fatalf("write after the deadlines: %v", err)
 	}
 }
+
+// Shutdown ends the channel with a FIN, except on a socket that was aborted
+// (SO_LINGER on with a time of zero): that one is reset by the last close.
+// A socket lingering for some time is not aborted.
+func TestShutdownSkipsOnlyASocketThatWasAborted(t *testing.T) {
+	for _, tc := range []struct {
+		linger  int
+		wantFIN bool
+	}{{-1, true}, {5, true}, {0, false}} {
+		a, far := tcpPair(t)
+		if tc.linger >= 0 {
+			if err := a.(*net.TCPConn).SetLinger(tc.linger); err != nil {
+				t.Fatal(err)
+			}
+		}
+		Shutdown(a)
+		_ = far.SetReadDeadline(time.Now().Add(100 * time.Millisecond)) // testwait:ok the absence of a FIN is what is asserted
+		_, err := far.Read(make([]byte, 1))
+		if gotFIN := err == io.EOF; gotFIN != tc.wantFIN {
+			t.Fatalf("linger %d: far Read = %v, want a FIN: %v", tc.linger, err, tc.wantFIN)
+		}
+	}
+}

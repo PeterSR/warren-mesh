@@ -73,6 +73,7 @@ type state struct {
 	// intr is set, first of all, when Interrupt or Close starts. A Read that
 	// the shutdown woke sees it, which is why it is set before the shutdown.
 	intr     atomic.Bool
+	wclosed  atomic.Bool // a CloseWrite succeeded: what was written before it must still arrive
 	stepping atomic.Bool
 	done     chan struct{}
 
@@ -292,7 +293,7 @@ func (c *Conn) Close() error {
 		return ErrMoved
 	}
 	s := c.s
-	c.Interrupt() // so a Read that cannot be woken any other way lets go of the descriptor
+	c.interrupt(false) // so a Read that cannot be woken any other way lets go of the descriptor; a close is graceful
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -325,14 +326,23 @@ func (s *state) runHooks() {
 	}
 }
 
-// Interrupt wakes every blocked Read and Write now and for good. On a socket
-// it calls shutdown(SHUT_RDWR), which works even if another process made the
-// shared file description blocking. Otherwise it sets a past deadline that
-// later Set*Deadline calls cannot clear; if the connection cannot take a
-// deadline either, nothing wakes it until Close, which is the one thing that
-// frees it. Safe from any goroutine, idempotent, never blocks, never frees
-// anything.
-func (c *Conn) Interrupt() {
+// Interrupt wakes every blocked Read and Write now and for good, and aborts
+// the connection: the far side is meant to see a failure, not a goodbye. On
+// a TCP socket it sets SO_LINGER to zero, so that the close that follows
+// sends an RST (and drops unsent data), and shuts down the read side, which
+// wakes the readers, even if another process made the shared file
+// description blocking; blocked writers are woken by a write deadline in the
+// past. A graceful FIN would be read by a TLS peer as the end of the stream,
+// since crypto/tls takes a close without close_notify at a record boundary
+// for io.EOF. On other sockets (Unix sockets) it calls shutdown(SHUT_RDWR).
+// Otherwise it sets a past deadline that later Set*Deadline calls cannot
+// clear; if the connection cannot take a deadline either, nothing wakes it
+// until Close, which is the one thing that frees it. Safe from any
+// goroutine, idempotent, never blocks, never frees anything. Close
+// itself is graceful: it does not abort.
+func (c *Conn) Interrupt() { c.interrupt(true) }
+
+func (c *Conn) interrupt(abort bool) {
 	s := c.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -340,10 +350,24 @@ func (c *Conn) Interrupt() {
 		return
 	}
 	s.intr.Store(true) // before the shutdown, which is what wakes the readers that look at it
-	if !shutdown(s.rc) {
+	// A socket whose write side was closed is reset only when it has nothing
+	// left to deliver (see shutdown).
+	done, wakeWriters := shutdown(s.rc, abort, neverBlocks(s.raw), s.wclosed.Load())
+	if !done {
 		_ = s.view.SetDeadline(time.Unix(1, 0)) // nothing more to try if it fails: Close frees
+	} else if wakeWriters {
+		_ = s.view.SetWriteDeadline(time.Unix(1, 0))
 	}
 	close(s.done)
+}
+
+// neverBlocks reports whether c promises that none of its system calls
+// blocks whatever flags its descriptor has (handover's received sockets do
+// all their I/O with MSG_DONTWAIT), so that no thread can be stuck in a write
+// that only a shutdown of the write side would wake.
+func neverBlocks(c net.Conn) bool {
+	nb, ok := c.(interface{ NeverBlocks() bool })
+	return ok && nb.NeverBlocks()
 }
 
 // Done is closed by Interrupt or Close.
@@ -352,9 +376,20 @@ func (c *Conn) Done() <-chan struct{} { return c.s.done }
 // CloseWrite half-closes through the top layer if it can (TLS close_notify,
 // or a socket's shutdown(SHUT_WR)). Otherwise it returns an error wrapping
 // errors.ErrUnsupported. It never closes the connection.
+//
+// A TLS layer's CloseWrite (crypto/tls) takes the write deadline over: it
+// sets its own, 5 s ahead, to send close_notify, and then one in the past, so
+// that no write follows. A deadline that Step or an Interrupt set meanwhile
+// can be overwritten by it (an interrupt's past deadline by the 5 s one, until
+// the alert is sent), so a CloseWrite after an interrupt can take up to 5 s
+// on a peer that does not read; the interrupt's shutdown of the socket is what
+// wakes it, not the deadline.
 func (c *Conn) CloseWrite() error {
 	if cw, ok := c.s.view.(interface{ CloseWrite() error }); ok {
 		_, err := c.fail(0, cw.CloseWrite())
+		if err == nil {
+			c.s.wclosed.Store(true)
+		}
 		return err
 	}
 	return fmt.Errorf("own: %T has no half close: %w", c.s.view, errors.ErrUnsupported)

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -48,11 +49,12 @@ func TestPipeReadErrorClosesBothEnds(t *testing.T) {
 	go func() { Pipe(brokenRead{a1}, b1); close(done) }()
 	testwait.Closed(t, done, "Pipe to end after a read error")
 	_ = b2.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok safety-net deadline, scaled
-	if _, err := io.ReadAll(b2); err != nil {
+	// A failed copy aborts: the far ends read a reset, or the end.
+	if _, err := io.ReadAll(b2); err != nil && !errors.Is(err, syscall.ECONNRESET) {
 		t.Fatalf("far end of b not closed: %v", err)
 	}
 	_ = a2.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok safety-net deadline, scaled
-	if _, err := io.ReadAll(a2); err != nil {
+	if _, err := io.ReadAll(a2); err != nil && !errors.Is(err, syscall.ECONNRESET) {
 		t.Fatalf("far end of a not closed: %v", err)
 	}
 }

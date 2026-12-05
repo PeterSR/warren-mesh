@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // Possible reports whether Send could hand c over on uc.
@@ -193,11 +195,20 @@ func closeAll(fds []int) {
 // Shutdown shuts c's socket down both ways. The socket's open file
 // description may be shared with a copy the sender kept, so closing one
 // descriptor alone does not end the connection; this does. It does nothing
-// to a connection that is not a socket of its own.
+// to a connection that is not a socket of its own. A socket that was aborted
+// (own.Conn.Interrupt sets SO_LINGER on with a time of zero) is left alone: a FIN now would
+// be read by the far side as a goodbye. (On Linux the abort resets at once, with
+// connect to AF_UNSPEC, even while the plugin's copy is open; elsewhere it is
+// the last close of the open file description that resets the connection.)
 func Shutdown(c net.Conn) {
 	rc, ok := socketOf(c)
 	if !ok {
 		return
 	}
-	_ = rc.Control(func(fd uintptr) { _ = syscall.Shutdown(int(fd), syscall.SHUT_RDWR) })
+	_ = rc.Control(func(fd uintptr) {
+		if l, err := unix.GetsockoptLinger(int(fd), unix.SOL_SOCKET, unix.SO_LINGER); err == nil && l.Onoff != 0 && l.Linger == 0 {
+			return
+		}
+		_ = syscall.Shutdown(int(fd), syscall.SHUT_RDWR)
+	})
 }

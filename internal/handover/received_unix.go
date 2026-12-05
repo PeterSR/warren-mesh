@@ -164,7 +164,8 @@ func sendDontWait(fd int, p []byte) (int, error) {
 	}
 }
 
-// Close shuts the socket down both ways before closing it. That no longer
+// Close shuts the socket down both ways before closing it (unless it was
+// aborted, see Shutdown). That no longer
 // wakes anything, since no call can block, but the descriptor is shared with
 // the plugin's copy of the open file description: closing Warren's descriptor
 // alone only drops one reference, and the connection would stay open for as
@@ -174,6 +175,10 @@ func (c *received) Close() error {
 	Shutdown(c)
 	return c.Conn.Close()
 }
+
+// NeverBlocks says that no call on this connection blocks in a system call,
+// whatever flags its descriptor has.
+func (c *received) NeverBlocks() bool { return true }
 
 func (c *received) CloseWrite() error { return c.tcp.CloseWrite() }
 func (c *received) CloseRead() error  { return c.tcp.CloseRead() }

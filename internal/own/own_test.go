@@ -3,6 +3,7 @@ package own
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -715,5 +716,83 @@ func TestStepReportsACancelThatEndedItsFunction(t *testing.T) {
 			t.Fatalf("iteration %d: Step = %v, want context.Canceled", i, err)
 		}
 		_ = c.Close()
+	}
+}
+
+// An interrupted TCP connection is aborted, not ended: once its owner closes
+// it, the far side's read fails with a reset instead of reading a clean end
+// (which a TLS peer would take for the goodbye).
+func TestInterruptThenCloseResetsTheFarSideOfATCPConnection(t *testing.T) {
+	a, far := tcpPair(t)
+	c := Wrap(a)
+	c.Interrupt()
+	_ = c.Close()
+	_ = far.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the reset
+	if _, err := far.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("far Read = %v, want ECONNRESET", err)
+	}
+}
+
+// A clean Close and CloseWrite stay graceful: what was written arrives, then
+// the far side reads the end.
+func TestCloseAndCloseWriteOfATCPConnectionAreGraceful(t *testing.T) {
+	for name, end := range map[string]func(c *Conn){
+		"CloseWrite then Close": func(c *Conn) { _ = c.CloseWrite(); _ = c.Close() },
+		"Close":                 func(c *Conn) { _ = c.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, far := tcpPair(t)
+			c := Wrap(a)
+			if _, err := c.Write([]byte("all of it")); err != nil {
+				t.Fatal(err)
+			}
+			end(c)
+			_ = far.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the close
+			b, err := io.ReadAll(far)
+			if err != nil || string(b) != "all of it" {
+				t.Fatalf("far read %q, %v; want the data and a clean end", b, err)
+			}
+		})
+	}
+}
+
+// What the abort is for: a TLS peer reads a close without close_notify at a
+// record boundary as a clean end, so an interrupted connection has to be
+// closed with a reset for the peer to see a failure.
+func TestInterruptedTLSOverTCPFailsTheFarSideInsteadOfEndingIt(t *testing.T) {
+	srvCfg, cliCfg := tlsConfigs(t)
+	a, b := tcpPair(t)
+	server := Wrap(a)
+	if err := server.Layer(func(under net.Conn) net.Conn { return tls.Server(under, srvCfg) }); err != nil {
+		t.Fatal(err)
+	}
+	client := tls.Client(b, cliCfg)
+	defer client.Close()
+	errc := make(chan error, 1)
+	go func() { errc <- client.Handshake() }()
+	go func() { _, _ = server.Write([]byte("hello")) }()
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 5)
+	if _, err := io.ReadFull(client, buf); err != nil {
+		t.Fatal(err)
+	}
+	server.Interrupt()
+	_ = server.Close()
+	_ = client.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the reset
+	if _, err := client.Read(buf); err == nil || errors.Is(err, io.EOF) {
+		t.Fatalf("far Read = %v, want a failure that is not a clean end", err)
+	}
+}
+
+// A Unix socket is not aborted: an interrupt ends it both ways at once, so the
+// far side reads the end without waiting for the close, as before.
+func TestInterruptOfAUnixSocketEndsItForTheFarSideAtOnce(t *testing.T) {
+	c, far := owned(t)
+	c.Interrupt()
+	_ = far.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the interrupt
+	if _, err := far.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("far Read = %v, want EOF at the interrupt", err)
 	}
 }
