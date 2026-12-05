@@ -200,8 +200,8 @@ func TestStaleStagedRowDropped(t *testing.T) {
 	if err != nil || !strings.Contains(string(v.Object.Spec), "/bin/newer") {
 		t.Fatalf("a staged leftover overrode a newer commit: %v %v", v, err)
 	}
-	if staged, _ := d.staged(); len(staged) != 0 {
-		t.Fatalf("the stale row stayed: %d", len(staged))
+	if rows, _ := d.node.Store().MetaByPrefix(stagedPrefix); len(rows) != 0 {
+		t.Fatalf("the stale row stayed: %d", len(rows))
 	}
 }
 
@@ -220,7 +220,8 @@ func TestStoreErrorKeepsStagedChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	boom := errors.New("injected store fault")
-	d.committedRow = func(string) (*store.Committed, error) { return nil, boom }
+	fault := func(string) (*store.Committed, error) { return nil, boom }
+	d.committedRow.Store(&fault)
 	if _, err := d.staged(); !errors.Is(err, boom) {
 		t.Fatalf("staged hid the store error: %v", err)
 	}
@@ -231,9 +232,38 @@ func TestStoreErrorKeepsStagedChange(t *testing.T) {
 		Metadata: object.Metadata{Name: "q"}}, false); !errors.Is(err, boom) {
 		t.Fatalf("stage hid the store error: %v", err)
 	}
-	d.committedRow = nil
+	d.committedRow.Store(nil)
 	staged, err := d.staged()
 	if err != nil || len(staged) != 1 || !strings.Contains(string(staged[0].Spec), "/bin/staged") {
 		t.Fatalf("the staged change was lost: %v %v", staged, err)
+	}
+}
+
+// A row that went stale is dropped by the loop too, even when it is the only
+// one: staged() hides stale rows, so the loop must look at the raw rows, or
+// the row lingers until a prune makes it look current again.
+func TestLoopDropsLoneStaleRow(t *testing.T) {
+	d := start(t, tmp(t))
+	if err := d.node.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	d.joined()
+	apply(t, d, prog("p", "/bin/one"))
+	if err := d.stage(object.Object{APIVersion: object.GroupWarren, Kind: object.KindProgram, Spec: []byte(`{"path":"/bin/staged"}`),
+		Metadata: object.Metadata{Name: "p"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	newer := object.Object{APIVersion: object.GroupWarren, Kind: object.KindProgram, Spec: []byte(`{"path":"/bin/newer"}`),
+		Metadata: object.Metadata{Name: "p", Scope: d.node.Self()}}
+	if _, err := d.node.Engine().Publish(newer, false); err != nil {
+		t.Fatal(err)
+	}
+	testwait.For(t, "the loop to drop the stale row", func() bool {
+		rows, err := d.node.Store().MetaByPrefix(stagedPrefix)
+		return err == nil && len(rows) == 0
+	})
+	v, err := d.committed(object.KindProgram, "p")
+	if err != nil || !strings.Contains(string(v.Object.Spec), "/bin/newer") {
+		t.Fatalf("the newer commit was overridden: %v %v", v, err)
 	}
 }

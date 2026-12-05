@@ -72,7 +72,7 @@ type Daemon struct {
 
 	// committedRow replaces the store's committed-row read when set (a test
 	// seam for injecting store faults).
-	committedRow func(key string) (*store.Committed, error)
+	committedRow atomic.Pointer[func(key string) (*store.Committed, error)]
 
 	// follows counts the open remote log follows per caller.
 	followMu sync.Mutex
@@ -367,7 +367,8 @@ func (d *Daemon) loop(ctx context.Context) {
 		if d.node.Mesh() != "" {
 			// Staged objects a flush could not commit (a refusal, a full
 			// store) are retried while any remain.
-			if staged, err := d.staged(); err == nil && len(staged) > 0 {
+			// Stale rows count too: only a flush drops them.
+			if has, err := d.hasStagedRows(); err == nil && has {
 				if err := d.flushStaged(); err != nil && ctx.Err() == nil {
 					d.log.Warn("commit staged objects", "err", err)
 				}

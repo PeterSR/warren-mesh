@@ -119,6 +119,12 @@ func (d *Daemon) staged() ([]object.Object, error) {
 	return out, err
 }
 
+// hasStagedRows reports whether any staged row exists, live or stale.
+func (d *Daemon) hasStagedRows() (bool, error) {
+	rows, err := d.node.Store().MetaByPrefix(stagedPrefix)
+	return len(rows) > 0, err
+}
+
 // stagedRows is staged plus the rows that are older than something committed
 // since (stale). Only the write path (flushStaged) unstages those.
 func (d *Daemon) stagedRows() (out, stale []object.Object, err error) {
@@ -183,8 +189,8 @@ func stagedBaseKey(kind, name string) string { return stagedBasePrefix + kind + 
 func (d *Daemon) committedDigest(kind, name string) (string, error) {
 	id := object.Identity{Kind: kind, Scope: d.node.Self(), Name: name}
 	read := d.node.Store().Committed
-	if d.committedRow != nil {
-		read = d.committedRow
+	if f := d.committedRow.Load(); f != nil {
+		read = *f
 	}
 	row, err := read(id.Key())
 	if errors.Is(err, store.ErrNotFound) {
