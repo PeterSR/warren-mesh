@@ -541,7 +541,7 @@ func (n *Node) pruneLearned() {
 // address changed hands): it is dropped. It reports whether the route is
 // gone from the table.
 func (n *Node) checkLearned(k routeKey, key string) bool {
-	gone, dropped := n.dropLearnedN(k, func(r learnedRoute) bool { return r.Key != key }, "leads to another node")
+	gone, _ := n.dropLearnedN(k, func(r learnedRoute) bool { return r.Key != key }, "leads to another node")
 	if gone {
 		return true
 	}
@@ -567,8 +567,10 @@ func (n *Node) checkLearned(k routeKey, key string) bool {
 	if changed {
 		n.learned = list
 	}
-	if st := n.routes[k]; st != nil && dropped {
-		// The name the route carried may have been a dropped claim's.
+	if st := n.routes[k]; st != nil {
+		// The route is named for the key the address proved: the name it
+		// carried may have been a dropped claim's, dropped now or before
+		// this entry arrived.
 		for _, r := range n.learned {
 			if r.Link == k.link && r.Address == k.address && r.Key == key {
 				st.name = r.Name
