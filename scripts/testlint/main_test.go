@@ -776,8 +776,17 @@ func TestConnectionRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := formatBaseline(found)
-	want := "afterfunc internal/x/x.go afterFuncs 1\n" +
-		"deadline internal/x/x.go controllers 1\n" + // only other.SetDeadline: the three controllers are exempt
+	// afterfunc has no baseline any more: its one finding is always reported.
+	after := 0
+	for _, f := range found {
+		if f.rule == "afterfunc" && f.fn == "afterFuncs" {
+			after++
+		}
+	}
+	if after != 1 {
+		t.Fatalf("afterfunc findings in afterFuncs: %d, want 1", after)
+	}
+	want := "deadline internal/x/x.go controllers 1\n" + // only other.SetDeadline: the three controllers are exempt
 		"deadline internal/x/x.go deadlines 4\n" + // three bare calls, and an annotation without a reason
 		"deadline internal/x/x.go methodValues 2\n" + // set := c.SetDeadline, and c.SetWriteDeadline; not the annotated one, the controllers or the file
 		"embed internal/x/x.go - 1\n" +

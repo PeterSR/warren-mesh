@@ -27,10 +27,6 @@ testgo sdk/link/link_test.go TestIncomingDiscardsADescriptorOnTheAnswer 1
 deadline sdk/link/link.go (*Client).connect 3
 deadline sdk/link/link.go (*Client).handOver 1
 
-# afterfunc: a closure that stops a connection or an http.Server when a
-# context ends. Each becomes a Step, a guard goroutine that interrupts, or
-# httpx.
-
 # embed: a wrapper type that embeds a connection. Each becomes own.Wrap with
 # OnClose, or goes away with the thing it wrapped.
 embed internal/h2c/h2c.go goneConn 1
