@@ -42,7 +42,7 @@ func rawOf(c net.Conn) syscall.RawConn {
 // reports whether it did. Control on
 // a socket that was closed meanwhile fails safely: Go keeps the descriptor
 // from being reused while Control runs.
-func shutdown(rc syscall.RawConn, abort, neverBlocks, wclosed bool) (done, wakeWriters bool) {
+func shutdown(rc syscall.RawConn, abort, neverBlocks, wclosed bool, queueEmpty func(fd int) bool) (done, wakeWriters bool) {
 	if rc == nil {
 		return false, false
 	}
@@ -50,9 +50,8 @@ func shutdown(rc syscall.RawConn, abort, neverBlocks, wclosed bool) (done, wakeW
 		f := int(fd)
 		// A direction that was half closed cleanly is reset only when nothing
 		// is left in the send queue: a reset drops what was not delivered.
-		if abort && isTCP(f) && (neverBlocks || nonBlocking(f)) && (!wclosed || sendQueueEmpty(f)) {
-			if syscall.SetsockoptLinger(f, syscall.SOL_SOCKET, syscall.SO_LINGER, &syscall.Linger{Onoff: 1}) == nil &&
-				(resetNow(f) || syscall.Shutdown(f, syscall.SHUT_RD) == nil) {
+		if abort && isTCP(f) && (neverBlocks || nonBlocking(f)) && (!wclosed || queueEmpty(f)) {
+			if reset(f) {
 				done, wakeWriters = true, true
 				return
 			}
@@ -63,6 +62,13 @@ func shutdown(rc syscall.RawConn, abort, neverBlocks, wclosed bool) (done, wakeW
 		return false, false
 	}
 	return done, wakeWriters
+}
+
+// reset aborts a TCP socket: SO_LINGER 0, so that its close sends an RST, and
+// the reset at once where that is possible, else a shutdown of the read side.
+func reset(f int) bool {
+	return syscall.SetsockoptLinger(f, syscall.SOL_SOCKET, syscall.SO_LINGER, &syscall.Linger{Onoff: 1}) == nil &&
+		(resetNow(f) || syscall.Shutdown(f, syscall.SHUT_RD) == nil)
 }
 
 // nonBlocking reports whether fd has O_NONBLOCK. A description that another

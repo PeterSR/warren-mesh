@@ -73,7 +73,6 @@ type state struct {
 	// intr is set, first of all, when Interrupt or Close starts. A Read that
 	// the shutdown woke sees it, which is why it is set before the shutdown.
 	intr     atomic.Bool
-	wclosed  atomic.Bool // a CloseWrite succeeded: what was written before it must still arrive
 	stepping atomic.Bool
 	done     chan struct{}
 
@@ -81,6 +80,27 @@ type state struct {
 	closed  bool
 	running bool // the hooks are running; hooks added meanwhile wait for their turn
 	hooks   []func()
+	hc      halfClose
+}
+
+// halfClose is what Interrupt reads to decide whether a reset may drop data,
+// and what CloseWrite writes. It is guarded by state.mu and reachable only
+// through (*state).withHC, which runs a function on it with the lock held
+// (TestHalfCloseStateIsReachedOnlyThroughWithHC parses this package and fails on
+// any other way in: another selector of hc or wclosed, a literal of the type,
+// an embedding, a pointer that leaves the function). Interrupt decides and acts
+// under the lock, so a field that a writer could change without it would make
+// the decision stale. The scheduler of the owntest suites treats the locked
+// body as atomic, which holds only so.
+type halfClose struct {
+	wclosed bool // a CloseWrite returned nil: what was written before it must still arrive
+}
+
+// withHC runs f on the half close state. The caller holds s.mu; in the owntest
+// build this panics when it does not.
+func (s *state) withHC(f func(h *halfClose)) {
+	assertLocked(&s.mu)
+	f(&s.hc)
 }
 
 // Conn is one owner's handle on a connection. Handles made by Keep share
@@ -293,7 +313,7 @@ func (c *Conn) Close() error {
 		return ErrMoved
 	}
 	s := c.s
-	c.interrupt(false) // so a Read that cannot be woken any other way lets go of the descriptor; a close is graceful
+	c.interruptAt("close:before", "close:after", false) // so a Read that cannot be woken any other way lets go of the descriptor; a close is graceful
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -329,18 +349,41 @@ func (s *state) runHooks() {
 // Interrupt wakes every blocked Read and Write now and for good, and aborts
 // the connection: the far side is meant to see a failure, not a goodbye. On
 // a TCP socket it sets SO_LINGER to zero, so that the close that follows
-// sends an RST (and drops unsent data), and shuts down the read side, which
-// wakes the readers, even if another process made the shared file
-// description blocking; blocked writers are woken by a write deadline in the
-// past. A graceful FIN would be read by a TLS peer as the end of the stream,
-// since crypto/tls takes a close without close_notify at a record boundary
-// for io.EOF. On other sockets (Unix sockets) it calls shutdown(SHUT_RDWR).
-// Otherwise it sets a past deadline that later Set*Deadline calls cannot
-// clear; if the connection cannot take a deadline either, nothing wakes it
-// until Close, which is the one thing that frees it. Safe from any
-// goroutine, idempotent, never blocks, never frees anything. Close
-// itself is graceful: it does not abort.
-func (c *Conn) Interrupt() { c.interrupt(true) }
+// sends an RST (and drops unsent data), and resets the connection at once
+// (shutting down the read side where it cannot); blocked writers are woken by
+// that, or by a write deadline in the past. A graceful FIN would be read by a
+// TLS peer as the end of the stream, since crypto/tls takes a close without
+// close_notify at a record boundary for io.EOF.
+//
+// The one exception is a connection whose CloseWrite returned nil and whose
+// send queue is not empty: a reset would drop what that CloseWrite promised, so
+// the socket is shut down both ways instead and the queue is delivered. If the
+// far side then keeps sending, the kernel answers received data on a socket
+// that cannot read it with a reset (RFC 1122), which drops the queue after all:
+// the far side sees a reset then, never a clean end that is cut short. The same
+// holds for a Close while received data is unread.
+//
+// On macOS an abort right behind a half close (a FIN that is out and
+// unacknowledged) may not reach the far side as a reset: it can be left with
+// the FIN. A reset into a far side whose receive window is shut is not
+// accepted by it either, so it learns of the abort when it next sends.
+//
+// On other sockets (Unix sockets) it calls shutdown(SHUT_RDWR). Otherwise it
+// sets a past deadline that later Set*Deadline calls cannot clear; if the
+// connection cannot take a deadline either, nothing wakes it until Close,
+// which is the one thing that frees it. Safe from any goroutine, idempotent,
+// never blocks, never frees anything. Close itself is graceful: it does not
+// abort.
+func (c *Conn) Interrupt() { c.interruptAt("interrupt:before", "interrupt:after", true) }
+
+// interruptAt is interrupt with a yield point before and after (inert except
+// in the owntest build). The points sit outside the locked body, where no lock
+// or descriptor semaphore is held.
+func (c *Conn) interruptAt(before, after string, abort bool) {
+	yield(c.s, before)
+	c.interrupt(abort)
+	yield(c.s, after)
+}
 
 func (c *Conn) interrupt(abort bool) {
 	s := c.s
@@ -350,9 +393,15 @@ func (c *Conn) interrupt(abort bool) {
 		return
 	}
 	s.intr.Store(true) // before the shutdown, which is what wakes the readers that look at it
-	// A socket whose write side was closed is reset only when it has nothing
-	// left to deliver (see shutdown).
-	done, wakeWriters := shutdown(s.rc, abort, neverBlocks(s.raw), s.wclosed.Load())
+	// A socket whose CloseWrite returned nil is reset only when it has nothing
+	// left to deliver (see shutdown); any other is aborted at once.
+	queueEmpty := sendQueueEmpty
+	if v, ok := queueOverride(s); ok {
+		queueEmpty = func(int) bool { return v }
+	}
+	wclosed := false
+	s.withHC(func(h *halfClose) { wclosed = h.wclosed })
+	done, wakeWriters := shutdown(s.rc, abort, neverBlocks(s.raw), wclosed, queueEmpty)
 	if !done {
 		_ = s.view.SetDeadline(time.Unix(1, 0)) // nothing more to try if it fails: Close frees
 	} else if wakeWriters {
@@ -377,20 +426,44 @@ func (c *Conn) Done() <-chan struct{} { return c.s.done }
 // or a socket's shutdown(SHUT_WR)). Otherwise it returns an error wrapping
 // errors.ErrUnsupported. It never closes the connection.
 //
-// A TLS layer's CloseWrite (crypto/tls) takes the write deadline over: it
-// sets its own, 5 s ahead, to send close_notify, and then one in the past, so
-// that no write follows. A deadline that Step or an Interrupt set meanwhile
-// can be overwritten by it (an interrupt's past deadline by the 5 s one, until
-// the alert is sent), so a CloseWrite after an interrupt can take up to 5 s
-// on a peer that does not read; the interrupt's shutdown of the socket is what
-// wakes it, not the deadline.
+// The contract: a CloseWrite that returns nil has delivered, or will deliver,
+// everything written before it, as long as the far side does not send on after
+// the connection was interrupted or closed (see Interrupt: data arriving on a
+// socket that was shut down makes the kernel reset it, which drops the queue,
+// and the far side sees that reset, not a clean end). A later Interrupt does
+// not take the promise back: it resets the connection only if nothing is left
+// in the send queue. An Interrupt or a Close that came before CloseWrite began,
+// or that lands before it returns (a Close in that window too), makes it
+// return ErrInterrupted even if the half close itself went through: the
+// Interrupt aborted at once and may have dropped queued data, so nil is never
+// returned after a reset.
+//
+// On macOS a reset right behind a half close may not reach the far side (see
+// Interrupt).
+//
+// A TLS layer's CloseWrite (crypto/tls) takes the write deadline over: it sets
+// its own, 5 s ahead, to send close_notify, and then one in the past. An
+// Interrupt does not rely on the deadline, it resets the socket, so the write
+// of the alert fails at once and CloseWrite returns.
 func (c *Conn) CloseWrite() error {
 	if cw, ok := c.s.view.(interface{ CloseWrite() error }); ok {
-		_, err := c.fail(0, cw.CloseWrite())
-		if err == nil {
-			c.s.wclosed.Store(true)
+		s := c.s
+		if s.intr.Load() {
+			return ErrInterrupted
 		}
-		return err
+		yield(s, "closewrite:before")
+		_, err := c.fail(0, cw.CloseWrite())
+		yield(s, "closewrite:after-call")
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if s.intr.Load() {
+			return ErrInterrupted
+		}
+		s.withHC(func(h *halfClose) { h.wclosed = true })
+		return nil
 	}
 	return fmt.Errorf("own: %T has no half close: %w", c.s.view, errors.ErrUnsupported)
 }

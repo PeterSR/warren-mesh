@@ -708,14 +708,17 @@ func TestInterruptReachesTheSocketUnderAWrapper(t *testing.T) {
 // every time, however the cancel and the end of the function interleave.
 func TestStepReportsACancelThatEndedItsFunction(t *testing.T) {
 	for i := 0; i < 50000; i++ {
-		c, _ := owned(t)
+		c, far := owned(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		go cancel()
 		err := c.Step(ctx, time.Minute, func() error { <-ctx.Done(); return nil })
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("iteration %d: Step = %v, want context.Canceled", i, err)
 		}
+		// Both ends go now: 50000 pairs held until the test ends would be more
+		// descriptors than a macOS runner allows.
 		_ = c.Close()
+		_ = far.Close()
 	}
 }
 

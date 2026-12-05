@@ -11,7 +11,10 @@ import (
 // cleanly becomes a half close of the other side. A direction that ends with
 // an error, a half close the other side cannot take, or an interrupt of
 // either end aborts both: Pipe interrupts a and b, so the other copy wakes.
-// Cancelling ctx interrupts both, as an error does. It copies between the
+// Cancelling ctx interrupts both, as an error does. What a direction that ended
+// cleanly delivered survives that abort only if the far side does not send on:
+// data that arrives after the abort on a half closed socket with a queue makes
+// the kernel reset it (see Conn.CloseWrite and Conn.Interrupt). It copies between the
 // views, so io.Copy still sees *net.TCPConn and *net.UnixConn and splices
 // where it does today. It returns the bytes
 // copied each way.

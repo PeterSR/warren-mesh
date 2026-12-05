@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net"
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -246,13 +249,26 @@ func TestPipeAbortAfterAFinishedDirectionStillDeliversIt(t *testing.T) {
 	a, b := Wrap(svc), Wrap(cli)
 	done := make(chan struct{})
 	go func() { Pipe(context.Background(), a, b); close(done) }()
-	want := make([]byte, 1<<20)
+	// What a loopback pair holds unread differs: Linux takes a megabyte before
+	// the pipe has to wait for the client, macOS far less, and the write below
+	// would wait for the pipe. The size is what the pair takes.
+	size := 1 << 20
+	if runtime.GOOS == "darwin" {
+		size = 96 << 10
+	}
+	want := make([]byte, size)
 	_, _ = rand.Read(want)
 	if _, err := farSvc.Write(want); err != nil {
 		t.Fatal(err)
 	}
 	_ = farSvc.Close()
-	testwait.For(t, "the pipe to half close the client's end", func() bool { return b.s.wclosed.Load() })
+	testwait.For(t, "the pipe to half close the client's end", func() bool {
+		b.s.mu.Lock()
+		defer b.s.mu.Unlock()
+		wclosed := false
+		b.s.withHC(func(h *halfClose) { wclosed = h.wclosed })
+		return wclosed
+	})
 	// The client has read nothing yet; its write now fails at the service.
 	if _, err := farCli.Write([]byte("x")); err != nil {
 		t.Fatal(err)
@@ -260,6 +276,13 @@ func TestPipeAbortAfterAFinishedDirectionStillDeliversIt(t *testing.T) {
 	testwait.Closed(t, done, "the pipe to abort")
 	_ = farCli.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the connection
 	got, err := io.ReadAll(farCli)
+	// On macOS the data has reached the client's receive buffer by now, so
+	// nothing is queued and the abort resets: the data is still there to read,
+	// and the reset comes after it. (That nothing is reset while data is
+	// queued is what the order suite checks there.)
+	if runtime.GOOS == "darwin" && errors.Is(err, syscall.ECONNRESET) {
+		err = nil
+	}
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("the client read %d of %d bytes, %v", len(got), len(want), err)
 	}

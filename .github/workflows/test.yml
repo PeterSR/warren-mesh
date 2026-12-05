@@ -33,6 +33,8 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
       - run: go test -race -short ./...
+      - name: own primitives, and under every order of their racing events (owntest build)
+        run: go test -race -count=1 -tags owntest ./internal/own/
 
   full:
     # Every test at full length, including the end-to-end meshes and the
@@ -125,6 +127,9 @@ jobs:
         with:
           go-version: stable
       - run: go test -race -count=1 ./internal/handover ./internal/linkapi ./sdk/link ./sdk/link/tcplink ./internal/testfd ./internal/fsutil ./internal/peer ./internal/warrentest
+      # The own package has darwin code of its own (reset, send queue, TCP state):
+      # the whole package runs here, with the order suites of the owntest build.
+      - run: go test -race -count=1 -tags owntest ./internal/own
 
   windows:
     # The harness's parent check reads the parent's image path through the
@@ -185,14 +190,24 @@ jobs:
       - name: package layers
         run: go run ./scripts/layerlint
       - run: go vet ./...
-      - name: go vet for darwin and windows
-        run: GOOS=darwin go vet ./... && GOOS=windows go vet ./...
+      - name: go vet with the owntest build, and for darwin and windows
+        run: |
+          go vet -tags owntest ./internal/own/
+          GOOS=darwin go vet ./... && GOOS=windows go vet ./...
+          GOOS=darwin go vet -tags owntest ./internal/own/
       - name: build all six platforms
         run: go run ./scripts/xbuild
       - name: third-party notices cover every linked module
         run: go run ./scripts/notices -check
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - name: staticcheck with the owntest build, and for darwin
+        run: |
+          # installed first: with GOOS=darwin, go run would build the tool for darwin
+          GOBIN="$RUNNER_TEMP/bin" go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          "$RUNNER_TEMP/bin/staticcheck" -tags owntest ./internal/own/
+          GOOS=darwin "$RUNNER_TEMP/bin/staticcheck" ./internal/own/
+          GOOS=darwin "$RUNNER_TEMP/bin/staticcheck" -tags owntest ./internal/own/
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: golangci-lint
