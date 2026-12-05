@@ -506,6 +506,40 @@ func TestEveryBaselinedRuleHasALine(t *testing.T) {
 	}
 }
 
+// A baseline that an older revision wrote may have lines of a rule that has
+// since left the baseline (every site fixed): comparing with it must not fail
+// on them, and what the rule still has is not growth.
+func TestBaselineSinceSkipsRetiredRules(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	write(t, root, baselineFile, "gone a/x.go F 2\ntestgo a/y_test.go TestY 1\n")
+	git("add", ".")
+	git("commit", "-q", "-m", "baseline with a rule that later retires")
+	git("tag", "old")
+	write(t, root, baselineFile, "testgo a/y_test.go TestY 1\n")
+	got, err := baselineGrew(root, "old")
+	if err != nil {
+		t.Fatalf("a retired rule's lines in the old file: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("grew: %v", got)
+	}
+	write(t, root, baselineFile, "testgo a/y_test.go TestY 2\n")
+	if got, err := baselineGrew(root, "old"); err != nil || len(got) != 1 {
+		t.Fatalf("growth of a live rule next to a retired one: %v, %v", got, err)
+	}
+}
+
 func TestBaselineSince(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
@@ -765,7 +799,7 @@ func TestConnectionRules(t *testing.T) {
 	got := formatBaseline(found)
 	// afterfunc has no baseline any more: its one finding is always reported,
 	// and no rule reports anything the list below and this one do not name.
-	after := 0
+	after, fsutilFindings := 0, 0
 	for _, f := range found {
 		switch {
 		case f.rule == "afterfunc":
@@ -774,13 +808,16 @@ func TestConnectionRules(t *testing.T) {
 				t.Errorf("unexpected afterfunc finding in %s", f.fn)
 			}
 		case f.rule == "fsutil" && f.fn == "notConnections":
-			// os.Open and os.Create there are the files that have deadlines of their own
+			fsutilFindings++ // the one is the net.ListenUnix there, a raw Unix listener
 		case !baselinedRules[f.rule]:
 			t.Errorf("unexpected %s finding in %s", f.rule, f.fn)
 		}
 	}
 	if after != 1 {
 		t.Fatalf("afterfunc findings: %d, want 1", after)
+	}
+	if fsutilFindings != 1 {
+		t.Fatalf("fsutil findings in notConnections: %d, want 1 (its net.ListenUnix)", fsutilFindings)
 	}
 	want := "deadline internal/x/x.go controllers 1\n" + // only other.SetDeadline: the three controllers are exempt
 		"deadline internal/x/x.go deadlines 4\n" + // three bare calls, and an annotation without a reason

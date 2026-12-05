@@ -109,10 +109,13 @@ func readBaseline(path string) (map[site]int, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return parseBaseline(f.Name(), bufio.NewScanner(f))
+	return parseBaseline(f.Name(), bufio.NewScanner(f), false)
 }
 
-func parseBaseline(name string, sc *bufio.Scanner) (map[site]int, error) {
+// parseBaseline reads baseline lines. With retired set (an older revision's
+// file) the lines of a rule that has since left baselinedRules are skipped:
+// a rule that left can only have shrunk, so there is nothing to compare.
+func parseBaseline(name string, sc *bufio.Scanner, retired bool) (map[site]int, error) {
 	out := map[site]int{}
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
@@ -129,6 +132,9 @@ func parseBaseline(name string, sc *bufio.Scanner) (map[site]int, error) {
 		}
 		s := site{fields[0], fields[1], strings.Join(fields[2:len(fields)-1], " ")}
 		if !baselinedRules[s.rule] {
+			if retired {
+				continue
+			}
 			return nil, fmt.Errorf("%s:%d: %q is not a rule with a baseline", name, n, s.rule)
 		}
 		if _, dup := out[s]; dup {
@@ -233,7 +239,7 @@ func baselineGrew(root, rev string) ([]string, error) {
 		}
 		return nil, nil
 	}
-	before, err := parseBaseline(rev+":"+baselineFile, bufio.NewScanner(strings.NewReader(string(raw))))
+	before, err := parseBaseline(rev+":"+baselineFile, bufio.NewScanner(strings.NewReader(string(raw))), true)
 	if err != nil {
 		return nil, err
 	}

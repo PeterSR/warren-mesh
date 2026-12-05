@@ -4,6 +4,7 @@ package own
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,7 +18,15 @@ var (
 	timers     sync.Map // *state -> func(d time.Duration, f func()) stopper
 )
 
+// Hook, if set, is called at every yield point of every connection, for a
+// test in another package that has no handle on a connection's state (the
+// SDK's, whose connection is made inside the call it tests).
+var Hook atomic.Pointer[func(point string)]
+
 func yield(s *state, point string) {
+	if h := Hook.Load(); h != nil {
+		(*h)(point)
+	}
 	if h, ok := schedulers.Load(s); ok {
 		h.(func(string))(point)
 	}

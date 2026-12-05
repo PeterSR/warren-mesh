@@ -281,6 +281,30 @@ func TestLeaksReportsADescriptorAndAGoroutine(t *testing.T) {
 	close(stop)
 }
 
+// A connection dropped without a close is unreachable, and its finalizer
+// would close the socket at the next collection: the check must see it first.
+func TestLeaksFindsADroppedConnection(t *testing.T) {
+	if _, err := testfd.Take(); err != nil {
+		t.Skip(err)
+	}
+	var out bytes.Buffer
+	code := leaks(func() int {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		if _, err := net.Dial("tcp", ln.Addr().String()); err != nil { // dropped: nothing closes it but its finalizer
+			t.Fatal(err)
+		}
+		return 0
+	}, &out, 200*time.Millisecond)
+	if runtime.GOOS == "linux" && code == 0 {
+		t.Fatal("a connection that was dropped without a close went unreported")
+	}
+	runtime.GC() // the finalizer closes it now, so the package's own check finds nothing
+}
+
 func TestLeaksAcceptsWhatSettles(t *testing.T) {
 	var out bytes.Buffer
 	code := leaks(func() int {

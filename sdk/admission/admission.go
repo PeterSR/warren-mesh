@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
@@ -229,24 +228,17 @@ func handshake(ctx context.Context, sock string, body []byte) (*own.Conn, http.H
 	}
 	c := own.Wrap(raw)
 	defer c.CloseUnlessKept()
-	head := fmt.Sprintf("POST /v1/admission/handshake HTTP/1.1\r\nHost: warren\r\nConnection: Upgrade\r\nUpgrade: h2c-warren\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", len(body))
+	req, err := http.NewRequest(http.MethodPost, "http://warren/v1/admission/handshake", bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
 	var hdr http.Header
 	err = c.Step(ctx, 10*time.Second, func() error {
-		if _, err := io.WriteString(c, head); err != nil {
-			return err
-		}
-		if _, err := c.Write(body); err != nil {
-			return err
-		}
-		resp, br, err := upgrade.ReadResponse(c, &http.Request{Method: http.MethodPost})
+		resp, err := upgrade.DialConn(c, req, "h2c-warren")
 		if err != nil {
-			return err
+			return fmt.Errorf("admission: handshake: %w", err)
 		}
-		if resp.StatusCode != http.StatusSwitchingProtocols {
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-			return fmt.Errorf("admission: handshake: %s %s", resp.Status, strings.TrimSpace(string(b)))
-		}
-		c.Unread(br)
 		hdr = resp.Header
 		return nil
 	})
