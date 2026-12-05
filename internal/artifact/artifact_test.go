@@ -238,3 +238,38 @@ func TestDiscardDropsOnlyDamaged(t *testing.T) {
 		t.Fatalf("missing artifact: %v %v", gone, err)
 	}
 }
+
+// A use renews an artifact's use time only once it is stale: a binary used
+// on every reconcile keeps its change time, so the hash caches of the
+// supervisors that inspect its processes stay valid.
+func TestUseRenewsOnlyAStaleUseTime(t *testing.T) {
+	s := &Store{Dir: t.TempDir(), Mesh: "m", State: t.TempDir()}
+	src := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(src, []byte("bytes"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h, p, err := s.PutFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent := time.Now().Add(-time.Minute).Truncate(time.Second) // testwait:ok a fixed past instant for file ages
+	if err := os.Chtimes(p, recent, recent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Use(h); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(p); !fi.ModTime().Equal(recent) {
+		t.Fatalf("a recent use time was renewed: %v", fi.ModTime())
+	}
+	old := time.Now().Add(-2 * touchEvery) // testwait:ok a fixed past instant for file ages
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Use(h); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(p); time.Since(fi.ModTime()) > time.Minute {
+		t.Fatalf("a stale use time was not renewed: %v", fi.ModTime())
+	}
+}

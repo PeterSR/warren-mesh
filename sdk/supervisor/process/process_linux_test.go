@@ -6,67 +6,223 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/internal/warrentest"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 	"golang.org/x/sys/unix"
 )
 
 func init() {
-	if os.Getenv(testProgram) == "main-thread-exit" {
-		// Keeps TestMain on the main thread.
+	if warrentest.HelperName() == "main-thread-exit" {
+		// Keeps the helper on the main thread.
 		runtime.LockOSThread()
 	}
 }
 
 func TestMain(m *testing.M) {
 	// The backend starts its helpers through this executable.
-	if ok, err := RunHelper(os.Args[1:]); ok {
+	warrentest.Main(m, warrentest.Dispatch(func() (bool, int) {
+		ok, err := RunHelper(os.Args[1:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			return true, 1
 		}
-		os.Exit(0)
-	}
+		return ok, 0
+	}))
+}
+
+// The programs and children tests launch, as helpers of this executable.
+func init() {
 	// Launched as a program by a test: become unreadable to the user's
 	// other processes, or leave the launch's process group, and then run
 	// until stopped.
-	switch os.Getenv(testProgram) {
-	case "nondumpable":
+	warrentest.RegisterHelper("nondumpable", func() int {
 		if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
-			os.Exit(2)
+			return 2
 		}
 		fmt.Println("ready")
 		time.Sleep(time.Hour) // testwait:ok runs until the test stops it
-	case "leave-group":
+		return 0
+	})
+	warrentest.RegisterHelper("leave-group", func() int {
 		// Join the group of the supervisor that started it.
 		group, err := syscall.Getpgid(os.Getppid())
 		if err != nil || syscall.Setpgid(0, group) != nil {
-			os.Exit(2)
+			return 2
 		}
 		fmt.Println("ready")
 		time.Sleep(time.Hour) // testwait:ok runs until the test stops it
-	case "main-thread-exit":
+		return 0
+	})
+	// Start a child that clears its environment, in a new session or in
+	// this group, and record its pid. A setsid-child program runs on
+	// until stopped; a group-child program exits at once.
+	warrentest.RegisterHelper("setsid-child", func() int { return startChild(true) })
+	warrentest.RegisterHelper("group-child", func() int { return startChild(false) })
+	// Writes a burst of lines when asked to stop, then ignores the rest.
+	warrentest.RegisterHelper("burst-on-term", func() int {
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		signal.Ignore(syscall.SIGPIPE)
+		fmt.Println("ready")
+		<-term
+		for i := 0; i < 100; i++ {
+			fmt.Printf("burst-%03d\n", i)
+		}
+		time.Sleep(time.Hour) // testwait:ok ignores the stop until killed
+		return 0
+	})
+	// Keeps forking in the launch's group for forkLeaves*forkEvery, a fixed
+	// small number of short-lived children (at most forkLeaves+2 processes
+	// ever), so it cannot run away, whatever the stop does.
+	warrentest.RegisterHelper("fork-loop", forkLoop)
+	warrentest.RegisterHelper("fork-leaf", func() int {
+		signal.Ignore(syscall.SIGTERM, syscall.SIGPIPE)
+		time.Sleep(100 * time.Millisecond) // testwait:ok a short-lived child
+		return 0
+	})
+	// A child that starts a grandchild in a session of its own once the
+	// trigger file exists, and records both pids.
+	warrentest.RegisterHelper("spawner", func() int {
+		_ = os.WriteFile(os.Getenv("CHILD_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		fmt.Println("tick")
+		for {
+			if _, err := os.Stat(os.Getenv("TRIGGER")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond) // testwait:ok waits for the test's trigger
+		}
+		g := selfCommand("ignores-term", "CHILD_PIDFILE="+os.Getenv("GRANDCHILD_PIDFILE"))
+		g.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := g.Start(); err != nil {
+			return 2
+		}
+		time.Sleep(time.Hour) // testwait:ok runs until the test stops it
+		return 0
+	})
+	// A child: log until stopped, and end on SIGTERM only when asked.
+	warrentest.RegisterHelper("ends-on-term", func() int { return logUntilStopped(false) })
+	warrentest.RegisterHelper("ignores-term", func() int { return logUntilStopped(true) })
+	warrentest.RegisterHelper("main-thread-exit", func() int {
 		// End the main thread and keep running on another.
 		fmt.Println("ready")
 		go func() {
 			time.Sleep(time.Hour) // testwait:ok runs until the test stops it
 		}()
 		syscall.RawSyscall(syscall.SYS_EXIT, 0, 0, 0)
-	}
-	os.Exit(m.Run())
+		return 0
+	})
 }
 
-// testProgram names what this executable does when a test launches it as
-// a program.
-const testProgram = "PROCESS_TEST_PROGRAM"
+// selfCommand is this executable as the helper mode, with env as its whole
+// environment besides what Self adds, and the output of the caller.
+func selfCommand(mode string, env ...string) *exec.Cmd {
+	path, _ := warrentest.Self(mode)
+	cmd := exec.Command(path)
+	cmd.Env = warrentest.Env(mode, env)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd
+}
+
+func startChild(newSession bool) int {
+	child := selfCommand(os.Getenv("CHILD_MODE"), "CHILD_PIDFILE="+os.Getenv("CHILD_PIDFILE"),
+		"TRIGGER="+os.Getenv("TRIGGER"), "GRANDCHILD_PIDFILE="+os.Getenv("GRANDCHILD_PIDFILE"))
+	if newSession {
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	}
+	if err := child.Start(); err != nil {
+		return 2
+	}
+	fmt.Println("ready")
+	if !newSession {
+		return 0
+	}
+	time.Sleep(time.Hour) // testwait:ok runs until the test stops it
+	return 0
+}
+
+// The fork-loop program's bounds: one generation-1 process starts at most
+// forkLeaves short-lived leaves, one at a time, one every forkEvery, each
+// living 100 ms, so about five are alive at once and the whole run is at most
+// forkLeaves+2 processes. It lasts forkLeaves*forkEvery (20 s), far past any
+// stop's grace; a test that stops it is what ends it.
+const (
+	forkLeaves = 1000
+	forkEvery  = 20 * time.Millisecond
+)
+
+// forkLoop is the program: it starts generation 1, which, once the file
+// FORK_DIR/start exists, starts a leaf every forkEvery and appends the time
+// of each start, in nanoseconds, to FORK_DIR/forks. Generation 1 takes up
+// SIGTERM: it appends a "term" line and keeps forking, so the lines after it
+// are forks the stop did not prevent.
+func forkLoop() int {
+	signal.Ignore(syscall.SIGTERM, syscall.SIGPIPE)
+	if os.Getenv("FORK_GEN") == "" {
+		g := selfCommand("fork-loop", append(os.Environ(), "FORK_GEN=1")...)
+		if err := g.Start(); err != nil {
+			return 2
+		}
+		fmt.Println("ready")
+		time.Sleep(time.Minute) // testwait:ok bounded: the test's cleanup kills the group
+		return 0
+	}
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
+	dir := os.Getenv("FORK_DIR")
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "start")); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond) // testwait:ok waits for the test's trigger
+	}
+	log, err := os.OpenFile(filepath.Join(dir, "forks"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 2
+	}
+	var mu sync.Mutex
+	go func() {
+		for range term {
+			mu.Lock()
+			fmt.Fprintln(log, "term")
+			mu.Unlock()
+		}
+	}()
+	for range forkLeaves {
+		leaf := selfCommand("fork-leaf", os.Environ()...)
+		if err := leaf.Start(); err != nil {
+			return 2
+		}
+		mu.Lock()
+		fmt.Fprintln(log, time.Now().UnixNano())
+		mu.Unlock()
+		go func() { _ = leaf.Wait() }()
+		time.Sleep(forkEvery) // testwait:ok the fork rate
+	}
+	time.Sleep(time.Minute) // testwait:ok bounded, like the program
+	return 0
+}
+
+func logUntilStopped(ignoreTerm bool) int {
+	if ignoreTerm {
+		signal.Ignore(syscall.SIGTERM, syscall.SIGPIPE)
+	}
+	_ = os.WriteFile(os.Getenv("CHILD_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+	for {
+		fmt.Println("tick")
+		time.Sleep(50 * time.Millisecond) // testwait:ok a child that logs until stopped
+	}
+}
 
 func testBinary(path string) (supervisor.Binary, error) {
 	hash, err := supervisor.HashFile(path)
@@ -272,7 +428,12 @@ func TestLogHelperGetsNoSecretEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{secret, "API_TOKEN", "PLAIN=x", "WARREN_LAUNCH"} {
+	// Neither the secrets nor the launch's token: the helper has a marker of
+	// its own, derived from the nonce.
+	if !strings.Contains(string(env), helperEnvName+"="+helperMarker(l.Nonce)) {
+		t.Errorf("the record-logs helper has no marker of its own: %q", env)
+	}
+	for _, v := range []string{secret, "API_TOKEN", "PLAIN=x", "WARREN_LAUNCH", l.Nonce} {
 		if strings.Contains(string(env), v) {
 			t.Errorf("the record-logs helper's environment holds %q", v)
 		}
@@ -280,25 +441,35 @@ func TestLogHelperGetsNoSecretEnv(t *testing.T) {
 }
 
 // launchSelf starts this test executable as the program of a launch, doing
-// what mode says, and waits until it has.
-func launchSelf(t *testing.T, mode string) (*execBackend, supervisor.Launch) {
+// what mode says, with the extra KEY=value variables in its environment, and
+// waits until it has.
+func launchSelf(t *testing.T, mode string, extra ...string) (*execBackend, supervisor.Launch) {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe, selfEnv := warrentest.Self(mode)
 	bin, err := testBinary(exe)
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, kv := range extra {
+		k, v, _ := strings.Cut(kv, "=")
+		selfEnv[k] = v
+	}
 	state := t.TempDir()
 	backend := New(supervisor.Seed{StateDir: state}).(*execBackend)
 	l := supervisor.Launch{Binary: bin, Mesh: "alpha", Program: "app", Instance: "i1", Nonce: supervisor.Nonce(),
-		Env: map[string]string{testProgram: mode}, Log: filepath.Join(state, "logs", "app", "i1.log")}
+		Env: selfEnv, Log: filepath.Join(state, "logs", "app", "i1.log")}
 	if err := backend.Start(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = backend.Stop(context.Background(), l, 0) })
+	// A program that was refused by the harness (exit 3, 4 or 5) says why in
+	// its log: show it when the test fails, a launch timeout among them.
+	t.Cleanup(func() {
+		if t.Failed() {
+			raw, _ := os.ReadFile(l.Log)
+			t.Logf("the launch log of %s:\n%s", mode, raw)
+		}
+	})
 	testwait.For(t, "the program to be ready", func() bool {
 		raw, _ := os.ReadFile(l.Log)
 		return strings.Contains(string(raw), "ready")
@@ -348,4 +519,46 @@ func TestStopEndsLaunchThatLeftItsGroup(t *testing.T) {
 	if err := syscall.Kill(p.PID, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("pid %d still runs after stop: %v", p.PID, err)
 	}
+}
+
+// A stop signals the launch's whole process group, the record-logs helper
+// with it. The helper outlives the program: what the program logs while it
+// shuts down is recorded, and the program is not killed by a broken pipe
+// before it has finished (docker compose stopped that way left its
+// containers running).
+func TestStopKeepsTheLogHelperUntilTheProgramIsDone(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip(err)
+	}
+	sh, _ = filepath.EvalSymlinks(sh)
+	bin, err := testBinary(sh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	done := filepath.Join(state, "done")
+	backend := New(supervisor.Seed{StateDir: state})
+	l := supervisor.Launch{Binary: bin, Mesh: "alpha", Program: "app", Instance: "i1", Nonce: supervisor.Nonce(),
+		Args: []string{"-c", `trap 'sleep 0.5; echo stopping; sleep 0.5; echo stopped cleanly; touch "$DONE"; exit 0' TERM; echo ready; while :; do sleep 0.1; done`},
+		Env:  map[string]string{"DONE": done}, Log: filepath.Join(state, "logs", "app.log")}
+	ctx := context.Background()
+	if err := backend.Start(ctx, l); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Stop(context.Background(), l, 0) })
+	testwait.For(t, "the program to be ready", func() bool {
+		raw, _ := os.ReadFile(l.Log)
+		return strings.Contains(string(raw), "ready")
+	})
+	if err := backend.Stop(ctx, l, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(done); err != nil {
+		t.Fatalf("the program did not finish its shutdown: %v", err)
+	}
+	testwait.For(t, "the shutdown lines in the log", func() bool {
+		raw, _ := os.ReadFile(l.Log)
+		return strings.Contains(string(raw), "stopping") && strings.Contains(string(raw), "stopped cleanly")
+	})
 }

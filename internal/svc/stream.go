@@ -16,8 +16,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/peer"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/selector"
@@ -58,8 +60,8 @@ func validStreamID(s string) bool {
 
 // pipe runs a stream to its end and logs it. a is the side that opened the
 // stream, b the side it was opened to.
-func (r *Registry) pipe(sid, hop string, a, b net.Conn) {
-	ab, ba := upgrade.PipeCount(a, b)
+func (r *Registry) pipe(sid, hop string, a, b *own.Conn) {
+	ab, ba := own.Pipe(context.Background(), a, b)
 	r.log.Info("stream closed", "stream", sid, "hop", hop, "to_target", ab, "from_target", ba)
 }
 
@@ -75,70 +77,38 @@ type slots struct {
 
 func newSlots(max int) *slots { return &slots{max: max} }
 
-func (s *slots) try() bool {
+// hold takes a slot and returns the lease that gives it back.
+func (s *slots) hold() (*own.Lease, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.n >= s.max {
-		return false
+		return nil, false
 	}
 	s.n++
-	return true
+	return own.Hold(func() {
+		s.mu.Lock()
+		s.n--
+		s.mu.Unlock()
+	}), true
 }
 
-func (s *slots) done() {
-	s.mu.Lock()
-	s.n--
-	s.mu.Unlock()
-}
-
-// release runs its functions once, when the stream ends.
-type release struct {
-	once sync.Once
-	fns  []func()
-}
-
-func (r *release) add(f func()) { r.fns = append(r.fns, f) }
-func (r *release) do() {
-	r.once.Do(func() {
-		for _, f := range r.fns {
-			f()
-		}
-	})
-}
-
-// relConn gives its slots back when closed. Pipe closes both ends.
-type relConn struct {
-	net.Conn
-	rel *release
-}
-
-func (c *relConn) Close() error {
-	err := c.Conn.Close()
-	c.rel.do()
-	return err
-}
-
-func (c *relConn) CloseWrite() error { return upgrade.CloseWrite(c.Conn) }
-
-// peerTry takes a slot for member fp in m (peerIn or peerOut): streams in
-// each direction are counted apart.
-func (r *Registry) peerTry(m map[string]int, fp string) bool {
+// peerHold takes a slot for member fp in m (peerIn or peerOut): streams in
+// each direction are counted apart. The lease gives it back.
+func (r *Registry) peerHold(m map[string]int, fp string) (*own.Lease, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if m[fp] >= MaxStreamsPerPeer {
-		return false
+		return nil, false
 	}
 	m[fp]++
-	return true
-}
-
-func (r *Registry) peerDone(m map[string]int, fp string) {
-	r.mu.Lock()
-	m[fp]--
-	if m[fp] <= 0 {
-		delete(m, fp)
-	}
-	r.mu.Unlock()
+	return own.Hold(func() {
+		r.mu.Lock()
+		m[fp]--
+		if m[fp] <= 0 {
+			delete(m, fp)
+		}
+		r.mu.Unlock()
+	}), true
 }
 
 // origin is chosen by the local socket, never by request headers.
@@ -157,7 +127,7 @@ func (o origin) name() string {
 	return Reserved
 }
 
-func (r *Registry) open(ctx context.Context, from origin, to, proto, sid string) (net.Conn, error) {
+func (r *Registry) open(ctx context.Context, from origin, to, proto, sid string) (*own.Conn, error) {
 	r.log.Info("stream open", "stream", sid, "caller", from.name(), "to", grammar.CleanDetail(to))
 	c, err := r.open1(ctx, from, to, proto, sid)
 	if err != nil {
@@ -177,7 +147,7 @@ func (r *Registry) logRefused(hop, sid string, err error) {
 	r.log.Info("stream refused", "stream", sid, "hop", hop, "err", err.Error())
 }
 
-func (r *Registry) open1(ctx context.Context, from origin, to, proto, sid string) (net.Conn, error) {
+func (r *Registry) open1(ctx context.Context, from origin, to, proto, sid string) (*own.Conn, error) {
 	name, node, ok := parseAddress(to)
 	if !ok {
 		return nil, serr(400, "bad-request", "bad address "+grammar.CleanDetail(to))
@@ -216,19 +186,19 @@ func (r *Registry) open1(ctx context.Context, from origin, to, proto, sid string
 	if proto == "" && len(e.Protocols) != 0 {
 		proto = e.Protocols[0]
 	}
-	if !cs.try() {
+	out, ok := cs.hold()
+	if !ok {
 		return nil, serr(429, "busy", "too many open streams for "+from.name())
 	}
-	rel := &release{}
-	rel.add(cs.done)
+	defer out.Drop()
 	caller := selector.Caller{Service: from.name(), Node: r.selfName()}
 	if from.child != nil {
 		caller.Child = from.child.name
 	}
-	var c net.Conn
+	var c *own.Conn
 	var err error
 	if fp == r.node.Self() {
-		c, err = r.toLocal(ctx, targetID(name, childName), fp, caller, proto, sid, rel, false)
+		c, err = r.toLocal(ctx, targetID(name, childName), fp, caller, proto, sid, false)
 	} else {
 		if caller.Service == Reserved {
 			caller.Service = NodeCaller
@@ -240,17 +210,19 @@ func (r *Registry) open1(ctx context.Context, from origin, to, proto, sid string
 		if !caller.IsChild() {
 			caller.Node = "" // the peer resolves the authenticated key in its view
 		}
-		c, err = r.toRemote(ctx, fp, name+"@"+wireTarget, callerAddress(caller, r.node.Self()), proto, sid, rel)
+		c, err = r.toRemote(ctx, fp, name+"@"+wireTarget, callerAddress(caller, r.node.Self()), proto, sid)
 	}
 	if err != nil {
-		rel.do()
 		return nil, err
 	}
-	c = &relConn{Conn: c, rel: rel}
+	defer c.CloseUnlessKept()
+	c.OnClose(out.Move())
 	if from.child != nil {
-		return from.child.track(c)
+		if err := from.child.track(c); err != nil {
+			return nil, err
+		}
 	}
-	return c, nil
+	return c.Keep(), nil
 }
 
 func splitNode(node string) (child, host string) {
@@ -315,11 +287,14 @@ func (r *Registry) reaches(rules selector.PeerRules, pin string, e Entry) bool {
 	return match
 }
 
-func (r *Registry) toRemote(ctx context.Context, fp, to, from, proto, sid string, rel *release) (net.Conn, error) {
-	if !r.peerTry(r.peerOut, fp) {
+// toRemote opens a stream to a service on member fp. The result is the
+// caller's to close or keep; it gives the slot to fp back when it closes.
+func (r *Registry) toRemote(ctx context.Context, fp, to, from, proto, sid string) (*own.Conn, error) {
+	lease, ok := r.peerHold(r.peerOut, fp)
+	if !ok {
 		return nil, serr(429, "busy", "too many open streams to member")
 	}
-	rel.add(func() { r.peerDone(r.peerOut, fp) })
+	defer lease.Drop()
 	h := http.Header{}
 	h.Set(HeaderTo, to)
 	h.Set(HeaderFrom, from)
@@ -333,11 +308,14 @@ func (r *Registry) toRemote(ctx context.Context, fp, to, from, proto, sid string
 		}
 		return nil, serr(504, "lost", grammar.CleanDetail(err.Error()))
 	}
+	c.OnClose(lease.Move())
 	return c, nil
 }
 
-// toLocal checks and connects a stream to a service on this node.
-func (r *Registry) toLocal(ctx context.Context, id, key string, caller selector.Caller, proto, sid string, rel *release, inbound bool) (net.Conn, error) {
+// toLocal checks and connects a stream to a service on this node. The result
+// is the caller's to close or keep; it gives the service's slot back when it
+// closes, and is interrupted when the grant that allowed it ends.
+func (r *Registry) toLocal(ctx context.Context, id, key string, caller selector.Caller, proto, sid string, inbound bool) (*own.Conn, error) {
 	r.mu.Lock()
 	l := r.locals[id]
 	var (
@@ -370,16 +348,20 @@ func (r *Registry) toLocal(ctx context.Context, id, key string, caller selector.
 	if !up {
 		return nil, serr(502, "offline", id+" is not up")
 	}
-	if !l.in.try() {
+	in, ok := l.in.hold()
+	if !ok {
 		return nil, serr(429, "busy", "too many open streams to "+id)
 	}
-	rel.add(l.in.done)
+	defer in.Drop()
 	to := callerAddress(selector.Caller{Service: spec.ID, Child: l.childName(), Node: r.selfName()}, r.node.Self())
-	conn, err := r.deliver(ctx, l, spec, from, key, verified, to, proto, sid, instance, labels)
+	sc, err := r.deliver(ctx, l, spec, from, key, verified, to, proto, sid, instance, labels)
 	if err != nil {
 		return nil, err
 	}
-	return r.guardGrant(conn, l, key, caller, proto, inbound), nil
+	defer sc.CloseUnlessKept()
+	sc.OnClose(in.Move())
+	r.watchGrant(sc, l, key, caller, proto, inbound)
+	return sc.Keep(), nil
 }
 
 // callerLabels are the labels the caller's directory entry carries, which
@@ -406,22 +388,10 @@ func (r *Registry) authorize(spec Spec, key string, caller selector.Caller, prot
 	return ok, verified, p.Labels
 }
 
-type grantConn struct {
-	net.Conn
-	stop context.CancelFunc
-}
-
-func (c *grantConn) Close() error {
-	c.stop()
-	return c.Conn.Close()
-}
-
-func (c *grantConn) CloseWrite() error { return upgrade.CloseWrite(c.Conn) }
-
-// Recheck a delivered stream when caller facts or the callee's rules change.
-func (r *Registry) guardGrant(conn net.Conn, l *local, key string, caller selector.Caller, proto string, inbound bool) net.Conn {
-	ctx, stop := context.WithCancel(r.ctx)
-	c := &grantConn{Conn: conn, stop: stop}
+// watchGrant rechecks a delivered stream when caller facts or the callee's
+// rules change, and interrupts it when the grant ends or the registry stops.
+// It ends with the stream (sc.Done).
+func (r *Registry) watchGrant(sc *own.Conn, l *local, key string, caller selector.Caller, proto string, inbound bool) {
 	go func() {
 		// Only a change to this node's services or Children, to facts, or to
 		// the caller's labels can alter the answer: a directory bump caused
@@ -437,7 +407,7 @@ func (r *Registry) guardGrant(conn net.Conn, l *local, key string, caller select
 			if recheck || ver != seen {
 				ok, _, _ := r.authorize(spec, key, caller, proto, inbound)
 				if !current || !ok {
-					_ = c.Close()
+					sc.Interrupt()
 					return
 				}
 			}
@@ -454,18 +424,19 @@ func (r *Registry) guardGrant(conn net.Conn, l *local, key string, caller select
 					}
 				case <-facts:
 					recheck = true
-				case <-ctx.Done():
-					_ = c.Close()
+				case <-sc.Done():
+					return
+				case <-r.ctx.Done():
+					sc.Interrupt()
 					return
 				}
 			}
 		}
 	}()
-	return c
 }
 
 // deliver connects to the service's inbound socket (D1).
-func (r *Registry) deliver(ctx context.Context, l *local, spec Spec, from, key, verified, to, proto, sid, instance string, labels map[string]string) (net.Conn, error) {
+func (r *Registry) deliver(ctx context.Context, l *local, spec Spec, from, key, verified, to, proto, sid, instance string, labels map[string]string) (*own.Conn, error) {
 	path := filepath.Join(l.dir, instance, "in.sock")
 	if l.child == nil && spec.raw() {
 		path = spec.Listen
@@ -485,20 +456,24 @@ func (r *Registry) deliver(ctx context.Context, l *local, spec Spec, from, key, 
 		}
 	}
 	d := net.Dialer{Timeout: 5 * time.Second}
-	var c net.Conn
+	var c *own.Conn
 	var err error
 	if l.child != nil {
 		c, err = l.child.dial(ctx, spec.ID, l.childSpec)
 	} else {
-		c, err = d.DialContext(ctx, "unix", path)
+		var raw net.Conn
+		if raw, err = fsutil.DialUnix(ctx, &d, path); err == nil {
+			c = own.Wrap(raw)
+		}
 	}
 	if err != nil {
 		r.setNoIn(l, true)
 		return nil, serr(502, "offline", "the service is not accepting streams")
 	}
+	defer c.CloseUnlessKept()
 	r.setNoIn(l, false)
 	if spec.raw() {
-		return c, nil
+		return c.Keep(), nil
 	}
 	req, _ := http.NewRequestWithContext(ctx, "POST", "http://warren/v1/stream", nil)
 	req.Header.Set(HeaderFrom, from)
@@ -513,10 +488,11 @@ func (r *Registry) deliver(ctx context.Context, l *local, spec Spec, from, key, 
 	req.Header.Set(HeaderTo, to)
 	req.Header.Set(HeaderProtocol, proto)
 	req.Header.Set(HeaderStream, sid)
-	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-	sc, _, err := upgrade.Dial(c, req, "warren-stream")
+	err = c.Step(ctx, 10*time.Second, func() error {
+		_, err := upgrade.DialConn(c, req, "warren-stream")
+		return err
+	})
 	if err != nil {
-		c.Close()
 		var ue *upgrade.Error
 		if errors.As(err, &ue) {
 			if ue.Status < 400 {
@@ -526,8 +502,7 @@ func (r *Registry) deliver(ctx context.Context, l *local, spec Spec, from, key, 
 		}
 		return nil, serr(502, "offline", "the service did not answer the stream")
 	}
-	_ = c.SetDeadline(time.Time{})
-	return sc, nil
+	return c.Keep(), nil
 }
 
 // setNoIn records whether the service's in.sock took the last dial. A
@@ -546,8 +521,10 @@ func (r *Registry) setNoIn(l *local, v bool) {
 	}
 }
 
-// handleStream takes a stream channel opened to this node by member fp.
-func (r *Registry) handleStream(ctx context.Context, fp string, req *http.Request, c net.Conn) {
+// handleStream takes a stream channel opened to this node by member fp. It
+// owns c: the deferred CloseUnlessKept closes it unless the pipe took it.
+func (r *Registry) handleStream(ctx context.Context, fp string, req *http.Request, c *own.Conn) {
+	defer c.CloseUnlessKept()
 	sid := req.Header.Get(HeaderStream)
 	if !validStreamID(sid) {
 		sid = newStreamID() // an older peer, or a bad one: still log under some id
@@ -580,15 +557,14 @@ func (r *Registry) handleStream(ctx context.Context, fp string, req *http.Reques
 		return
 	}
 	r.log.Info("stream arrived", "stream", sid, "from", callerAddress(caller, fp), "to", toSvc)
-	if !r.peerTry(r.peerIn, fp) {
+	slot, ok := r.peerHold(r.peerIn, fp)
+	if !ok {
 		refuse(serr(429, "busy", "too many open streams from "+fp))
 		return
 	}
-	rel := &release{}
-	rel.add(func() { r.peerDone(r.peerIn, fp) })
-	sc, err := r.toLocal(ctx, targetID(toSvc, toChild), fp, caller, proto, sid, rel, true)
+	defer slot.Drop()
+	sc, err := r.toLocal(ctx, targetID(toSvc, toChild), fp, caller, proto, sid, true)
 	if err != nil {
-		rel.do()
 		var ue *upgrade.Error
 		if !errors.As(err, &ue) {
 			ue = serr(502, "offline", "")
@@ -596,12 +572,10 @@ func (r *Registry) handleStream(ctx context.Context, fp string, req *http.Reques
 		refuse(ue)
 		return
 	}
+	defer sc.CloseUnlessKept()
 	if err := peer.AcceptStream(c); err != nil {
-		sc.Close()
-		rel.do()
-		c.Close()
 		return
 	}
 	r.log.Info("stream accepted", "stream", sid, "to", toSvc)
-	r.pipe(sid, "target", c, &relConn{Conn: sc, rel: rel})
+	r.pipe(sid, "target", c.Keep(), sc.Keep())
 }

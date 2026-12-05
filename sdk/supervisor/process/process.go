@@ -14,11 +14,7 @@
 //	}
 package process
 
-import (
-	"os"
-
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
-)
+import "sync/atomic"
 
 // The helper commands the backend runs through the supervisor's own
 // executable.
@@ -33,6 +29,14 @@ const (
 	LoggedRunCommand = "logged-run"
 )
 
+var starts atomic.Uint64
+
+// Starts is how many launches this process's backends have attempted to start
+// (Backend.Start calls that got as far as launching, successful or not). It
+// is a counter for tests that check an idle supervisor starts no process: a
+// steady state should leave it unchanged.
+func Starts() uint64 { return starts.Load() }
+
 // RunHelper runs the helper command args name and reports whether it was
 // one. A false result means args are the supervisor's own command line.
 func RunHelper(args []string) (bool, error) {
@@ -43,7 +47,7 @@ func RunHelper(args []string) (bool, error) {
 	case LaunchCommand:
 		return true, launchProcess(args[1:])
 	case RecordLogsCommand:
-		return true, supervisor.RecordLogs(os.Stdout, os.Stdin)
+		return true, recordLogs()
 	case LoggedRunCommand:
 		return true, loggedRun(args[1:])
 	}

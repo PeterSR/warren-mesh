@@ -101,3 +101,72 @@ func CheckPrivateRuntime(dir string) error {
 func runtimeError(err error) error {
 	return fmt.Errorf("runtime directory: %w (use a directory of your own: set XDG_RUNTIME_DIR, WARREN_RUNTIME_DIR or --runtime-dir)", err)
 }
+
+// TightenDir makes the directory at dir private to this user: mode 0700,
+// whatever an earlier version created it with.
+func TightenDir(dir string) error {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm() == 0o700 {
+		return nil
+	}
+	return os.Chmod(dir, 0o700)
+}
+
+// TightenNamed makes each of the named regular files directly in dir private
+// to this user (mode 0600) when it gives anything to group or others. A name
+// that does not exist, or has no regular file behind it, is skipped. Unlike
+// TightenFiles it leaves every other file of dir alone: for a directory that
+// holds files of others.
+func TightenNamed(dir string, names ...string) error {
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		fi, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 == 0 {
+			continue
+		}
+		if err := os.Chmod(path, 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// TightenFiles makes each regular file directly in dir private to this user
+// (mode 0600) when it gives anything to group or others, and leaves the
+// rest alone. A file that disappears meanwhile is skipped (a SQLite -wal or
+// -shm can). It repairs state files an earlier version created with the
+// process's umask.
+func TightenFiles(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		fi, err := e.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode().Perm()&0o077 == 0 {
+			continue
+		}
+		if err := os.Chmod(filepath.Join(dir, e.Name()), 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}

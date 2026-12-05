@@ -21,6 +21,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/supapi"
@@ -69,6 +70,10 @@ type Daemon struct {
 	ctx       context.Context
 	stop      context.CancelFunc // ends the daemon (after leaving)
 	heartbeat atomic.Int64
+
+	// committedRow replaces the store's committed-row read when set (a test
+	// seam for injecting store faults).
+	committedRow func(key string) (*store.Committed, error)
 
 	// follows counts the open remote log follows per caller.
 	followMu sync.Mutex
@@ -249,7 +254,7 @@ func Start(ctx context.Context, cfg Config) (*Daemon, error) {
 		return fail(err)
 	}
 	if cfg.SupervisorConn != nil {
-		d.spawn(func() { _ = d.sup.ServeConn(ctx, cfg.SupervisorConn) })
+		d.spawn(func() { _ = d.sup.ServeConn(ctx, own.Wrap(cfg.SupervisorConn)) })
 	}
 	d.heartbeat.Store(time.Now().UnixNano())
 	if m != nil {

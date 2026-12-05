@@ -171,6 +171,10 @@ func TestControlRoundTrip(t *testing.T) {
 	if st["state"] != "active" || st["generation"] != float64(3) || len(st["programs"].([]any)) != 1 || st["members"] != float64(1) {
 		t.Fatalf("status: %v", st)
 	}
+	// A stopped program still reports its (empty) instances.
+	if inst, ok := st["programs"].([]any)[0].(map[string]any)["instances"].([]any); !ok || len(inst) != 0 {
+		t.Fatalf("a stopped program has no instances array: %v", st["programs"])
+	}
 	if ms := do("GET", "/v1/control/members", "", 200)["members"].([]any); len(ms) != 1 || ms[0].(map[string]any)["name"] != "laptop" {
 		t.Fatalf("members: %v", ms)
 	}

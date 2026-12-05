@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net"
@@ -139,6 +140,14 @@ type Network interface {
 	Run(context.Context, Run, string, io.Reader, io.Writer) error
 }
 
+// TargetError is a Network's refusal of a target it will not reach, such as
+// one in the wrong form. Handler answers it as 400 bad-target with Reason as
+// the detail, so the user sees why; any other error is answered without
+// its text and logged by the plugin.
+type TargetError struct{ Reason string }
+
+func (e *TargetError) Error() string { return e.Reason }
+
 // Handler serves the protocol on dial.sock for a link plugin: it checks
 // every request and upload, writes the files to a private directory and
 // hands them to network.
@@ -156,8 +165,16 @@ func Handler(network Network) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		p, err := network.Probe(ctx, req.Target)
+		var refused *TargetError
+		if errors.As(err, &refused) {
+			upgrade.WriteError(w, 400, "bad-target", refused.Reason)
+			return
+		}
 		if err != nil || !platform.MatchString(p) {
-			upgrade.WriteError(w, 502, "probe-failed", "bootstrap platform probe failed")
+			// The cause can name local paths or carry the remote's
+			// output, so it goes to this plugin's log, not the answer.
+			slog.Warn("bootstrap probe failed", "target", req.Target, "platform", p, "err", err)
+			upgrade.WriteError(w, 502, "probe-failed", "bootstrap platform probe failed; see the link's log")
 			return
 		}
 		upgrade.WriteJSON(w, 200, Platform{p})
@@ -185,6 +202,7 @@ func Handler(network Network) http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_ = http.NewResponseController(w).Flush()
 		if err := network.Run(ctx, req, dir, stdin, stream{w}); err != nil {
+			slog.Warn("bootstrap run failed", "target", req.Target, "err", err)
 			w.Header().Set(ExitHeader, "failed")
 			return
 		}
@@ -327,7 +345,7 @@ func (tarPadding) Write(p []byte) (int, error) {
 func NewClient(socket string) *http.Client {
 	return &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			return fsutil.DialUnix(ctx, nil, socket)
 		},
 		DisableKeepAlives: true,
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -345,11 +363,14 @@ func ProbeTarget(ctx context.Context, client *http.Client, target string) (strin
 	req.Header.Set("Content-Type", "application/json")
 	res, err := client.Do(req)
 	if err != nil {
-		return "", errors.New("bootstrap probe did not answer")
+		return "", fmt.Errorf("bootstrap probe did not answer: %w", err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return "", fmt.Errorf("bootstrap probe of %s refused: %w", target, upgrade.ReadError(res))
+	}
 	var p Platform
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&p) != nil || !platform.MatchString(p.Platform) {
+	if json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&p) != nil || !platform.MatchString(p.Platform) {
 		return "", errors.New("bootstrap probe did not return a platform")
 	}
 	return p.Platform, nil

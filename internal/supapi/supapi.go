@@ -3,7 +3,6 @@ package supapi
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"slices"
@@ -11,6 +10,8 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
+	"github.com/warren-mesh/warren-mesh/internal/httpx"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 )
@@ -86,12 +87,13 @@ func (s *Server) Supervisor() string {
 	return ""
 }
 
-func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+// server is the HTTP server of the supervisor API.
+func (s *Server) server() *http.Server {
 	var handler http.Handler = s.routes()
 	if s.cfg.Wrap != nil {
 		handler = s.cfg.Wrap(handler)
 	}
-	srv := &http.Server{
+	return &http.Server{
 		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second,
 		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
 			return context.WithValue(ctx, connKey{}, conn)
@@ -104,12 +106,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			}
 		},
 	}
-	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
-	defer stop()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+}
+
+// Serve answers on ln until it is closed or ctx ends.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	return httpx.Serve(ctx, s.server(), ln)
 }
 
 func (s *Server) routes() *upgrade.Mux {
@@ -269,29 +270,9 @@ func validStatus(status []supervisor.Status) bool {
 	return true
 }
 
-// ServeConn takes the initially connected supervisor stream. The ordinary
-// socket remains available for an authenticated reconnection after EOF.
-func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
-	return s.Serve(ctx, &singleConn{Conn: conn, done: make(chan struct{})})
-}
-
-type singleConn struct {
-	net.Conn
-	accepted bool
-	done     chan struct{}
-	once     sync.Once
-}
-
-func (s *singleConn) Accept() (net.Conn, error) {
-	if !s.accepted {
-		s.accepted = true
-		return s.Conn, nil
-	}
-	<-s.done
-	return nil, net.ErrClosed
-}
-func (s *singleConn) Addr() net.Addr { return s.Conn.LocalAddr() }
-func (s *singleConn) Close() error {
-	s.once.Do(func() { close(s.done) })
-	return s.Conn.Close()
+// ServeConn takes the initially connected supervisor stream and serves it
+// until it closes or ctx ends. The ordinary socket remains available for an
+// authenticated reconnection after EOF.
+func (s *Server) ServeConn(ctx context.Context, conn *own.Conn) error {
+	return httpx.ServeOne(ctx, s.server(), conn)
 }

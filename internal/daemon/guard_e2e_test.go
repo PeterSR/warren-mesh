@@ -116,7 +116,8 @@ func TestRemoteChangesOnDialOnlyNode(t *testing.T) {
 			return false
 		}
 		seen, err = a.d.Node().Store().Blob(row.Digest)
-		return err == nil && seen.Digest.String() == b.d.committedDigest(object.KindProgram, "job")
+		want, cerr := b.d.committedDigest(object.KindProgram, "job")
+		return err == nil && cerr == nil && seen.Digest.String() == want
 	})
 	apply(t, b.d, prog("job", sleeperExe, "local"))
 	o := seen.Object

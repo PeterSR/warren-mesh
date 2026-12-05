@@ -15,6 +15,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/h2c"
 	"github.com/warren-mesh/warren-mesh/internal/linkapi"
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
@@ -22,7 +23,8 @@ import (
 
 // Link is the dialing part of the link contract.
 type Link interface {
-	Dial(context.Context, string) (net.Conn, error)
+	// Dial returns a channel that the caller owns.
+	Dial(context.Context, string) (*own.Conn, error)
 }
 
 var _ Link = (*linkapi.Server)(nil)
@@ -48,6 +50,9 @@ type Options struct {
 	// Joined, if set, is told about every join this node answered with a
 	// proof, after the endorsement was signed. ctx is the channel's.
 	Joined func(ctx context.Context, req JoinRequest)
+	// Routes, if set, is asked for the routes this node shares with the
+	// member asker (GET /v1/peer/routes); see SharedRoute.
+	Routes func(asker string) []SharedRoute
 }
 
 // Node pairs pipes, serves exports and pulls into one receiving engine.
@@ -57,6 +62,7 @@ type Node struct {
 	admit      func(context.Context, JoinRequest) (string, error)
 	sponsoring func(JoinRequest) (func(error), error)
 	joined     func(context.Context, JoinRequest)
+	routes     func(string) []SharedRoute
 	storeEpoch string
 	preauth    chan struct{}
 	// openSpent is the bytes of large open bodies (above openFreeBytes)
@@ -89,6 +95,7 @@ type Node struct {
 	lifeMu  sync.Mutex
 	closing bool
 	wg      sync.WaitGroup
+	spawned atomic.Int64 // goroutines spawn started, for tests that show nothing was started
 }
 
 // spawn runs f in a goroutine the node waits for in Wait. It reports false,
@@ -97,6 +104,7 @@ func (n *Node) spawn(f func()) bool {
 	if !n.enter() {
 		return false
 	}
+	n.spawned.Add(1)
 	go func() {
 		defer n.wg.Done()
 		f()
@@ -161,7 +169,7 @@ func New(engine *receive.Engine, key *nodekey.Key, opt Options) (*Node, error) {
 		return nil, err
 	}
 	n := &Node{
-		engine: engine, key: key, admit: opt.Admit, sponsoring: opt.Sponsoring, joined: opt.Joined, preauth: make(chan struct{}, maxPreauth),
+		engine: engine, key: key, admit: opt.Admit, sponsoring: opt.Sponsoring, joined: opt.Joined, routes: opt.Routes, preauth: make(chan struct{}, maxPreauth),
 		acceptTimeout: acceptHandshakeTimeout,
 		storeEpoch:    epoch, hostListen: !opt.DialOnly, hostRelay: !opt.NoRelay,
 		changed: make(chan struct{}), sessions: map[sessionKey]*Session{}, pulling: map[string]chan struct{}{},
@@ -263,7 +271,7 @@ type Session struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	incarnation uint64
-	parent      net.Conn
+	parent      *own.Conn
 	nonce       string
 	// opened is the engine's elapsed clock when the session was
 	// authenticated: a guard confirm counts only over a session opened
@@ -273,7 +281,7 @@ type Session struct {
 	guardClosed atomic.Bool
 
 	// node.mu protects the pairing and close state.
-	reverse     net.Conn
+	reverse     *own.Conn
 	client      *http.Client
 	clientReady chan struct{}
 	closed      bool
@@ -391,7 +399,9 @@ func (s *Session) setClient(c net.Conn) *http.Client {
 	return client
 }
 
-func (n *Node) session(ctx context.Context, key string, inbound bool, c net.Conn, nonce string) (*Session, error) {
+// session registers the session for key, which keeps c as its parent pipe
+// once the checks pass. A refused session leaves c to its owner.
+func (n *Node) session(ctx context.Context, key string, inbound bool, c *own.Conn, nonce string) (*Session, error) {
 	inc, _, allowed, _ := n.engine.Channel(key)
 	if !allowed {
 		return nil, receive.ErrNotMember
@@ -410,11 +420,11 @@ func (n *Node) session(ctx context.Context, key string, inbound bool, c net.Conn
 	}
 	n.wg.Add(1) // the second goroutine; the first count keeps Wait from returning
 	ctx, cancel := context.WithCancel(ctx)
-	s := &Session{node: n, id: id, ctx: ctx, cancel: cancel, parent: c, nonce: nonce, incarnation: inc, clientReady: make(chan struct{}),
+	s := &Session{node: n, id: id, ctx: ctx, cancel: cancel, parent: c.Keep(), nonce: nonce, incarnation: inc, clientReady: make(chan struct{}),
 		opened: n.engine.Elapsed()}
 	n.sessions[id] = s
 	n.noteSession(key, 1)
-	context.AfterFunc(ctx, func() { // its pipes end with its context
+	context.AfterFunc(ctx, func() { // own:ok the session closes itself with its Close, the owning type
 		defer n.wg.Done()
 		s.Close()
 	})

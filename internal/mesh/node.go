@@ -25,8 +25,10 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/invite"
 	"github.com/warren-mesh/warren-mesh/internal/linkapi"
+	"github.com/warren-mesh/warren-mesh/internal/member"
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/peer"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
@@ -65,9 +67,12 @@ type Node struct {
 	peer     *peer.Node
 	invites  *invite.Book
 	pinned   map[routeKey]string
-	reported map[routeKey]bool // routes the links reported, under mu
-	learnMu  sync.Mutex        // one learnRoute at a time
-	learned  []learnedRoute    // routes back to the nodes this one sponsored, under mu
+	reported map[routeKey]bool    // routes the links reported, under mu
+	learnMu  sync.Mutex           // one learnRoute at a time
+	learned  []learnedRoute       // routes back to the nodes this one sponsored, under mu
+	asked    map[string]time.Time // when each member was last asked for its routes, under mu
+	// askedView is the member view every member up was last asked under, under mu.
+	askedView *member.View
 	// beforeLearnLock, for tests, runs in learnRoute before the learn lock.
 	beforeLearnLock atomic.Pointer[func()]
 	joins           chan struct{} // admission checks running at once
@@ -112,7 +117,7 @@ func (n *Node) spawn(f func()) bool {
 // under returns ctx ended also when the node closes.
 func (n *Node) under(ctx context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(n.ctx, cancel)
+	stop := context.AfterFunc(n.ctx, cancel) // own:ok cancels a context, no connection is involved
 	return ctx, func() { stop(); cancel() }
 }
 
@@ -160,7 +165,7 @@ func Open(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &Node{cfg: cfg, log: cfg.Log, key: k, db: db, links: map[string]*link{}, routes: map[routeKey]*routeState{}, pinned: map[routeKey]string{}, reported: map[routeKey]bool{}, joins: make(chan struct{}, 4)}
+	n := &Node{cfg: cfg, log: cfg.Log, key: k, db: db, links: map[string]*link{}, routes: map[routeKey]*routeState{}, pinned: map[routeKey]string{}, reported: map[routeKey]bool{}, asked: map[string]time.Time{}, joins: make(chan struct{}, 4)}
 	n.ctx, n.cancel = context.WithCancel(context.Background())
 	fail := func(err error) (*Node, error) {
 		_ = db.Close()
@@ -169,7 +174,7 @@ func Open(cfg Config) (*Node, error) {
 	if n.engine, err = receive.Open(db, k, receive.Options{Now: cfg.Now, RefuseRequest: cfg.RefuseRequest, RequestHold: cfg.RequestHold, Guard: cfg.Guard}); err != nil {
 		return fail(err)
 	}
-	if n.peer, err = peer.New(n.engine, k, peer.Options{Admit: n.admit, Sponsoring: n.sponsoring, Joined: n.learnRoute}); err != nil {
+	if n.peer, err = peer.New(n.engine, k, peer.Options{Admit: n.admit, Sponsoring: n.sponsoring, Joined: n.learnRoute, Routes: n.sharedRoutes}); err != nil {
 		return fail(err)
 	}
 	rows, err := db.Invites()
@@ -379,7 +384,7 @@ func (n *Node) AddLink(ctx context.Context, id, program, dir string, sections ..
 	ctx, stop := n.under(context.WithValue(ctx, linkCtx{}, [2]string{id, program}))
 	srv := linkapi.New(id, filepath.Join(dir, "dial.sock"), linkapi.Handlers{
 		Routes: func(rs []linkapi.Route) { n.setRoutes(id, rs) },
-		Incoming: func(c net.Conn, addr string, done func()) {
+		Incoming: func(c *own.Conn, addr string, done func()) {
 			if !n.spawn(func() { n.peer.Incoming(ctx, c, addr, done) }) {
 				done()
 				_ = c.Close()
@@ -550,6 +555,7 @@ func (n *Node) dialRound(ctx context.Context) {
 			return
 		}
 	}
+	n.askRoutes(ctx)
 }
 
 func (n *Node) backoff(k routeKey, status string, member bool) {
@@ -721,7 +727,7 @@ func (n *Node) RouteTo(key string) (id, address string, ok bool) {
 
 // OpenStream opens a new channel to member key on a direct route and sends a
 // stream open with hdr; on 101 it returns the stream connection.
-func (n *Node) OpenStream(ctx context.Context, key string, hdr http.Header) (net.Conn, error) {
+func (n *Node) OpenStream(ctx context.Context, key string, hdr http.Header) (*own.Conn, error) {
 	id, addr, ok := n.RouteTo(key)
 	if !ok {
 		// The session may be the other side's dial: this node's own routes

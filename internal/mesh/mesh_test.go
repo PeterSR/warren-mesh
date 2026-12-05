@@ -619,6 +619,7 @@ func TestLearnedRouteWithAnotherKeyIsDropped(t *testing.T) {
 	// The address b gave now belongs to another node.
 	d := startNode(t, ctx, "other")
 	waitLink(t, d)
+	a.learnMu.Lock() // as every writer of the list does: a dial's write-back would undo this
 	a.mu.Lock()
 	for i := range a.learned {
 		if a.learned[i].Name == "server" {
@@ -626,6 +627,7 @@ func TestLearnedRouteWithAnotherKeyIsDropped(t *testing.T) {
 		}
 	}
 	a.mu.Unlock()
+	a.learnMu.Unlock()
 	a.setRoutes("tcp", nil)
 	a.mu.Lock()
 	st := a.routes[routeKey{"tcp", d.link.Address()}]
@@ -737,6 +739,8 @@ func TestLearnedRoutesLoadTolerantly(t *testing.T) {
 // moveLearned points the learned route of the node called name at address and
 // makes the table claim that key answered there, as if it had earlier.
 func moveLearned(a *tnode, name, address, key string) routeKey {
+	a.learnMu.Lock() // as every writer of the list does: a dial's write-back would undo this
+	defer a.learnMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for i := range a.learned {
@@ -1038,9 +1042,11 @@ func TestStaleEntryDoesNotBlockANewJoiner(t *testing.T) {
 	a, _, _ := joinedTrio(t, ctx)
 	e := startNode(t, ctx, "extra")
 	waitLink(t, e)
+	a.learnMu.Lock()
 	a.mu.Lock()
 	a.learned = append(a.learned, learnedRoute{Link: "tcp", Address: e.link.Address(), Key: "ed25519:ghost", Name: "ghost"})
 	a.mu.Unlock()
+	a.learnMu.Unlock()
 	code, err := a.Invite("", "tcp", time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -1096,6 +1102,11 @@ func TestIdenticalRejoinChangesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.For(t, "learned", func() bool { return a.learnedAddresses()["server"] == b.link.Address() })
+	testwait.For(t, "the route proven by a dial", func() bool { // the proof is saved once; wait for it
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.learned) == 1 && a.learned[0].Proven
+	})
 	saved, _, err := a.db.Meta(learnedRouteMeta)
 	if err != nil {
 		t.Fatal(err)
@@ -1114,4 +1125,112 @@ func TestIdenticalRejoinChangesNothing(t *testing.T) {
 			t.Fatalf("a re-join logged: %s", line)
 		}
 	}
+}
+
+// Two nodes that joined through the same sponsor, on a link that reports
+// no routes, reach each other through the routes the sponsor shares: each
+// keeps the other's address from the node that admitted it.
+func TestMembersShareTheRoutesTheyLearned(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, b, c := startNode(t, ctx, "laptop"), startNode(t, ctx, "server"), startNode(t, ctx, "pi")
+	for _, n := range []*tnode{a, b, c} {
+		waitLink(t, n)
+	}
+	if err := a.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range []*tnode{b, c} {
+		code, err := a.Invite("", "tcp", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Join(ctx, JoinOptions{Code: &code, KeepRoute: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reaches := func(from, to *tnode) bool {
+		id, addr, ok := from.RouteTo(to.Self())
+		if !ok || id != "tcp" || addr != to.link.Address() {
+			return false
+		}
+		return slices.Contains(from.PeersUp(), to.Self())
+	}
+	testwait.For(t, "server and pi reach each other", func() bool { return reaches(b, c) && reaches(c, b) })
+	b.mu.Lock()
+	var got []learnedRoute
+	got = append(got, b.learned...)
+	b.mu.Unlock()
+	if len(got) != 1 || got[0].Key != c.Self() || got[0].Via != a.Self() {
+		t.Fatalf("server's learned routes: %+v", got)
+	}
+	// The sponsor's own routes are its own, not shared back to it.
+	a.mu.Lock()
+	for _, r := range a.learned {
+		if r.Via != "" {
+			t.Errorf("the sponsor kept a shared route: %+v", r)
+		}
+	}
+	a.mu.Unlock()
+}
+
+// A member shares only routes to nodes it admitted, so a route to node K
+// given by a member that did not admit K is not kept.
+func TestSharedRouteNeedsTheAdmitter(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, b, c := joinedTrio(t, ctx)
+	// b did not admit c: its word on c's address is not taken.
+	c.learnShared(b.Self(), []peer.SharedRoute{{Link: "tcp", Address: "127.0.0.1:9", Key: a.Self(), Name: "laptop"}})
+	b.learnShared(c.Self(), []peer.SharedRoute{{Link: "tcp", Address: "127.0.0.1:9", Key: a.Self(), Name: "laptop"}})
+	for _, n := range []*tnode{b, c} {
+		n.mu.Lock()
+		for _, r := range n.learned {
+			if r.Address == "127.0.0.1:9" {
+				t.Errorf("%s kept a route from a member that did not admit its node: %+v", n.Name(), r)
+			}
+		}
+		n.mu.Unlock()
+	}
+	// a admitted b: a's word is taken, on a link the receiver has.
+	c.learnShared(a.Self(), []peer.SharedRoute{{Link: "nope", Address: "127.0.0.1:8", Key: b.Self(), Name: "server"},
+		{Link: "tcp", Address: "127.0.0.1:7", Key: b.Self(), Name: "server"}})
+	if got := c.learnedAddresses()["server"]; got != "127.0.0.1:7" {
+		t.Fatalf("pi's route to server from its admitter: %q", got)
+	}
+}
+
+// A node that asked its sponsor for routes before another node joined learns
+// the newcomer's route when the member view changes, not five minutes later.
+func TestRoutesAreSharedAgainWhenAMemberJoins(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, b, c := startNode(t, ctx, "laptop"), startNode(t, ctx, "server"), startNode(t, ctx, "pi")
+	for _, n := range []*tnode{a, b, c} {
+		waitLink(t, n)
+	}
+	if err := a.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	join := func(j *tnode) {
+		code, err := a.Invite("", "tcp", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Join(ctx, JoinOptions{Code: &code, KeepRoute: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join(b)
+	testwait.For(t, "server to ask the laptop", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		_, ok := b.asked[a.Self()]
+		return ok
+	})
+	join(c)
+	testwait.For(t, "server to learn pi's route", func() bool {
+		_, ok := b.learnedAddresses()["pi"]
+		return ok
+	})
 }

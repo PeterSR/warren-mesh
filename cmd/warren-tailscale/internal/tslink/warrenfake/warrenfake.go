@@ -343,7 +343,7 @@ func (f *Fake) WaitRoutes(timeout time.Duration, ok func([]Route) bool) ([]Route
 // Dial sends CONNECT addr to the plugin's dial.sock. On 200 it returns the
 // connection; otherwise a *DialError.
 func (f *Fake) Dial(addr string) (net.Conn, error) {
-	c, err := net.DialTimeout("unix", filepath.Join(f.dir, "dial.sock"), 5*time.Second)
+	c, err := net.DialTimeout("unix", filepath.Join(f.dir, "dial.sock"), 5*time.Second) // fsutil:ok a test fake that stands in for Warren and reads nothing a peer could attach to
 	if err != nil {
 		return nil, err
 	}

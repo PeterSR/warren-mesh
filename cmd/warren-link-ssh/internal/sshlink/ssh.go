@@ -35,7 +35,7 @@ var targetPattern = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@([a-zA-Z0-9
 
 func checkTarget(target string) error {
 	if len(target) > 253 || !targetPattern.MatchString(target) || strings.Contains(target, "..") {
-		return errors.New("SSH target must be user@host")
+		return &bootstrap.TargetError{Reason: "the SSH link needs the target as user@host, for example alice@server"}
 	}
 	return nil
 }

@@ -30,7 +30,7 @@ func TestTemplatesMatchPresets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	doc, err := Build("linux-systemd", "linux/amd64", version.Version, dir)
+	doc, err := Build("linux-systemd", "linux/amd64", version.Release, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

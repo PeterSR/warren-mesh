@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/httpx"
 	"github.com/warren-mesh/warren-mesh/internal/invite"
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/object"
@@ -20,13 +21,7 @@ import (
 )
 
 func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	stop := context.AfterFunc(ctx, func() { srv.Close() })
-	defer stop()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return httpx.Serve(ctx, &http.Server{Handler: h}, ln)
 }
 
 func fail(w http.ResponseWriter, status int, code string, err error) {

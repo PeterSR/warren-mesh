@@ -155,6 +155,11 @@ func (k *Key) TLSConfig(server bool) *tls.Config {
 		NextProtos:            []string{ALPN},
 		InsecureSkipVerify:    true, // no CA: the key is checked against the member list
 		VerifyPeerCertificate: verifyEd25519,
+		// PeerKey and the member check run on a full handshake on every
+		// channel: a resumed TLS session skips VerifyPeerCertificate.
+		// Resumption is off, so a Config that is ever reused or cached
+		// cannot resume (a fresh Config per channel only happens to).
+		SessionTicketsDisabled: true,
 	}
 	if server {
 		c.ClientAuth = tls.RequireAnyClientCert
@@ -186,7 +191,10 @@ func peerKey(der []byte) (ed25519.PublicKey, error) {
 }
 
 // PeerKey is the fingerprint of the key the other end proved in the TLS
-// handshake.
+// handshake. The connection must have used TLSConfig, whose
+// VerifyPeerCertificate already checked the certificate during the
+// handshake; PeerKey only reads the key from it rather than check its
+// signature a second time on every channel.
 func PeerKey(st tls.ConnectionState) (string, error) {
 	if st.NegotiatedProtocol != ALPN {
 		return "", fmt.Errorf("nodekey: peer did not agree on %s", ALPN)
@@ -194,9 +202,9 @@ func PeerKey(st tls.ConnectionState) (string, error) {
 	if len(st.PeerCertificates) != 1 {
 		return "", errors.New("nodekey: no peer certificate")
 	}
-	pub, err := peerKey(st.PeerCertificates[0].Raw)
-	if err != nil {
-		return "", err
+	pub, ok := st.PeerCertificates[0].PublicKey.(ed25519.PublicKey)
+	if !ok {
+		return "", errors.New("nodekey: peer certificate is not ed25519")
 	}
 	return Fingerprint(pub), nil
 }

@@ -150,10 +150,14 @@ type Committed struct {
 	Gen    uint64
 }
 
+// committedQuery reads one committed row by key.
+const committedQuery = `SELECT key,digest,gen FROM committed WHERE key=?`
+
 // Committed returns the committed row of key (tombstones included).
 func (s *Store) Committed(key string) (*Committed, error) {
 	var c Committed
-	err := s.db.QueryRow(`SELECT key,digest,gen FROM committed WHERE key=?`, key).Scan(&c.Key, &c.Digest, &c.Gen)
+	s.queries.Add(1)
+	err := s.committedStmt.QueryRow(key).Scan(&c.Key, &c.Digest, &c.Gen)
 	if err != nil {
 		return nil, notFound(err)
 	}

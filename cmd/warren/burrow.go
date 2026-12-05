@@ -269,7 +269,7 @@ func burrow(ctx context.Context, c *client, opt daemon.InstallOptions, target st
 	// proved itself for this run, and its locally authenticated peer
 	// session. The output is shown for diagnosis with the invite redacted
 	// and control characters removed.
-	output := newTargetOutput(os.Stderr, red.Code, attempt.Token)
+	output := newTargetOutput(termErr(), red.Code, attempt.Token)
 	err = bootstrap.Send(ctx, remote, run, sources, output)
 	output.Flush()
 	if err != nil {
@@ -836,7 +836,7 @@ func confirmBurrow(ctx context.Context, c *client, status daemon.Status, key str
 				return fmt.Errorf("target has not finished committing its install: %w", errBurrowSettling)
 			}
 		}
-		fmt.Printf("burrowed %s (%s)\n", p.Name, key)
+		outf("burrowed %s (%s)\n", p.Name, key)
 		return nil
 	}
 	return errors.New("the target's authenticated peer session is offline")

@@ -53,6 +53,24 @@ paths:
                 version: 3
                 services:
                   - {name: chat, labels: {app: chat}, annotations: {}, protocols: [chat/1], up: true}
+        '403':
+          description: "`not-member`: the session is closed, its member is no longer active, or this node no longer listens for the inbound session it came on."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: "`not-available`: the node could not read its policy."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   headers:
     XWarrenError:

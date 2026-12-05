@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/sdk/selector"
 )
 
@@ -36,7 +36,7 @@ type child struct {
 	closed   bool
 	revision string
 	watches  []*os.File
-	streams  map[*childConn]struct{}
+	streams  map[*own.Conn]struct{}
 }
 
 // retiredPrefix names the directories under children/ that hold what a
@@ -145,7 +145,7 @@ func (r *Registry) bindChild(name, uid string) (*child, error) {
 		}
 	}
 	c := &child{name: name, uid: uid, path: path, current: r.cfg.ChildCurrent,
-		out: newSlots(MaxStreamsPerLocal), streams: map[*childConn]struct{}{}}
+		out: newSlots(MaxStreamsPerLocal), streams: map[*own.Conn]struct{}{}}
 	for _, dir := range []struct {
 		path string
 		out  **fsutil.ChildDir
@@ -508,35 +508,48 @@ func (c *child) removeTo(name string) {
 	}
 }
 
-func (c *child) dial(ctx context.Context, service, revision string) (net.Conn, error) {
+func (c *child) dial(ctx context.Context, service, revision string) (*own.Conn, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if revision != c.revision || !c.validLocked() {
+		c.mu.Unlock()
 		return nil, errors.New("child directory is retired or replaced")
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	conn, err := c.serve.Dial(dialCtx, service+".sock")
 	if err != nil {
+		c.mu.Unlock()
 		return nil, err
 	}
-	return c.addStream(conn), nil
+	oc := own.Wrap(conn)
+	c.streams[oc] = struct{}{}
+	c.mu.Unlock()
+	c.untrackOnClose(oc)
+	return oc, nil
 }
 
-func (c *child) track(conn net.Conn) (net.Conn, error) {
+// track registers a stream of the child's own for retirement to interrupt.
+// The caller keeps owning it, and closes it on an error.
+func (c *child) track(conn *own.Conn) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.validLocked() {
-		conn.Close()
-		return nil, serr(403, "refused", "child directory is retired or replaced")
+		c.mu.Unlock()
+		return serr(403, "refused", "child directory is retired or replaced")
 	}
-	return c.addStream(conn), nil
+	c.streams[conn] = struct{}{}
+	c.mu.Unlock()
+	c.untrackOnClose(conn)
+	return nil
 }
 
-func (c *child) addStream(conn net.Conn) net.Conn {
-	cc := &childConn{Conn: conn, child: c}
-	c.streams[cc] = struct{}{}
-	return cc
+// untrackOnClose forgets conn when it closes. A handle made by Keep shares
+// the connection, so interrupting the registered one reaches its owner.
+func (c *child) untrackOnClose(conn *own.Conn) {
+	conn.OnClose(func() {
+		c.mu.Lock()
+		delete(c.streams, conn) // nil once the child closed: deleting is a no-op
+		c.mu.Unlock()
+	})
 }
 
 func (c *child) watch(onChange func()) {
@@ -568,27 +581,8 @@ func (c *child) close() {
 	}
 	c.mu.Unlock()
 	for conn := range cs {
-		_ = conn.Close()
+		conn.Interrupt() // its owner closes it
 	}
-}
-
-type childConn struct {
-	net.Conn
-	child *child
-}
-
-func (c *childConn) Close() error {
-	c.child.mu.Lock()
-	delete(c.child.streams, c)
-	c.child.mu.Unlock()
-	return c.Conn.Close()
-}
-
-func (c *childConn) CloseWrite() error {
-	if conn, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return conn.CloseWrite()
-	}
-	return fmt.Errorf("child connection does not support half-close")
 }
 
 func (r *Registry) probeChildren() {

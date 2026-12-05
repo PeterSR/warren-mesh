@@ -127,7 +127,7 @@ func newProofHarness(t *testing.T, a burrowAttempt) *proofHarness {
 			t.Fatal(err)
 		}
 	}
-	raw, err := preset.Build("linux-exec", "linux/amd64", version.Version, bins)
+	raw, err := preset.Build("linux-exec", "linux/amd64", version.Release, bins)
 	if err != nil {
 		t.Fatal(err)
 	}

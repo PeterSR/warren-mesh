@@ -61,6 +61,12 @@ func launchEnv(l supervisor.Launch) []string {
 	return []string{"WARREN_LAUNCH=" + l.Nonce, "WARREN_MESH=" + l.Mesh}
 }
 
+// helperEnv is what the launch's record-logs helper's environment holds that
+// names it: a marker derived from the nonce (see helperMarker), not the nonce.
+func helperEnv(l supervisor.Launch) []string {
+	return []string{helperEnvName + "=" + helperMarker(l.Nonce), "WARREN_MESH=" + l.Mesh}
+}
+
 // acceptImage accepts the launch binary's hash, and the supervisor's own
 // executable: the launch helper's image before it execs the program, and
 // after an exec that failed, until it exits.

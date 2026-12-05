@@ -5,6 +5,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/warren-mesh/warren-mesh/internal/handover"
 )
 
 // MaxSunPath is the longest unix socket path: sun_path is 108 bytes with
@@ -14,7 +16,7 @@ const MaxSunPath = 107
 // ConnUID is the uid of the process at the other end of a unix socket
 // connection (SO_PEERCRED), as seen from this process's user namespace.
 func ConnUID(c net.Conn) (int, bool) {
-	uc, ok := c.(*net.UnixConn)
+	uc, ok := handover.Unix(c)
 	if !ok {
 		return 0, false
 	}

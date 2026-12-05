@@ -14,7 +14,8 @@
 // (sdk/...) may use internal lib and framework packages, and nothing else
 // from internal/ unless the baseline says so. A first-party plugin (cmd/
 // other than cmd/warren) imports nothing from internal/, except that its
-// tests may use internal/testwait.
+// tests may use the packages of pluginTestMayUse. Those packages import only
+// the standard library, lib packages and each other.
 //
 // A package that layers.txt does not place fails: a new package has to be
 // put in a layer. baseline.txt freezes violations that already existed. It
@@ -52,8 +53,10 @@ const (
 
 var rank = map[string]int{Lib: 0, Framework: 1, Vocabulary: 2, Engine: 3, Composition: 4, Cmd: 5}
 
-// pluginTestMayUse is the one internal package a plugin's tests may import.
-const pluginTestMayUse = "internal/testwait"
+// pluginTestMayUse is the set of internal packages a plugin's tests may
+// import. Its members import (outside their test files) only lib packages
+// and each other, so they cannot quietly start importing Warren's nouns.
+var pluginTestMayUse = []string{"internal/testwait", "internal/warrentest"}
 
 // Package is the part of go list's answer the checker reads. Paths are
 // relative to the module.
@@ -253,10 +256,13 @@ func forbidden(layers Layers, from, layer, to string, test bool) string {
 		return "" // reported as unplaced
 	}
 	if isPlugin(from) && strings.HasPrefix(to, "internal/") {
-		if test && to == pluginTestMayUse {
+		if test && slices.Contains(pluginTestMayUse, to) {
 			return ""
 		}
 		return "a plugin imports nothing from internal/; use the SDK"
+	}
+	if !test && slices.Contains(pluginTestMayUse, from) && toLayer != Lib && !slices.Contains(pluginTestMayUse, to) {
+		return fmt.Sprintf("%s may be imported by plugins' tests, so it imports only lib packages and the other members of that set, not %s", from, to)
 	}
 	if layer == TestOnly {
 		return ""

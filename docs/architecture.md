@@ -397,7 +397,18 @@ address as a durable route back to the new member on the link the join
 arrived on, at most 256 of them, one per key and link. So a sponsor whose
 link lists no peers, such as TCP without `--peer`, can still dial the nodes
 it admitted and open streams to them. Only the node that admitted a key keeps
-its route, and a changed address from that node is applied at once. The route
+its route, and a changed address from that node is applied at once.
+
+Members share these routes so that nodes with different sponsors (two
+servers burrowed from one laptop, say) reach each other. A node asks every
+member it has a session with for the routes that member learned from the
+joins it admitted (`GET /v1/peer/routes`), when the session comes up and
+every five minutes while it lasts. It keeps a route to node K only when it
+comes from the member that admitted K, never in place of a route of its own
+to K, at most 256 shared routes, and only on a link of the same name that it
+runs. A shared route is kept and dropped like a learned one, below, and is
+used only once the node at the address proves K's key. A member running
+an older Warren answers 404 and shares nothing. The route
 goes when the key stops being an active member, or when the address answers
 as another key or as this node itself. A node that is merely offline keeps
 its route. While the route's key is known the sponsor probes it on the member
@@ -407,6 +418,18 @@ most, until it answers. A known
 limit: an address that now belongs to something that is not a Warren stays on
 the member backoff (a probe every 30 seconds at most) until the key stops
 being an active member.
+
+Several routes can name one address: a node keeps a candidate per key there,
+its own and shared ones side by side, and only a dial's proof decides, after
+which the candidates for other keys go and the surviving one is recorded as
+proven (also across restarts). This node's own routes and the shared ones
+are separate groups of 256 each, and in each group every giver (this node
+for its own, each member for the routes it shares) has a fair share: the
+cap divided by the givers that hold entries. At the cap a node evicts from the
+giver holding the most entries, which is over its share, and only from that
+giver: its oldest unproven route first, else its oldest proven one. So one
+member that floods, with routes that are all proven, can only push out its
+own, and a giver under its share loses nothing.
 
 An invite code is `wrn1.` followed by base64url JSON with the mesh, the node
 name, the link and route address of the inviter, the inviter's key and a
@@ -478,8 +501,9 @@ it dials the routes that are due:
   lockout guard), the side that dialled redials at once.
 
 Besides the routes a link reports, Warren keeps the route of an installed
-node to its sponsor (from the invite) and the routes back to the nodes it
-sponsored ([Join and admission](#join-and-admission)).
+node to its sponsor (from the invite), the routes back to the nodes it
+sponsored and the routes its members shared of the nodes they sponsored
+([Join and admission](#join-and-admission)).
 
 Several links can run at once (for example `tcp` and `ts`); routes are per
 link. Warren only talks to members it reaches directly over a route. Objects
@@ -830,6 +854,26 @@ wires up.
 (`dirs*.go` names "warren"), so it sits in vocabulary and `sdk/supervisor`
 imports it through a baseline line. Future work: move the OS calls to lib and
 leave the directory layout in vocabulary, which removes that baseline line.
+
+## Steady state
+
+An idle node is quiet, and a test says so. In steady state (no object, file or
+process changes), a Warren and its supervisor write no file except logs; start
+no process; make store queries only from the daemon's loop (a tick every 2 s,
+and a full pass every 10th tick, so every 20 s) and from the long polls and
+changes that wake it; and make cross-process requests only as long polls or at
+these stated rates: the supervisor asks Warren for the desired Programs and
+reports their status every 150 ms in the Programs loop, and checks on Warren
+every 150 ms in the runner loop (`sdk/supervisor/programs.go`, `run.go`). A
+Program's published Status is also held back to one version per 10 s. Any new
+periodic work names its rate in a constant and keeps to this contract.
+`internal/e2e/idle` checks it: it runs a Warren and a supervisor with two
+Programs, waits for them to settle, and fails if a file outside the logs
+changes, appears or disappears, or a process starts, over a window longer than
+a full pass. `store.Store.Queries` and `process.Starts` are the counters it
+and other tests read. `os.Chtimes` is banned in production code outside
+`internal/fsutil` by `go run ./scripts/testlint`, because a file's change time
+is what every hash cache keys on.
 
 ## Limits
 

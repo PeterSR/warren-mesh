@@ -35,7 +35,7 @@ func TestReleasePresets(t *testing.T) {
 			for _, arch := range []string{"amd64", "arm64"} {
 				target := s + "/" + arch
 				t.Run(name+"/"+target, func(t *testing.T) {
-					doc, err := Build(name, target, version.Version, dir)
+					doc, err := Build(name, target, version.Release, dir)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -78,7 +78,7 @@ func TestBuildRefusesScriptBinary(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Build("linux-systemd", "linux/amd64", version.Version, dir)
+	_, err := Build("linux-systemd", "linux/amd64", version.Release, dir)
 	if err == nil || !strings.Contains(err.Error(), "is a script (#!)") {
 		t.Fatalf("script binary: %v", err)
 	}

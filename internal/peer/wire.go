@@ -3,7 +3,6 @@ package peer
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -18,6 +17,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/member"
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 )
 
@@ -177,21 +177,26 @@ func readJSON(r io.Reader, limit int64, dst any) error {
 
 var errHeaderLimit = errors.New("peer: header limit exceeded")
 
-func request(c net.Conn, path string, body any, switchProtocols bool) (*http.Response, net.Conn, error) {
+// request sends one peer request on c and reads its answer, which carries
+// the status the caller wants. On an upgrade what was read past the answer's
+// headers is put back (Unread), so c is the new protocol's connection; an
+// answer with a body is read through resp.Body. It is one protocol step: the
+// caller runs it in a Step.
+func request(c *own.Conn, path string, body any, switchProtocols bool) (*http.Response, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	limit := openBytes
 	if path == leavePath {
 		limit = leaveBytes
 	}
 	if len(b) > limit {
-		return nil, nil, errors.New("peer: outgoing request too large")
+		return nil, errors.New("peer: outgoing request too large")
 	}
 	req, err := http.NewRequest(http.MethodPost, "http://warren"+path, bytes.NewReader(b))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if switchProtocols {
@@ -207,11 +212,11 @@ func request(c net.Conn, path string, body any, switchProtocols bool) (*http.Res
 			_ = req.Write(c)
 		}()
 		defer func() {
-			_ = c.SetWriteDeadline(time.Now())
+			_ = c.SetWriteDeadline(time.Now()) // own:ok cuts only the write half while the caller still reads the answer, which a Step cannot say
 			<-done
 		}()
 	} else if err := req.Write(c); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	limitHeader := int64(headerBytes)
 	if path == openPath && switchProtocols {
@@ -221,7 +226,7 @@ func request(c net.Conn, path string, body any, switchProtocols bool) (*http.Res
 	br := bufio.NewReader(r)
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	r.Lift()
 	want := http.StatusOK
@@ -229,12 +234,15 @@ func request(c net.Conn, path string, body any, switchProtocols bool) (*http.Res
 		want = http.StatusSwitchingProtocols
 	}
 	if resp.StatusCode != want {
-		return nil, nil, upgrade.ReadError(resp)
+		return nil, upgrade.ReadError(resp)
 	}
 	if switchProtocols && resp.Header.Get("Upgrade") != protocol {
-		return nil, nil, errors.New("peer: wrong upgrade protocol")
+		return nil, errors.New("peer: wrong upgrade protocol")
 	}
-	return resp, upgrade.Wrap(c, br), nil
+	if switchProtocols {
+		c.Unread(br) // an answer with a body keeps reading it through br: only an upgrade hands the rest back
+	}
+	return resp, nil
 }
 
 func writeResponse(c net.Conn, status int, headers http.Header, body any) error {
@@ -262,28 +270,28 @@ func writeResponse(c net.Conn, status int, headers http.Header, body any) error 
 	return err
 }
 
-// tlsPipe preserves TLS for reads and writes but shuts down the underlying
-// pipe promptly, even if a dial-only peer stopped reading it.
-type tlsPipe struct {
-	*tls.Conn
-	raw net.Conn
-}
-
-func (t tlsPipe) Close() error { return t.raw.Close() }
-
-func authenticate(ctx context.Context, raw net.Conn, key *nodekey.Key, server bool) (net.Conn, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
-	defer cancel()
+// handshake runs the TLS handshake on c, as the server or the client, and
+// returns the far side's key. The TLS layer takes the place of c's view in
+// place, so there is still one connection and one owner, and c's Close still
+// closes the socket under it without waiting for a peer that stopped reading.
+// It is one protocol step: the caller runs it in a Step, which bounds it and
+// ends it with the context. (tls.Conn.HandshakeContext is not used: it closes
+// the connection itself when its context ends, a second closer.)
+func handshake(c *own.Conn, key *nodekey.Key, server bool) (string, error) {
 	cfg := key.TLSConfig(server)
 	var tc *tls.Conn
-	if server {
-		tc = tls.Server(raw, cfg)
-	} else {
-		tc = tls.Client(raw, cfg)
+	if err := c.Layer(func(under net.Conn) net.Conn {
+		if server {
+			tc = tls.Server(under, cfg)
+		} else {
+			tc = tls.Client(under, cfg)
+		}
+		return tc
+	}); err != nil {
+		return "", err
 	}
-	if err := tc.HandshakeContext(ctx); err != nil {
-		return nil, "", err
+	if err := tc.Handshake(); err != nil {
+		return "", err
 	}
-	fp, err := nodekey.PeerKey(tc.ConnectionState())
-	return tlsPipe{tc, raw}, fp, err
+	return nodekey.PeerKey(tc.ConnectionState())
 }

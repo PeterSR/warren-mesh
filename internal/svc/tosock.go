@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/platform"
 	"github.com/warren-mesh/warren-mesh/sdk/selector"
 )
@@ -164,13 +165,13 @@ func (r *Registry) acceptTo(ts *toSock) {
 		if err != nil {
 			return
 		}
-		go r.serveTo(ts, c)
+		go r.serveTo(ts, own.Wrap(c))
 	}
 }
 
 // serveTo turns a connection to a to/ socket into a stream.
-func (r *Registry) serveTo(ts *toSock, c net.Conn) {
-	defer c.Close()
+func (r *Registry) serveTo(ts *toSock, c *own.Conn) {
+	defer c.CloseUnlessKept()
 	_, host := splitNode(strings.SplitN(ts.target, "@", 2)[1])
 	if r.keyOf(host) != ts.key {
 		return
@@ -194,5 +195,6 @@ func (r *Registry) serveTo(ts *toSock, c net.Conn) {
 		r.log.Debug("to/ stream failed", "caller", ts.from.name(), "target", ts.target, "err", err)
 		return
 	}
-	r.pipe(sid, "origin", c, conn)
+	defer conn.CloseUnlessKept()
+	r.pipe(sid, "origin", c.Keep(), conn.Keep())
 }

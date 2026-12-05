@@ -209,12 +209,12 @@ func (r *Registry) serveStreams(l *local, w http.ResponseWriter, req *http.Reque
 		writeOpenError(w, err)
 		return
 	}
-	cc, err := upgrade.Accept(w, req, "warren-stream", nil)
+	defer conn.CloseUnlessKept()
+	cc, err := upgrade.AcceptConn(w, req, "warren-stream", nil)
 	if err != nil {
-		conn.Close()
 		return
 	}
-	r.pipe(sid, "origin", cc, conn)
+	r.pipe(sid, "origin", cc.Keep(), conn.Keep())
 }
 
 func writeOpenError(w http.ResponseWriter, err error) {

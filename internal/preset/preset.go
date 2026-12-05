@@ -154,12 +154,12 @@ func Load(ctx context.Context, source, platform, pin string, trust *bundle.Trust
 		return p, errors.New("no default preset for the platform")
 	}
 	if _, ok := variants[source]; ok {
-		want.Name, want.Version = source, version.Version
+		want.Name, want.Version = source, version.Release
 		file := Filename(source, platform)
 		if dir := os.Getenv("WARREN_PRESET_DIR"); dir != "" {
 			source = filepath.Join(dir, file)
 		} else {
-			source = release + version.Version + "/" + file
+			source = release + version.Release + "/" + file
 		}
 	}
 	doc, err := read(ctx, source, bundle.MaxManifest)

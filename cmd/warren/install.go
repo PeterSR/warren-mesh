@@ -77,7 +77,7 @@ func printBurrowProof(ctx context.Context, c *client, p burrowProofArgs) error {
 	if err != nil {
 		return fmt.Errorf("prove this node's key to the burrowing node: %w", err)
 	}
-	fmt.Println(burrowproof.Line(answer.Key, answer.Signature))
+	outln(burrowproof.Line(answer.Key, answer.Signature))
 	return nil
 }
 
@@ -124,6 +124,22 @@ func install(ctx context.Context, opt daemon.InstallOptions, f installFlags, c *
 		return err
 	}
 	defer unlock()
+	if !opt.Print {
+		// An install, fresh or over a half-removed state, voids what an
+		// uninstall of an earlier one left behind (a retry record would make
+		// a later uninstall of this install count as a retry), and takes the
+		// identity the mesh's refs and an uninstall are bound to.
+		base := filepath.Dir(opt.StateDir)
+		if err := daemon.CleanTombstones(base, opt.Mesh); err != nil {
+			return err
+		}
+		if err := daemon.RemoveUninstallRecord(base, opt.Mesh); err != nil {
+			return err
+		}
+		if _, err := artifact.EnsureInstallID(opt.StateDir); err != nil {
+			return err
+		}
+	}
 	hasLinkFlags := len(f.LinkConfigs) > 0 || len(f.LinkShared) > 0
 	if f.Preset == "" && f.Bundle == "" && opt.Supervisor != "" && f.Join == "" && f.JoinFile == "" && f.Grant == "" && !f.Unmanaged && f.Node == "" {
 		if hasLinkFlags {
@@ -353,7 +369,8 @@ func install(ctx context.Context, opt daemon.InstallOptions, f installFlags, c *
 	if err := saveRecord(path, wanted); err != nil {
 		return err
 	}
-	fmt.Printf("installed %s (%s)\n", status.Node, status.Key)
+	outf("installed %s (%s)\n", status.Node, status.Key)
+	placeCommand(termOut(), commandDir())
 	return printBurrowProof(ctx, c, f.Proof)
 }
 
@@ -373,7 +390,7 @@ func confirmInstalled(ctx context.Context, c *client, saved installState) error 
 	if err := checkInstalledStatus(status, saved); err != nil {
 		return err
 	}
-	fmt.Printf("installed %s (%s)\n", status.Node, status.Key)
+	outf("installed %s (%s)\n", status.Node, status.Key)
 	return nil
 }
 

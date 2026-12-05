@@ -13,7 +13,7 @@ import (
 func TestObjectPeerOpenAPI(t *testing.T) {
 	doc := openapitest.Load(t, "peer-objects.yaml")
 	openapitest.CheckRoutes(t, doc, []string{
-		"POST " + openPath, "POST " + reversePath, "POST " + leavePath, "GET " + objectsPath, "GET " + requestsPath + "{digest}",
+		"POST " + openPath, "POST " + reversePath, "POST " + leavePath, "GET " + objectsPath, "GET " + requestsPath + "{digest}", "GET " + routesPath,
 		"GET " + requestsListPath, "GET " + guardsPath, "POST " + guardConfirmPath, "GET " + manageStatusPath, "GET " + manageLogsPath,
 	})
 	openapitest.CheckExamples(t, doc)
@@ -37,6 +37,7 @@ func TestObjectPeerOpenAPI(t *testing.T) {
 		{"ReverseRequest", "nonce", "maxLength", maxNonce},
 		{"LeaveRequest", "inventory", "maxItems", object.MaxLeaveInventory},
 		{"ObjectPage", "objects", "maxItems", receive.PageObjects},
+		{"SharedRoute", "address", "maxLength", linkapi.MaxAddressLen},
 	} {
 		if got := openapitest.Int(t, doc, tc.schema, "properties", tc.field, tc.limit); got != tc.want {
 			t.Errorf("%s.%s %s = %d, want %d", tc.schema, tc.field, tc.limit, got, tc.want)

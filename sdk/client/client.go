@@ -5,7 +5,6 @@
 package client
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,9 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/internal/httpx"
+	"github.com/warren-mesh/warren-mesh/internal/own"
+	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 )
 
 // Client talks to one program's service socket.
@@ -49,8 +51,7 @@ func New(dir string) (*Client, error) {
 	sock := filepath.Join(dir, "service.sock")
 	c := &Client{dir: dir, instance: instance}
 	c.hc = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", sock)
+		return fsutil.DialUnix(ctx, nil, sock)
 	}}}
 	return c, nil
 }
@@ -70,6 +71,9 @@ func readErr(resp *http.Response) error {
 	_ = json.Unmarshal(b, e)
 	if e.Code == "" {
 		e.Code = resp.Header.Get("X-Warren-Error")
+	}
+	if e.Code == "" {
+		e.Code = http.StatusText(resp.StatusCode) // as upgrade.ReadError does, so Dial and the rest agree
 	}
 	return e
 }
@@ -221,51 +225,44 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 
 // Dial opens a stream to the service at address ("svc@node"), speaking
 // protocol ("" for the target's first). Cancelling ctx, or its deadline,
-// abandons the open and closes the connection.
+// abandons the open and closes the connection. A server that answers 101
+// without Upgrade: warren-stream is refused with an *Error (status 101, code
+// "bad-upgrade"), which Redial does not retry.
 func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", filepath.Join(c.dir, "service.sock"))
+	raw, err := fsutil.DialUnix(ctx, nil, filepath.Join(c.dir, "service.sock"))
 	if err != nil {
 		return nil, err
 	}
+	oc := own.Wrap(raw)
+	defer oc.CloseUnlessKept()
 	req, _ := http.NewRequest("POST", "http://warren/v1/service/streams", nil)
 	req.Header.Set("X-Warren-Instance", c.instance)
 	req.Header.Set("X-Warren-To", address)
 	if protocol != "" {
 		req.Header.Set("X-Warren-Protocol", protocol)
 	}
-	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "warren-stream")
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	fail := func(err error) (net.Conn, error) {
-		stop()
-		conn.Close()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	// Only ctx bounds the open (d is 0), as it always has.
+	// The refusals are mapped inside the step, so that a cancel that lands
+	// as the answer arrives is still decided by Step, which returns ctx.Err()
+	// (a timeout to retry), not a refusal that Redial would take as final.
+	err = oc.Step(ctx, 0, func() error {
+		resp, err := upgrade.DialConn(oc, req, "warren-stream")
+		if err == nil {
+			return nil
 		}
+		var ue *upgrade.Error
+		if errors.As(err, &ue) {
+			return &Error{Status: ue.Status, Code: ue.Code, Detail: ue.Detail}
+		}
+		if resp != nil && resp.StatusCode == http.StatusSwitchingProtocols {
+			return &Error{Status: resp.StatusCode, Code: "bad-upgrade", Detail: err.Error()}
+		}
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
-	if err := req.Write(conn); err != nil {
-		return fail(err)
-	}
-	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, req)
-	if err != nil {
-		return fail(err)
-	}
-	if resp.StatusCode != http.StatusSwitchingProtocols {
-		defer resp.Body.Close()
-		return fail(readErr(resp))
-	}
-	if !stop() {
-		conn.Close() // ctx ended just as the 101 came
-		return nil, ctx.Err()
-	}
-	_ = conn.SetDeadline(time.Time{})
-	return wrap(conn, br), nil
+	return oc.Keep(), nil
 }
 
 // Redial keeps one stream to address open: it dials, calls use with the
@@ -305,7 +302,7 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 
 // Stream is a stream opened to this service.
 type Stream struct {
-	net.Conn
+	net.Conn         // own:ok public API since v0.1.0: a Stream is a net.Conn, whatever the connection under it is
 	From      string // caller, "svc@node"
 	To        string
 	Protocol  string
@@ -353,31 +350,19 @@ func (c *Client) ListenFunc(ctx context.Context, accept func(from, protocol stri
 				return
 			}
 		}
-		raw, brw, err := http.NewResponseController(w).Hijack()
+		// AcceptConn sends the 101 and puts back the bytes the caller sent
+		// right behind its request, which may already sit in the server's
+		// buffer.
+		oc, err := upgrade.AcceptConn(w, r, "warren-stream", nil)
 		if err != nil {
 			return
 		}
-		// Bytes the caller sent right behind its request may already sit in
-		// the server's buffer.
-		hj := raw
-		if brw != nil && brw.Reader.Buffered() > 0 {
-			hj = wrap(raw, brw.Reader)
-		}
-		if _, err := io.WriteString(hj, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n"); err != nil {
-			hj.Close()
-			return
-		}
+		defer oc.CloseUnlessKept()
 		var labels map[string]string
 		_ = json.Unmarshal([]byte(r.Header.Get("X-Warren-Caller-Labels")), &labels)
-		go handle(&Stream{Conn: hj, Labels: labels, From: from, To: r.Header.Get("X-Warren-To"), Protocol: proto, CallerKey: r.Header.Get("X-Warren-Caller-Key"), Verified: r.Header.Get("X-Warren-Verified"), ID: r.Header.Get("X-Warren-Stream")})
+		go handle(&Stream{Conn: oc.Keep(), Labels: labels, From: from, To: r.Header.Get("X-Warren-To"), Protocol: proto, CallerKey: r.Header.Get("X-Warren-Caller-Key"), Verified: r.Header.Get("X-Warren-Verified"), ID: r.Header.Get("X-Warren-Stream")})
 	})
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	stop := context.AfterFunc(ctx, func() { srv.Close() })
-	defer stop()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return httpx.Serve(ctx, &http.Server{Handler: mux}, ln)
 }
 
 // refuse answers an error as the contract writes them: the code in
@@ -389,7 +374,10 @@ func refuse(w http.ResponseWriter, status int, code, detail string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "detail": detail})
 }
 
-// CloseWrite half-closes a stream (or any conn that supports it).
+// CloseWrite half-closes a stream (or any conn that supports it). A stream
+// is an internal connection whose CloseWrite returns an error that wraps
+// errors.ErrUnsupported when its socket cannot half-close; it does not fall
+// back to Close then.
 func CloseWrite(c net.Conn) error {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		return cw.CloseWrite()
@@ -398,19 +386,4 @@ func CloseWrite(c net.Conn) error {
 		return CloseWrite(s.Conn)
 	}
 	return c.Close()
-}
-
-type bufConn struct {
-	net.Conn
-	r io.Reader
-}
-
-func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
-func (b *bufConn) CloseWrite() error          { return CloseWrite(b.Conn) }
-
-func wrap(c net.Conn, br *bufio.Reader) net.Conn {
-	if br.Buffered() == 0 {
-		return c
-	}
-	return &bufConn{Conn: c, r: io.MultiReader(br, c)}
 }

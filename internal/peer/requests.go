@@ -29,20 +29,47 @@ func (s *Session) servePeer(w http.ResponseWriter, r *http.Request) {
 		s.serveRequest(w, digest)
 		return
 	}
+	if r.URL.Path == routesPath && r.Method == http.MethodGet {
+		s.serveRoutes(w)
+		return
+	}
 	if s.servePeerManagement(w, r) {
 		return
 	}
 	if r.URL.Path != objectsPath {
 		n := s.node
 		n.mu.Lock()
-		extra, closed := n.extra, s.closed || (s.id.inbound && !n.listen)
+		extra := n.extra
 		n.mu.Unlock()
-		if _, _, active, _ := n.engine.Channel(s.id.key); extra != nil && active && !closed {
-			extra(s.id.key).ServeHTTP(w, r)
+		if extra != nil {
+			if s.activeMember(w) {
+				extra(s.id.key).ServeHTTP(w, r)
+			}
 			return
 		}
 	}
 	s.serveObjects(w, r)
+}
+
+// activeMember is the gate of a peer endpoint that serves only an active
+// member on an open session: it refreshes the node's policy, so a change to
+// whether this node listens applies at once, and checks that the session
+// is open and its member active. Otherwise it answers 503 not-available or
+// 403 not-member and returns false.
+func (s *Session) activeMember(w http.ResponseWriter) bool {
+	n := s.node
+	if err := n.refreshPolicy(); err != nil {
+		upgrade.WriteError(w, http.StatusServiceUnavailable, "not-available", "policy unavailable")
+		return false
+	}
+	n.mu.Lock()
+	closed := s.closed || (s.id.inbound && !n.listen)
+	n.mu.Unlock()
+	if _, _, active, _ := n.engine.Channel(s.id.key); !active || closed {
+		upgrade.WriteError(w, http.StatusForbidden, "not-member", "inactive session")
+		return false
+	}
+	return true
 }
 
 func (s *Session) serveRequest(w http.ResponseWriter, digest string) {

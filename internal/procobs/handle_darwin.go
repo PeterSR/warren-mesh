@@ -199,3 +199,29 @@ func GroupMembers(pgid int) ([]int, error) {
 	}
 	return members, nil
 }
+
+// Member is one process of a tree: its pid and start identity.
+type Member struct {
+	PID   int
+	Start string
+}
+
+// Tree reads the process table once: every live process, by parent. A scan
+// that looks below several roots reads it once and asks the snapshot for
+// each (Below), instead of rereading the table for every root.
+func Tree() (Snapshot, error) {
+	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	children := map[int][]Member{}
+	for i := range procs {
+		k := &procs[i]
+		if k.Proc.P_stat == szomb {
+			continue
+		}
+		ppid := int(k.Eproc.Ppid)
+		children[ppid] = append(children[ppid], Member{PID: int(k.Proc.P_pid), Start: startOf(k)})
+	}
+	return Snapshot{children: children}, nil
+}

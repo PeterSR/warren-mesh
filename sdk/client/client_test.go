@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/conntest"
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/svc"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
@@ -101,6 +102,7 @@ func TestTwoServicesTalkAcrossNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.Close()
 	io.WriteString(s, "hi bob\n")
 	reply, _ := bufio.NewReader(s).ReadString('\n')
 	if g := <-got; g != "notes@laptop notes/2 hi bob\n" || reply != "hi alice\n" {
@@ -113,7 +115,7 @@ func TestTwoServicesTalkAcrossNodes(t *testing.T) {
 
 // fake serves handler on a component dir's service.sock, like Warren would.
 func fake(t *testing.T, h http.Handler) *client.Client {
-	dir, _ := os.MkdirTemp("/tmp", "wf")
+	dir, _ := os.MkdirTemp("", "wf") // under TMPDIR, which is kept short for the socket path limit
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	ln, err := net.Listen("unix", filepath.Join(dir, "service.sock"))
 	if err != nil {
@@ -159,9 +161,13 @@ func TestPresentRetriesA503(t *testing.T) {
 }
 
 func TestDialHonoursCancelWithoutDeadline(t *testing.T) {
-	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	arrived := make(chan struct{}, 1)
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { arrived <- struct{}{}; <-r.Context().Done() }))
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(200 * time.Millisecond); cancel() }() // testwait:ok cancel arrives after Dial is in flight, with no deadline; the test is that Dial honours it
+	defer cancel()
+	// The cancel lands once the request is at the server, so Dial is inside
+	// its step, waiting for an answer that never comes.
+	go func() { <-arrived; cancel() }()
 	done := make(chan error, 1)
 	go func() { _, err := c.Dial(ctx, "x@y", ""); done <- err }()
 	if err, _ := testwait.Recv(t, done, "Dial to honour cancellation"); !errors.Is(err, context.Canceled) {
@@ -210,7 +216,9 @@ func TestListenFuncRefuses(t *testing.T) {
 	if st, err := try("ok@x"); err != nil || st != 101 {
 		t.Fatalf("accepted stream: %d %v", st, err)
 	}
-	if s := <-handled; s.From != "ok@x" || s.ID != "0123456789abcdef" {
+	s := <-handled
+	defer s.Close()
+	if s.From != "ok@x" || s.ID != "0123456789abcdef" {
 		t.Fatalf("stream %+v", s)
 	}
 }
@@ -235,5 +243,104 @@ func TestRedial(t *testing.T) {
 	var e *client.Error
 	if !errors.As(err, &e) || e.Status != 403 || used.Load() != 3 {
 		t.Fatalf("got %v after %d streams", err, used.Load())
+	}
+}
+
+// hijacked answers a Dial with raw bytes on the hijacked connection. The
+// connection goes to far, for the test to look at (and close); with
+// closeAfter the server closes it right after its write.
+func hijacked(t *testing.T, answer string, far chan<- net.Conn, closeAfter bool) *client.Client {
+	return fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		io.WriteString(hj, answer)
+		if closeAfter {
+			hj.Close()
+		}
+		if far != nil {
+			far <- hj
+		}
+	}))
+}
+
+// Bytes the server sends in the same write as the 101 are the stream's
+// first bytes. The server closes right after its write, so bytes the dial
+// lost show at once as a short read.
+func TestDialKeepsBytesBehind101(t *testing.T) {
+	c := hijacked(t, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\nhello", nil, true)
+	s, err := c.Dial(context.Background(), "x@y", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	b := make([]byte, 5)
+	if _, err := io.ReadFull(s, b); err != nil || string(b) != "hello" {
+		t.Fatalf("read %q, %v", b, err)
+	}
+}
+
+// A refused Dial closes its connection: by the time it returns, the far side
+// has the end of the stream, not an open connection.
+func TestDialRefusalCloses(t *testing.T) {
+	far := make(chan net.Conn, 1)
+	c := hijacked(t, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nX-Warren-Error: refused\r\n\r\n", far, false)
+	_, err := c.Dial(context.Background(), "x@y", "")
+	var e *client.Error
+	if !errors.As(err, &e) || e.Code != "refused" {
+		t.Fatalf("got %v", err)
+	}
+	fc, _ := testwait.Recv(t, far, "the hijacked connection")
+	defer fc.Close()
+	_, err = conntest.DrainNow(fc)
+	if errors.Is(err, errors.ErrUnsupported) {
+		t.Skip("no non-blocking read here")
+	}
+	if err != io.EOF {
+		t.Fatalf("far side after the refusal: %v, want EOF (the connection is still open)", err)
+	}
+}
+
+// A 101 that does not switch to warren-stream is a refusal that Redial
+// does not retry.
+func TestDialBareUpgradeIsNotRetryable(t *testing.T) {
+	var n atomic.Int32
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		hj, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer hj.Close()
+		io.WriteString(hj, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\n")
+	}))
+	_, err := c.Dial(context.Background(), "x@y", "")
+	var e *client.Error
+	if !errors.As(err, &e) || e.Status != 101 || e.Code != "bad-upgrade" {
+		t.Fatalf("got %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Redial(context.Background(), "x@y", "", func(net.Conn) error { return nil })
+	}()
+	err, _ = testwait.Recv(t, done, "Redial to give up")
+	if !errors.As(err, &e) || n.Load() != 2 {
+		t.Fatalf("Redial: %v after %d opens", err, n.Load())
+	}
+}
+
+// A refusal with no code of its own carries the status text, from every
+// call alike.
+func TestRefusalWithoutCodeIsTheStatusText(t *testing.T) {
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(502) }))
+	_, err := c.Self(context.Background())
+	var e *client.Error
+	if !errors.As(err, &e) || e.Status != 502 || e.Code != "Bad Gateway" {
+		t.Fatalf("Self: %v", err)
+	}
+	_, err = c.Dial(context.Background(), "x@y", "")
+	if !errors.As(err, &e) || e.Status != 502 || e.Code != "Bad Gateway" {
+		t.Fatalf("Dial: %v", err)
 	}
 }

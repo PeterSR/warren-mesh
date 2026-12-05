@@ -37,6 +37,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -97,6 +98,9 @@ type Store struct {
 	// State is that mesh's state directory, recorded in its refs file so a
 	// collection can tell that the mesh was deleted.
 	State string
+	// Install is the ID of that install, recorded in its refs file beside
+	// State. Empty means the one in the state directory, if any.
+	Install string
 }
 
 // ParseRef reads `sha256:<hex>` or a bare hex digest and returns the hex.
@@ -339,12 +343,26 @@ func (s *Store) Use(hexsum string) (string, error) {
 	return p, s.claimLocked(hexsum)
 }
 
+// touchEvery is how stale an artifact's use time may get before a use
+// renews it: a small part of KeepUnreferenced. A use renews it no more
+// often, because the daemon uses each Program's artifact on every
+// reconcile, and each new time changes the file's change time, which makes
+// every supervisor on the host hash the binary again (fsutil.SHA256FileCached
+// keys its sums by it) on each of its inspections for a while.
+const touchEvery = time.Hour
+
 // touch marks a stored artifact as used now, so a put of bytes already
-// present restarts its unreferenced retention. Best effort.
+// present restarts its unreferenced retention. Best effort. A use time
+// within touchEvery (and not in the future) is kept.
 func (s *Store) touch(file string) {
 	now := time.Now()
-	_ = os.Chtimes(file, now, now)
-	_ = os.Chtimes(filepath.Dir(file), now, now)
+	if fi, err := os.Stat(file); err == nil {
+		if age := now.Sub(fi.ModTime()); age >= 0 && age < touchEvery {
+			return
+		}
+	}
+	_ = os.Chtimes(file, now, now)               // fsutil:ok the artifact's use time is its mtime until it moves into the store's own index; touchEvery bounds how often this moves the ctime
+	_ = os.Chtimes(filepath.Dir(file), now, now) // fsutil:ok same use time, on the artifact's directory
 }
 
 // PutFile stores a local file, named after it.
@@ -651,6 +669,13 @@ func (s *Store) writeRefsLocked(mesh string, refs []string, union bool) error {
 			return errors.New("artifact: state directory name")
 		}
 		b.WriteString("# state " + s.State + "\n")
+		id, err := s.installID()
+		if err != nil {
+			return err
+		}
+		if id != "" {
+			b.WriteString("# install " + id + "\n")
+		}
 	}
 	for _, r := range list {
 		b.WriteString(r + "\n")
@@ -700,6 +725,201 @@ func (s *Store) DropRefs(mesh string) error {
 	return nil
 }
 
+// ErrNotOwner says a mesh's refs file does not belong to the install asked
+// about, so Release took nothing.
+var ErrNotOwner = errors.New("artifact: the refs file belongs to another install")
+
+// Release is the end of a mesh on this host (uninstall): it removes the
+// artifacts that only this mesh keeps, then its refs file and claims. What
+// it removes is what the mesh's refs file, its live claims and the binaries
+// its seed names list, minus everything any other mesh references; those stay
+// for the collection that mesh runs.
+//
+// It acts only on its own install. The store's State must be the state
+// directory the refs file records in its `# state` line, and the install ID
+// (Install, else the state directory's) must equal the one in the refs file's
+// `# install` line, else Release returns ErrNotOwner and changes nothing. A
+// refs file without an install ID is from an install made before IDs and
+// matches on the state path alone. A digest younger than MinAge is kept
+// unless the mesh's own refs file or seed lists it; an expired claim alone
+// names nothing. It takes the lock, and leaves the refs files in place when
+// it fails, so a retry finds the same list. Nothing is made when the store
+// has no refs directory. Release returns the digests it removed.
+func (s *Store) Release(mesh string) ([]string, error) {
+	if !ValidMesh(mesh) {
+		return nil, fmt.Errorf("artifact: mesh name %q", mesh)
+	}
+	if s.State == "" {
+		return nil, errors.New("artifact: release needs the mesh's state directory")
+	}
+	if _, err := s.refsDir(false); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	dir, err := s.refsDir(false)
+	if err != nil {
+		return nil, err
+	}
+	id, err := s.installID()
+	if err != nil {
+		return nil, err
+	}
+	own := map[string]bool{mesh: true, mesh + ".claims": true}
+	now := time.Now()
+	mine := map[string]bool{}   // digests this mesh lists or claims
+	listed := map[string]bool{} // those its refs file or seed list, not only a claim
+	for name := range own {
+		raw, err := readRefsFile(filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		refs, state, err := parseRefs(raw, now)
+		if err != nil {
+			return nil, fmt.Errorf("artifact: %s: %w", name, err)
+		}
+		if name == mesh {
+			if err := checkRefsOwner(raw, state, s.State, id); err != nil {
+				return nil, err
+			}
+		}
+		for h := range refs {
+			mine[h] = true
+			if name == mesh {
+				listed[h] = true
+			}
+		}
+	}
+	names, err := seedBinaries(s.State)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		if h, err := ParseRef(n); err == nil {
+			mine[h] = true
+			listed[h] = true
+		}
+	}
+	others, err := s.referencedExcept(time.Now(), false, own)
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	if err := s.checkRoot(); err == nil {
+		for _, h := range slices.Sorted(maps.Keys(mine)) {
+			if others[h] {
+				continue
+			}
+			p := filepath.Join(s.root(), h)
+			fi, err := os.Lstat(p)
+			if err != nil || !fi.IsDir() {
+				continue
+			}
+			if !listed[h] && now.Sub(newestMod(p, fi)) < minAge {
+				continue
+			}
+			if err := os.RemoveAll(p); err != nil {
+				return removed, err
+			}
+			removed = append(removed, h)
+		}
+		if err := fsutil.SyncDir(s.root()); err != nil {
+			return removed, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for name := range own {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, err
+		}
+	}
+	return removed, fsutil.SyncDir(dir)
+}
+
+// checkRefsOwner is ErrNotOwner unless a mesh's refs file (raw, recording
+// state) was written for the install of state want with ID id.
+func checkRefsOwner(raw []byte, state, want, id string) error {
+	if state != want {
+		return fmt.Errorf("%w: it records state %q, not %q", ErrNotOwner, state, want)
+	}
+	if have := refsInstall(raw); have != "" && have != id {
+		return fmt.Errorf("%w: install ID differs", ErrNotOwner)
+	}
+	return nil
+}
+
+// CheckRelease is what Release would find to refuse, read-only: it returns
+// ErrNotOwner when the mesh's refs file belongs to another state directory or
+// install, and any other error that would stop Release for good (an entry of
+// the refs directory that does not parse, a seed that cannot be read). Nil
+// means Release has no permanent reason to fail.
+func (s *Store) CheckRelease(mesh string) error {
+	if !ValidMesh(mesh) {
+		return fmt.Errorf("artifact: mesh name %q", mesh)
+	}
+	if s.State == "" {
+		return errors.New("artifact: release needs the mesh's state directory")
+	}
+	if _, err := s.refsDir(false); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	// A check changes nothing: the lock is taken only if its file is already
+	// there, so a dry run never creates it.
+	if _, err := os.Lstat(filepath.Join(s.Dir, "lock")); err == nil {
+		unlock, err := s.lock()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// Release refuses a bad sha256 directory on every try, so the check does.
+	if err := s.checkRoot(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	dir, err := s.refsDir(false)
+	if err != nil {
+		return err
+	}
+	id, err := s.installID()
+	if err != nil {
+		return err
+	}
+	own := map[string]bool{mesh: true, mesh + ".claims": true}
+	now := time.Now()
+	for name := range own {
+		raw, err := readRefsFile(filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_, state, err := parseRefs(raw, now)
+		if err != nil {
+			return fmt.Errorf("artifact: %s: %w", name, err)
+		}
+		if name == mesh {
+			if err := checkRefsOwner(raw, state, s.State, id); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := seedBinaries(s.State); err != nil {
+		return err
+	}
+	_, err = s.referencedExcept(now, false, own)
+	return err
+}
+
 // Referenced is the union of every mesh's reference list and live claims.
 // It fails, so that nothing is collected, if any entry of the refs
 // directory is not a regular file or does not parse. Each mesh's supervisor
@@ -710,6 +930,12 @@ func (s *Store) DropRefs(mesh string) error {
 func (s *Store) Referenced() (map[string]bool, error) { return s.referenced(time.Now(), false) }
 
 func (s *Store) referenced(now time.Time, prune bool) (map[string]bool, error) {
+	return s.referencedExcept(now, prune, nil)
+}
+
+// referencedExcept is referenced without the refs and claims files named in
+// skip (file names in the refs directory).
+func (s *Store) referencedExcept(now time.Time, prune bool, skip map[string]bool) (map[string]bool, error) {
 	out := map[string]bool{}
 	dir, err := s.refsDir(false)
 	if errors.Is(err, os.ErrNotExist) {
@@ -724,6 +950,9 @@ func (s *Store) referenced(now time.Time, prune bool) (map[string]bool, error) {
 	}
 	for _, e := range ents {
 		path := filepath.Join(dir, e.Name())
+		if skip[e.Name()] {
+			continue
+		}
 		if strings.HasPrefix(e.Name(), ".") {
 			// A temporary file of an interrupted write: never authoritative.
 			if prune {
@@ -868,4 +1097,17 @@ func (s *Store) GC(now time.Time, capBytes int64, extra ...string) (GCResult, er
 	}
 	res.Bytes = total
 	return res, fsutil.SyncDir(s.root())
+}
+
+// newestMod is the latest modification time of an artifact directory and the
+// files in it, the age a collection goes by.
+func newestMod(dir string, fi os.FileInfo) time.Time {
+	t := fi.ModTime()
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if info, err := f.Info(); err == nil && info.ModTime().After(t) {
+			t = info.ModTime()
+		}
+	}
+	return t
 }

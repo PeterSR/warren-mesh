@@ -151,8 +151,11 @@ A plugin that advertises the `bootstrap` capability also answers these on
   at most 4096 bytes; `target` is 1 to 512 bytes without NUL, CR or LF) and
   returns `{"platform":"linux/amd64"}` (`os/arch`, lowercase letters, digits
   and `_`). The link assigns meaning to the target. Errors: `400 bad-request`,
+  `400 bad-target` (the link will not reach a target in this form; the
+  detail says why and is shown to the user, so it names no local paths),
   `413 too-large`, `502 probe-failed` (the platform could not be determined,
-  also after 30 s).
+  also after 30 s; the link logs the cause and does not answer it, since it
+  can carry local paths or the remote's output).
 - `POST /v1/bootstrap/run` accepts a `multipart/form-data` body of exactly two
   parts in this order. The `request` part (`application/json`, at most
   128 KiB) holds `target`, `files` (1 to 256), `command`, and optional
@@ -214,6 +217,98 @@ one address cannot take all of the link's handshake slots. `sdk/link`
 (`Client.Incoming`) leaves the up check to Warren: it sends every
 connection and closes the ones Warren refuses.
 
+## Handing over the connection
+
+Copying every byte between the network and Warren costs the plugin CPU for
+as long as a channel lasts. When the plugin's connection is a socket of its
+own (a TCP connection, as with the tcp link), it can give Warren that socket
+instead, attached (`SCM_RIGHTS`) to one byte on the unix connection it
+already holds, and leave the channel. Warren then reads and writes the
+network itself. Both sides offer or ask with `X-Warren-Hand-Over: fd` and go
+on copying unless the other confirms, so a plugin and a Warren of different
+versions, a connection that is not a socket of the plugin's own, or a
+platform without unix sockets work as before. Of the links that ship, tcp
+and tailscale hand over both ways. The ssh link hands over its incoming
+channels (loopback TCP connections from sshd) and copies its dialed ones,
+which run through an ssh process.
+
+The HTTP exchange only negotiates:
+
+- On `dial.sock`, Warren adds `X-Warren-Hand-Over: fd` to its `CONNECT`. A
+  plugin that can hand the dialed connection over answers
+  `HTTP/1.1 200 OK` with `X-Warren-Hand-Over: fd`. Any other plugin answers
+  a plain `200` and copies.
+- On `POST /v1/link/channels`, the plugin may add `X-Warren-Hand-Over: fd`
+  to the request. When Warren will take the socket it answers `101` with
+  `X-Warren-Hand-Over: fd`. A `101` without it means Warren did not (an
+  older Warren, a request with bytes after it, or no unix connection): the
+  plugin copies as before.
+
+Once the HTTP message that confirms is written, the unix connection carries
+exactly this, and nothing else:
+
+1. Warren writes one byte, the ask (`A`). It does so only once it has
+   parsed the answer or the request and holds nothing buffered past it.
+   For a dial, bytes buffered after the plugin's answer make Warren refuse
+   the channel (`not-sent`). For an incoming channel, bytes buffered after
+   the request make Warren not confirm: it answers `101` without
+   `X-Warren-Hand-Over` and the plugin copies. The plugin writes nothing
+   after its HTTP message until it has read the ask.
+2. The plugin answers with exactly one byte (`S`) that carries exactly one
+   descriptor, its connected TCP socket to the remote end.
+3. Warren makes one `recvmsg` for that byte, with a one byte buffer and a
+   control buffer large enough for any number of descriptors a sender can
+   deliver, within a deadline (10 seconds). It refuses the socket, closing
+   every descriptor it received (macOS installs all of them even when the
+   buffer is too small), if the message was
+   truncated, did not carry exactly one descriptor, or the socket is not a
+   connected TCP socket (a unix socket is refused too, because one end of
+   a socketpair lets its owner send descriptors to Warren). Otherwise it writes one byte, the
+   acknowledgement (`K`).
+4. The plugin keeps its own copy of the socket until it reads the
+   acknowledgement or the connection ends, under a timeout, and only then
+   closes it. Then both close the unix connection. (On macOS a socket in
+   flight whose only reference is the sender's can be dropped with its
+   pending data, so the sender's copy must outlive the transfer.)
+
+Every other read on these connections is a plain read, and a plain read
+keeps no descriptor: a plugin that attaches a descriptor to its HTTP
+message, or to anything but the one byte of step 2, gains nothing and leaks
+nothing into Warren. The socket can arrive at one point only. Linux's
+kernel does this itself, closing a descriptor attached to bytes a plain
+read consumes. macOS and the BSDs do not: they install it in the reader's
+table, without close-on-exec, and drop the message that named it. There
+Warren reads every unix connection it accepts (`link.sock` and its other
+sockets) or dials (`dial.sock`, supervisor and program sockets) through a
+reader that closes every descriptor that arrives with the bytes, so the
+guarantee is the same; the handover's own receive is the one read that does
+not go through it.
+
+Once the ask has been written the stream is no longer plain HTTP, so there
+is no falling back to copying: a refusal, a missing answer, or a failed
+exchange ends that channel with an error (a dial fails with `not-sent`; an
+incoming channel is closed and its handshake slot freed), and the plugin
+closes its connection to the network. Before the ask, a plugin that did not
+offer or confirm simply copies.
+
+A handed over socket shares its open file description with the plugin's
+copy, so a plugin that kept a copy could still disturb the channel: shut it
+down, or make it blocking. Warren does not depend on the socket's flags. Each
+read and write it makes on a handed over socket is a single non-blocking
+system call (`MSG_DONTWAIT`, whatever the description's flags are), and when
+the call would wait, Go's runtime poller waits for the socket instead, with
+the connection's deadlines and `Close` acting on that wait. No call of
+Warren's can block in the kernel, so no number of clearings and restorings of
+the flag holds a thread or a slot beyond the deadline. A plugin runs as the
+same user as Warren, so it could do worse anyway; it is trusted with the
+liveness of the channels it hands over, as it is with those it copies. Warren
+shuts each handed-over socket down before closing it, because the plugin's
+copy would otherwise keep the connection open after Warren's close, and
+closes the channels of a link that goes down each on its own, so one such
+socket cannot keep the link from coming back. `sdk/link`
+does all of this for a `Network` whose connections are `*net.TCPConn`; any
+other connection is copied.
+
 ## Half close
 
 A half close (`CloseWrite`) in either direction, on a `CONNECT` connection or
@@ -222,7 +317,12 @@ the plugin closes both when both directions have ended.
 
 ## What a plugin promises
 
-- It never reads or changes the bytes of a channel.
+- It never reads or changes the bytes of a channel, and hands over only the
+  socket of the channel it was asked for. Once it has confirmed or been
+  confirmed a hand over, it writes nothing on the unix connection until it
+  reads the ask, answers it with one byte and one descriptor, keeps its own
+  copy of the socket until it reads the acknowledgement, then closes it and
+  never changes it, or Warren's timeouts on that channel stop applying.
 - It only lists routes it can actually try to reach.
 - It accepts a `CONNECT` for any address, also one it did not list.
 - It keeps one routes request held for as long as it can serve Warren, and

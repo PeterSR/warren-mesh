@@ -1,0 +1,11 @@
+package own
+
+import (
+	"os"
+	"testing"
+
+	"github.com/warren-mesh/warren-mesh/internal/conntest"
+)
+
+// A test that leaves a descriptor open or a goroutine running fails the run.
+func TestMain(m *testing.M) { os.Exit(conntest.Leaks(m)) }

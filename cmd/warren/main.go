@@ -26,6 +26,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/internal/handover"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/platform"
 	"github.com/warren-mesh/warren-mesh/internal/store"
@@ -83,7 +84,8 @@ func usage(w io.Writer) {
                                --key), check it and add it to the artifact store;
                                prints its sha256
   artifact add <file>          add a file to the artifact store; prints its sha256
-  preset keygen --out <file>   make a minisign key pair for signing presets
+  preset keygen --out <file>   make a minisign key pair for signing presets; the
+                               trust key goes to <file>.pub
   preset build --key <file> <warren.yaml>
                                sign a preset (writes <warren.yaml>.minisig)
   preset build --name name --platform os/arch --artifacts dir --key file
@@ -104,9 +106,27 @@ func usage(w io.Writer) {
                                create or change one of this node's Secrets: values
                                come from files ("-": stdin), never from argv; without
                                --from-file the current values stay
-  secret reveal <name> [value] [--from <node>]
+  secret reveal <name> [value] [--from <node>] [--raw]
                                decrypt a Secret this node created or was sealed;
-                               with a value name, print that value raw
+                               with a value name, print that value raw (to a pipe;
+                               to a terminal only with --raw)
+  uninstall --mesh M [--force] [--no-backup] [--dry-run]
+                               the inverse of install: the supervisor stops this mesh's
+                               programs and Warren and removes its boot entry, then the
+                               state, runtime directory and artifact refs of the mesh go,
+                               with the binaries only it used. Other meshes are untouched.
+                               Needs --mesh or WARREN_MESH, and acts only on the install
+                               whose ID and state path match; refused while a supervisor
+                               switch is open or Warren still runs.
+                               The state is archived first (to <state base>/<mesh>-uninstalled-
+                               <time>.tar.gz, beside the mesh's state directory; it holds
+                               the node's private key) unless --no-backup. Refused while
+                               this node is still a member of a mesh with other members,
+                               which would keep a dead member:
+                               run "warren leave" first, or --force. Safe to repeat: a
+                               retry after a failure finishes the job. --dry-run prints
+                               what would be stopped, archived and removed, and changes
+                               nothing
   leave                        leave the mesh: publish the departure and, once a
                                peer acknowledged it, stop every program and wipe
                                this node's key and state
@@ -193,14 +213,53 @@ func pickMesh(flagValue, stateBase string) (string, error) {
 	return name, nil
 }
 
+// globalFlags are the flags that may stand before the command as well as
+// after it. All take a value.
+var globalFlags = map[string]bool{"mesh": true, "node": true, "runtime-dir": true, "state-dir": true}
+
+// hoistGlobalFlags moves the global flags that precede the command behind it
+// (`warren --mesh x status` is `warren status --mesh x`). Anything else
+// leading, such as -h, is left for the command word to be recognised.
+func hoistGlobalFlags(args []string) []string {
+	var lead []string
+	i := 0
+	for i < len(args) {
+		name := strings.TrimLeft(args[i], "-")
+		if len(name) == len(args[i]) || len(args[i])-len(name) > 2 {
+			break
+		}
+		name, _, hasValue := strings.Cut(name, "=")
+		if !globalFlags[name] {
+			break
+		}
+		if hasValue {
+			lead = append(lead, args[i])
+			i++
+			continue
+		}
+		if i+1 >= len(args) {
+			break
+		}
+		lead = append(lead, args[i], args[i+1])
+		i += 2
+	}
+	if len(lead) == 0 || i >= len(args) {
+		return args
+	}
+	out := []string{args[i]}
+	out = append(out, args[i+1:]...)
+	return append(out, lead...)
+}
+
 func main() {
-	if len(os.Args) < 2 {
-		usage(os.Stderr)
+	argv := hoistGlobalFlags(os.Args[1:])
+	if len(argv) < 1 {
+		usage(termErr())
 		os.Exit(2)
 	}
-	cmd, args := os.Args[1], os.Args[2:]
+	cmd, args := argv[0], argv[1:]
 	if cmd == "-h" || cmd == "--help" || cmd == "help" {
-		usage(os.Stdout)
+		usage(termOut())
 		return
 	}
 	if cmd == "add-node" {
@@ -263,6 +322,7 @@ func main() {
 	fs.Var(&secretFiles, "from-file", "Secret value as name=path")
 	secretNodes := fs.String("nodes", "", "Secret node selectors as JSON")
 	secretFrom := fs.String("from", "", "creator of a Secret")
+	secretRaw := fs.Bool("raw", false, "secret reveal: write a value raw even to a terminal")
 	by := fs.String("by", "", "")
 	orphan := fs.Bool("orphan", false, "keep what a deleted Distribution owns")
 	output := fs.String("out", "", "output file")
@@ -273,6 +333,9 @@ func main() {
 	presetVersion := fs.String("version", "", "")
 	presetPlatform := fs.String("platform", "", "")
 	out := fs.String("o", "json", "")
+	force := fs.Bool("force", false, "uninstall: do not refuse a node that is still in a mesh")
+	noBackup := fs.Bool("no-backup", false, "uninstall: do not archive the state first")
+	dryRun := fs.Bool("dry-run", false, "uninstall: print what would be done and change nothing")
 	debug := fs.Bool("debug", false, "")
 	// Flags may come after positional arguments.
 	var pos []string
@@ -285,7 +348,7 @@ func main() {
 		}
 	}
 	if cmd == "version" {
-		fmt.Println(version.Version)
+		outln(version.Version)
 		return
 	}
 	var offStore *artifact.Store
@@ -297,7 +360,7 @@ func main() {
 			die(err)
 		}
 		if note != "" {
-			fmt.Fprintln(os.Stderr, note)
+			fmt.Fprintln(termErr(), note)
 		}
 	}
 	if handled := offline(cmd, pos, offlineFlags{store: offStore, out: *output, key: *keyFile, trust: trustKeys, artifacts: *artifactDir,
@@ -309,7 +372,7 @@ func main() {
 		if err != nil {
 			die(err)
 		}
-		fmt.Println(string(raw))
+		outln(string(raw))
 		return
 	}
 	if cmd == "check-upgrade" {
@@ -347,6 +410,9 @@ func main() {
 		*meshFlag = s.Mesh
 		seed = &s
 	}
+	if cmd == "uninstall" && *meshFlag == "" && os.Getenv("WARREN_MESH") == "" {
+		die(errors.New("uninstall needs --mesh <name> (or WARREN_MESH): it is not done to a mesh picked for you"))
+	}
 	mesh, err := pickMesh(*meshFlag, *state)
 	if err != nil {
 		die(err)
@@ -364,7 +430,7 @@ func main() {
 			die(err)
 		}
 	}
-	if seed == nil && cmd != "install" && cmd != "burrow" && cmd != "run" {
+	if seed == nil && cmd != "install" && cmd != "burrow" && cmd != "run" && cmd != "uninstall" {
 		if _, err := os.Lstat(stateDir); errors.Is(err, os.ErrNotExist) {
 			msg := fmt.Sprintf("no mesh %q on this host", mesh)
 			if here := meshesHere(*state); len(here) > 0 {
@@ -429,6 +495,15 @@ func main() {
 		if err != nil {
 			die(err)
 		}
+	case "uninstall":
+		if len(pos) != 0 || *node != "" {
+			die(errors.New("uninstall is local and takes flags only"))
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := uninstallPlanned(ctx, ctl, mesh, stateDir, runtimeDir, *force, !*noBackup, *dryRun); err != nil {
+			die(err)
+		}
 	case "db rollback":
 		if len(pos) != 0 || *node != "" {
 			die(fmt.Errorf("db rollback is local and takes flags only"))
@@ -467,10 +542,7 @@ func main() {
 		}
 		defer res.Body.Close()
 		// A remote host's log bytes are data, not terminal commands.
-		var out io.Writer = os.Stdout
-		if *node != "" {
-			out = newSanitizedWriter(os.Stdout)
-		}
+		out := newSanitizedWriter(termOut())
 		if _, err := io.Copy(out, res.Body); err != nil && ctx.Err() == nil {
 			die(err)
 		}
@@ -484,7 +556,7 @@ func main() {
 				die(err)
 			}
 		}
-		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+		log := slog.New(slog.NewTextHandler(termErr(), &slog.HandlerOptions{Level: level}))
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 		if err := daemon.CheckRuntime(filepath.Dir(runtimeDir), mesh); err != nil {
@@ -512,11 +584,12 @@ func main() {
 				if f == nil {
 					die(fmt.Errorf("missing supervisor descriptor"))
 				}
-				conn, err := net.FileConn(f)
+				conn, err := net.FileConn(f) // fsutil:ok guarded on the next line, as every unix connection is
 				_ = f.Close()
 				if err != nil {
 					die(fmt.Errorf("supervisor descriptor: %w", err))
 				}
+				conn = handover.Guard(conn)
 				defer conn.Close()
 				cfg.SupervisorConn = conn
 			}
@@ -547,7 +620,7 @@ func main() {
 			die(err)
 		}
 		if *output == "" {
-			fmt.Println(res.Code)
+			outln(res.Code)
 		} else if err := fsutil.WriteAtomic(*output, []byte(res.Code+"\n"), 0600); err != nil {
 			die(err)
 		}
@@ -626,7 +699,7 @@ func main() {
 			die(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
-		err = runAdd(ctx, ctl, *node, exe, os.Stdout, os.Stderr)
+		err = runAdd(ctx, ctl, *node, exe, termOut(), termErr())
 		cancel()
 		if err != nil {
 			die(err)
@@ -667,7 +740,7 @@ func main() {
 			if err != nil {
 				die(err)
 			}
-			fmt.Printf("---\n%s", y)
+			outf("---\n%s", y)
 		}
 	case "delete":
 		req := map[string]any{"node": *node}
@@ -728,7 +801,11 @@ func main() {
 			if !ok {
 				die(fmt.Errorf("the Secret %s has no value %q", pos[0], pos[1]))
 			}
-			_, _ = os.Stdout.Write(v)
+			// One value is raw on purpose: it is meant to be piped and
+			// must come out byte for byte (docs/secrets.md).
+			if err := writeRevealed(rawOut(), v, pos[0], pos[1], *secretRaw, stdoutIsTerminal()); err != nil {
+				die(err)
+			}
 			return
 		}
 		out := map[string]any{"name": res.Name, "from": res.From, "epoch": res.Epoch}
@@ -744,15 +821,17 @@ func main() {
 		if len(binary) > 0 {
 			out["binary"] = binary
 		}
-		b, _ := json.MarshalIndent(out, "", "  ")
-		fmt.Println(string(b))
+		// The values were written by another member: escape what a
+		// terminal would act on, keeping the JSON the same value.
+		b, _ := json.MarshalIndent(out, "", "  ") // termsafe:ok escaped on the next line
+		outln(termsafe.EscapeJSON(string(b)))
 	case "stop", "start":
 		if len(pos) != 1 {
 			die(fmt.Errorf("%s needs the program", cmd))
 		}
 		ctl.change("/v1/control/enabled", map[string]any{"node": *node, "program": pos[0], "enabled": cmd == "start"})
 	default:
-		usage(os.Stderr)
+		usage(termErr())
 		os.Exit(2)
 	}
 }
@@ -768,19 +847,20 @@ func canonicalKind(s string) string {
 }
 
 func die(err error) {
-	fmt.Fprintln(os.Stderr, fatalText(err))
+	fmt.Fprintln(termErr(), fatalText(err))
 	os.Exit(1)
 }
 
 // fatalText is an error as shown on the terminal. Errors can carry text
 // from a remote host (a refusal's detail), so it is cleaned of control and
-// format characters.
-func fatalText(err error) string { return termsafe.Clean("warren: " + err.Error()) }
+// format characters and kept on one line: remote text must not forge a line
+// that looks like Warren's own.
+func fatalText(err error) string { return termsafe.Line("warren: " + err.Error()) }
 
 // renderJSON indents v for the terminal. JSON escapes the C0 controls but
 // not C1 or bidi characters, and the values may come from a remote host.
 func renderJSON(v any) string {
-	b, _ := json.MarshalIndent(v, "", "  ")
+	b, _ := json.MarshalIndent(v, "", "  ") // termsafe:ok cleaned on the next line
 	return termsafe.Clean(string(b))
 }
 
@@ -791,7 +871,7 @@ func (c *client) open(ctx context.Context, method, path string, body any) (*http
 		if err := checkControlDir(c.sock); err != nil {
 			return nil, err
 		}
-		return (&net.Dialer{}).DialContext(ctx, "unix", c.sock)
+		return fsutil.DialUnix(ctx, nil, c.sock)
 	}, DisableKeepAlives: true, ResponseHeaderTimeout: 6 * time.Minute}
 	var r io.Reader
 	if body != nil {
@@ -858,7 +938,7 @@ func (c *client) print(method, path string, body any) {
 	if v == nil {
 		return
 	}
-	fmt.Println(renderJSON(v))
+	outln(renderJSON(v))
 }
 
 // change sends a change and prints what each object came to. A change that
@@ -873,14 +953,7 @@ func (c *client) change(path string, body any) {
 	}
 	c.do("POST", path, body, &res)
 	for _, ch := range res.Changes {
-		line := ch.Kind + "/" + ch.Name + " " + ch.Outcome
-		if ch.Reason != "" {
-			line += " (" + ch.Reason + ")"
-		}
-		if ch.Generation != 0 {
-			line += fmt.Sprintf(" generation %d", ch.Generation)
-		}
-		fmt.Println(line)
+		outln(changeLine(ch.Kind, ch.Name, ch.Outcome, ch.Reason, ch.Generation))
 	}
 	if res.Stopped != "" {
 		die(fmt.Errorf("stopped: %s", res.Stopped))

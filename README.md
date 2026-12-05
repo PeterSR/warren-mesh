@@ -19,7 +19,7 @@ over TCP, a tailnet or SSH. Inside every link the two warrens run TLS 1.3 and
 check each other's key, so a link, a relay or the network cannot pretend to be
 a member. Everything runs as your own user, without root.
 
-Warren is at version 0.1.0. It is tested on Linux. It builds for macOS and
+Warren is at version 0.1.1. It is tested on Linux. It builds for macOS and
 Windows, but those are less tested, and some protections that need Linux
 features are weaker there. An operator identity separate from machine keys,
 removing a lost machine from the mesh, and forwarding streams between

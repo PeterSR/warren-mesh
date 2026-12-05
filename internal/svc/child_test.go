@@ -3,13 +3,16 @@
 package svc
 
 import (
+	"errors"
 	"golang.org/x/sys/unix"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -354,11 +357,13 @@ func TestRetireRemovalHalfCore(t *testing.T) {
 	}
 	// Removal repeats the setup's work (a stat and an unlink per file where
 	// the setup made a create and a close) and is paced to half a core, so
-	// on this machine it needs about twice what the setup took: on a loaded
-	// runner under -race that alone can pass 15s. Allow twice that again. A
-	// stall is caught directly instead: the remover backs off (attempts) only
+	// it needs about twice the setup's time on an idle machine here. On a
+	// loaded runner the filesystem can unlink several times slower than it
+	// creates (one run needed over 4x the setup of 5s), so the limit is a
+	// generous ceiling and not a speed check: pacing is checked below, and a
+	// stall is caught directly, since the remover backs off (attempts) only
 	// when it judges a tree not to be going away, which these never are.
-	limit := max(15*time.Second, 4*start.Sub(setup))
+	limit := max(60*time.Second, 12*start.Sub(setup))
 	testwait.ForUpTo(t, limit, "all trees removed", func() bool {
 		n.reg.retireMu.Lock()
 		for _, it := range n.reg.retireQ {
@@ -380,4 +385,90 @@ func TestRetireRemovalHalfCore(t *testing.T) {
 	if float64(busy) > 0.55*float64(wall) {
 		t.Fatalf("passes took %v of %v", busy, wall)
 	}
+}
+
+// Retiring a child interrupts the streams it has open: the pipe ends, the
+// child's end of it closes, and the slot it held is given back, though the
+// service never answers and the child never closes.
+func TestRetiringAChildEndsItsOpenStreams(t *testing.T) {
+	n := single(t, "host")
+	if err := n.reg.Add(Spec{ID: "echo", Allow: rules("-@kid.host")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.reg.AddChild(ChildSpec{Name: "kid", UID: testUID, Revision: "r1", Reach: rules("echo@host")}); err != nil {
+		t.Fatal(err)
+	}
+	kid := filepath.Join(n.rt, "children", "kid")
+	held := make(chan struct{}, 1)
+	serveIn(t, n, "echo", func(in inbound, c net.Conn) {
+		defer c.Close()
+		held <- struct{}{}
+		_, _ = io.Copy(io.Discard, c) // silent: holds the stream until it ends
+	})
+	present(t, n, "echo")
+	sock := filepath.Join(kid, "to", "echo@host.sock")
+	testwait.For(t, "to socket", func() bool { return isSocket(sock) })
+	waitDir(t, n, "echo@host", true)
+	n.reg.mu.Lock()
+	c := n.reg.children["kid"]
+	n.reg.mu.Unlock()
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	testwait.Recv(t, held, "the service to take the stream")
+	slots := func() int {
+		c.out.mu.Lock()
+		defer c.out.mu.Unlock()
+		return c.out.n
+	}
+	testwait.For(t, "the child's slot to be taken", func() bool { return slots() == 1 })
+	testwait.For(t, "the stream to be tracked by the child", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.streams) == 1
+	})
+
+	// Retire it as the registry does, but without the directory change that
+	// would also make the grant watch interrupt the stream: only close ends it.
+	c.close()
+	_ = conn.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the stream
+	if _, err := io.ReadAll(conn); err != nil && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("the child's stream did not end: %v", err)
+	}
+	testwait.For(t, "the child's slot to come back", func() bool { return slots() == 0 })
+}
+
+// A child's set of open streams holds each one only while it is open.
+func TestChildStreamSetForgetsEndedStreams(t *testing.T) {
+	n := single(t, "host")
+	if err := n.reg.Add(Spec{ID: "echo", Allow: rules("-@kid.host")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.reg.AddChild(ChildSpec{Name: "kid", UID: testUID, Revision: "r1", Reach: rules("echo@host")}); err != nil {
+		t.Fatal(err)
+	}
+	serveIn(t, n, "echo", func(in inbound, c net.Conn) { defer c.Close(); _, _ = io.Copy(io.Discard, c) })
+	present(t, n, "echo")
+	sock := filepath.Join(n.rt, "children", "kid", "to", "echo@host.sock")
+	testwait.For(t, "to socket", func() bool { return isSocket(sock) })
+	waitDir(t, n, "echo@host", true)
+	n.reg.mu.Lock()
+	c := n.reg.children["kid"]
+	n.reg.mu.Unlock()
+	streams := func() int {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.streams)
+	}
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.For(t, "the stream to be tracked", func() bool { return streams() == 1 })
+	_ = conn.(*net.UnixConn).CloseWrite() // the service sees the end and closes
+	_, _ = io.ReadAll(conn)
+	conn.Close()
+	testwait.For(t, "the ended stream to leave the child's set", func() bool { return streams() == 0 })
 }

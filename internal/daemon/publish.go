@@ -48,7 +48,7 @@ type ProgramStatus struct {
 	Enabled    bool                `json:"enabled"`
 	External   bool                `json:"external,omitempty"`
 	Roles      []string            `json:"roles,omitempty"`
-	Instances  []supervisor.Status `json:"instances,omitempty"`
+	Instances  []supervisor.Status `json:"instances"`
 }
 
 // Programs is every reconciled program with its status, by name.
@@ -60,7 +60,7 @@ func (d *Daemon) Programs() []ProgramStatus {
 	defer d.mu.Unlock()
 	out := []ProgramStatus{}
 	for _, p := range d.programs {
-		ps := ProgramStatus{Name: p.Name, Enabled: p.Enabled, External: p.External, Roles: p.Roles}
+		ps := ProgramStatus{Name: p.Name, Enabled: p.Enabled, External: p.External, Roles: p.Roles, Instances: []supervisor.Status{}}
 		for _, instance := range instances {
 			if instance.ID == p.Name && instance.Instance != "" {
 				instance.Launch = ""

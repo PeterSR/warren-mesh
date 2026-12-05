@@ -27,7 +27,7 @@ func postLeave(sender, receiver *testNode, v *object.Version, items ...*object.V
 	for _, item := range items {
 		envs = append(envs, envelope{item.Envelope})
 	}
-	_, _, err = request(c, leavePath, wireLeave{envelope{v.Envelope}, envs}, false)
+	_, err = request(c, leavePath, wireLeave{envelope{v.Envelope}, envs}, false)
 	return err
 }
 

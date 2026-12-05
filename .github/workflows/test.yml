@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # The jobs run the process tests without a scope (the fallback limits a helper's
+  # threads); the scope job below turns the scope on and requires it.
+  WARREN_TEST_SANDBOX: fallback
+
 jobs:
   test:
     strategy:
@@ -28,6 +33,10 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
       - run: go test -race -short ./...
+      - name: own primitives, and under every order of their racing events (owntest build)
+        run: go test -race -count=1 -tags owntest ./internal/own/
+      - name: the SDK's dial under a cancel at a named point (owntest build)
+        run: go test -race -count=1 -tags owntest -run 'TestDialCancelAsABareUpgradeArrives' ./sdk/client/
 
   full:
     # Every test at full length, including the end-to-end meshes and the
@@ -64,12 +73,88 @@ jobs:
           WARREN_TEST_TIMEOUT_SCALE: "4"
         run: GOMAXPROCS=1 taskset -c 0 go test -short -count=1 -shuffle=on -timeout 25m ./internal/procobs/... ./sdk/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/...
 
+  scope:
+    # The path a developer machine takes: the test binaries re-exec into a
+    # resource-capped systemd user scope. The runner has no user manager until
+    # linger starts one.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      WARREN_TEST_SANDBOX: require
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: start a user systemd manager
+        run: |
+          uid=$(id -u)
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+          for _ in $(seq 60); do
+            if systemctl is-active --quiet "user@$uid.service"; then exit 0; fi
+            sleep 1
+          done
+          systemctl status "user@$uid.service" || true
+          exit 1
+      # The harness's own tests run first, alone, with the slice reset test
+      # (which uncaps the shared slice for a moment), and fail if a scope
+      # test was skipped: a skip would mean the scope was never exercised.
+      - name: the harness in a scope
+        shell: bash
+        env:
+          WARREN_TEST_SLICE_RESET: "1"
+        run: |
+          go test -race -count=1 -v -timeout 20m ./internal/warrentest/... | tee scope.log
+          if grep -E -- '--- SKIP: ' scope.log | grep -vE -- '--- SKIP: TestNested'; then
+            echo "a test that is not a nested inner test was skipped"
+            exit 1
+          fi
+      - run: go test -race -count=1 -timeout 25m ./sdk/supervisor/... ./internal/procobs/... ./cmd/warren-systemd/... ./internal/daemon/...
+
+  macos:
+    # macOS has no MSG_CMSG_CLOEXEC and treats a message whose descriptors do
+    # not fit its buffer differently from Linux, so the descriptor hand over
+    # (and the tests that count descriptors) run on the real thing.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: go test -race -count=1 ./internal/handover ./internal/linkapi ./sdk/link ./sdk/link/tcplink ./internal/testfd ./internal/fsutil ./internal/peer ./internal/warrentest
+      # The own package has darwin code of its own (reset, send queue, TCP state):
+      # the whole package runs here, with the order suites of the owntest build.
+      - run: go test -race -count=1 -tags owntest ./internal/own
+
+  windows:
+    # The harness's parent check reads the parent's image path through the
+    # Windows API; run its tests there (the ones that need sh skip).
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: go test -count=1 ./internal/warrentest/...
+
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The baseline check below reads the base branch's file.
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # golangci-lint must be able to read the export data of the Go
@@ -81,17 +166,50 @@ jobs:
         run: go mod tidy -diff
       - name: test waits
         run: go run ./scripts/testlint
+      - name: lint baselines only shrink
+        # A pull request is compared with its base branch, a push with the
+        # commit the branch was at before it. A new branch has an all-zero
+        # before, and a force push one that is gone: both fall back to where
+        # the branch left main. A push to main is not checked: the pull
+        # request that it merged was, and a squash merge drops the
+        # lint-baseline trailer of the commits it squashed, so the check would
+        # fail on a growth that review had already waived.
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            base="origin/$BASE_REF"
+          else
+            base="$BEFORE"
+            if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              base="$(git merge-base origin/main HEAD)"
+            fi
+          fi
+          go run ./scripts/testlint -since "$base"
       - name: package layers
         run: go run ./scripts/layerlint
       - run: go vet ./...
-      - name: go vet for darwin and windows
-        run: GOOS=darwin go vet ./... && GOOS=windows go vet ./...
+      - name: go vet with the owntest build, and for darwin and windows
+        run: |
+          go vet -tags owntest ./internal/own/
+          GOOS=darwin go vet ./... && GOOS=windows go vet ./...
+          GOOS=darwin go vet -tags owntest ./internal/own/
       - name: build all six platforms
         run: go run ./scripts/xbuild
       - name: third-party notices cover every linked module
         run: go run ./scripts/notices -check
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - name: staticcheck with the owntest build, and for darwin
+        run: |
+          # installed first: with GOOS=darwin, go run would build the tool for darwin
+          GOBIN="$RUNNER_TEMP/bin" go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          "$RUNNER_TEMP/bin/staticcheck" -tags owntest ./internal/own/
+          GOOS=darwin "$RUNNER_TEMP/bin/staticcheck" ./internal/own/
+          GOOS=darwin "$RUNNER_TEMP/bin/staticcheck" -tags owntest ./internal/own/
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: golangci-lint
