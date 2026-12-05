@@ -1110,7 +1110,10 @@ components:
             `failed`), or `pending` (no supervisor report for this spec yet),
             `waiting-artifact`, `external` (an ExternalProgram), or `failed`
             with `detail` for a Program that cannot be handed to the supervisor.
-        since: {type: string}
+        since:
+          type: string
+          format: date-time
+          description: When the program's current run started; may carry a fraction of a second.
         detail: {type: string}
         supervisor: {type: string}
         instance: {type: string}

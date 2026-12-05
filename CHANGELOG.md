@@ -7,7 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.1.1] - 2026-12-05
+## [0.1.1] - 2026-12-06
 
 ### Added
 
@@ -35,6 +35,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A staged change whose stored row cannot be read no longer stops the others from being committed or dropped. The status counts only readable staged changes in `staged` and names unreadable ones in a new `stagedUnreadable` field, and `warren delete Kind/name` drops an unreadable one.
 - `warren --mesh NAME COMMAND` (and `--node`, `--runtime-dir`, `--state-dir`, `--debug`) work before the command as well as after it; a flag given in both places with different values is refused, and any other flag before the command says to put it after.
 - `warren bundle` on a signed core preset checks the result against the release keys and the command's `--trust-key`, as `bundle verify` does, instead of failing with "signature by no trusted key" after writing the archive. A refused bundle is no longer left in the output file or the artifact store.
+- A Rollout no longer records a crash-looping candidate healthy. A Program's start was cut to whole seconds in the status (and by `warren-systemd`), so a program that started late in a second and failed at once could look to have run up to a second longer than it had and pass `healthy.running`. The wave then opened and `onFailure` never ran. The status now carries `since` with its fraction of a second, `warren-systemd` reads systemd's microsecond start (a systemd that cannot give one is read as the end of the second, never earlier), and health is judged only from what the supervisor had last reported, so a stale report cannot count for time that has passed since. The same applies to marking a plain Distribution healthy.
 - The `instances` array of a program in the status is always present (empty for a stopped program), where it was left out; the OpenAPI `Program` schema now requires it.
 
 ### Security

@@ -10,6 +10,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
+	"github.com/warren-mesh/warren-mesh/internal/supapi"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 	"github.com/warren-mesh/warren-mesh/sdk/version"
 )
@@ -49,6 +50,10 @@ type ProgramStatus struct {
 	External   bool                `json:"external,omitempty"`
 	Roles      []string            `json:"roles,omitempty"`
 	Instances  []supervisor.Status `json:"instances"`
+
+	// reported is when the supervisor sent the status above; zero for a
+	// program no report describes.
+	reported time.Time
 }
 
 // formatSince is how a program's start shows in its status. It keeps the
@@ -57,20 +62,64 @@ type ProgramStatus struct {
 // passed (a program that crashes at once would look to have run 1s).
 func formatSince(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
-// ranFor is how long the program has been in its current run at now, and
-// false when its status carries no usable start.
-func (p ProgramStatus) ranFor(now time.Time) (time.Duration, bool) {
-	since, err := time.Parse(time.RFC3339Nano, p.Since)
-	if err != nil {
-		return 0, false
+// ranHealthy says whether the program has run for the window, judged at now:
+// it is running, its start is known, and the supervisor saw it running at
+// least the window after that start. The run is measured to the report that
+// said so, not to now, since a report can be old (the supervisor stalled
+// behind a slow stop) and the program may have exited since. Only one
+// observation counts: a program seen running for the window and gone a moment
+// later was healthy by this definition, so a window should be longer than the
+// time a failing program needs to fail. A program that must have started
+// after notBefore (the candidate's commit; zero for none) is not healthy if
+// its start is earlier.
+func (p ProgramStatus) ranHealthy(now time.Time, window time.Duration, notBefore time.Time) bool {
+	if p.State != supervisor.StateRunning || p.reported.IsZero() {
+		return false
 	}
-	return now.Sub(since), true
+	since, err := time.Parse(time.RFC3339Nano, p.Since)
+	if err != nil || since.Before(notBefore) {
+		return false
+	}
+	at := p.reported
+	if now.Before(at) {
+		at = now
+	}
+	return at.Sub(since) >= window
+}
+
+// ownedProgramsRan says whether every enabled Program among objects (an
+// applied version's object keys) has run for the window at now (see
+// ranHealthy). A Program whose key is in changed, a key the candidate's
+// commit changed, must also have started at or after committedAt: a start
+// before it is the old version still running.
+func ownedProgramsRan(progs map[string]ProgramStatus, objects map[string]string, now time.Time, window time.Duration, changed map[string]bool, committedAt time.Time) bool {
+	for key := range objects {
+		id, err := object.ParseKey(key)
+		if err != nil || id.Kind != object.KindProgram {
+			continue
+		}
+		p, ok := progs[id.Name]
+		if !ok {
+			return false
+		}
+		if !p.Enabled {
+			continue
+		}
+		var notBefore time.Time
+		if changed[key] {
+			notBefore = committedAt
+		}
+		if !p.ranHealthy(now, window, notBefore) {
+			return false
+		}
+	}
+	return true
 }
 
 // Programs is every reconciled program with its status, by name.
 func (d *Daemon) Programs() []ProgramStatus {
-	st := d.sup.Status()
-	instances := d.sup.Instances()
+	instances, reportedAt := d.sup.Report()
+	st := supapi.Representatives(instances)
 	sup := d.sup.Supervisor()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -108,6 +157,7 @@ func (d *Daemon) Programs() []ProgramStatus {
 			}
 			if !s.Since.IsZero() {
 				ps.Since = formatSince(s.Since)
+				ps.reported = reportedAt
 			}
 		}
 		out = append(out, ps)

@@ -279,7 +279,7 @@ Each node journals its progress before publishing it as
 `Status/<node>/rollout.<name>.<uid>` (`subject` = the Distribution digest;
 tombstoned once the Rollout is deleted or recreated with a new uid):
 `applied`, then `healthy` once every enabled Program it owns has run for
-`healthy.running` after the candidate committed, every service in `present`
+`healthy.running` after the candidate committed (one observation: the supervisor reported the program running at least that long after its start, so choose a window longer than the time a failing program needs to fail), every service in `present`
 runs, any guard was confirmed and any Warren upgrade promoted; `failed` when
 `healthy.timeout` (10 minutes from the local commit; a restart starts it
 again) passes first; `refused` when the node refuses the version for good

@@ -175,27 +175,7 @@ func (d *Daemon) checkRollouts() {
 				changed[ch.Key] = true
 			}
 		}
-		healthy := true
-		for key := range c.Objects {
-			id, err := object.ParseKey(key)
-			if err != nil || id.Kind != object.KindProgram {
-				continue
-			}
-			p, ok := progs[id.Name]
-			if !ok {
-				healthy = false
-				break
-			}
-			if !p.Enabled {
-				continue
-			}
-			ran, ok := p.ranFor(now)
-			if p.State != supervisor.StateRunning || !ok || ran < c.Running ||
-				(changed[key] && now.Add(-ran).Before(committedAt)) {
-				healthy = false
-				break
-			}
-		}
+		healthy := ownedProgramsRan(progs, c.Objects, now, c.Running, changed, committedAt)
 		for _, svcName := range c.Present {
 			if !healthy {
 				break

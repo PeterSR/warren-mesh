@@ -30,17 +30,24 @@ func rolloutDist(name, path string, args []string, nodes []any) Manifest {
 // loaded runner it must be far beyond the 1s the candidate has to run.
 var healthyTimeout = testwait.Timeout().String()
 
-// failingTimeout is the healthy.timeout of rollouts whose candidate crashes
-// and must fail by missing it; short, since that deadline is what they test.
-const failingTimeout = "4s"
+// failingTimeout and failingRunning are the healthy.timeout and
+// healthy.running of rollouts whose candidate crashes and must fail by
+// missing the timeout. The running window is far beyond any plausible launch
+// delay or report lag, so a candidate that dies at once cannot be seen running
+// for it by construction, however slow the machine; the timeout leaves it
+// room to elapse.
+const (
+	failingTimeout = "10s"
+	failingRunning = "5s"
+)
 
 func rollout(name, digest string, waves [][]string, onFailure string, skip ...string) Manifest {
-	return rolloutWithin(name, digest, waves, onFailure, healthyTimeout, skip...)
+	return rolloutWithin(name, digest, waves, onFailure, "1s", healthyTimeout, skip...)
 }
 
-func rolloutWithin(name, digest string, waves [][]string, onFailure, timeout string, skip ...string) Manifest {
+func rolloutWithin(name, digest string, waves [][]string, onFailure, running, timeout string, skip ...string) Manifest {
 	spec := map[string]any{"distribution": digest, "waves": waves, "onFailure": onFailure,
-		"healthy": map[string]any{"running": "1s", "timeout": timeout}}
+		"healthy": map[string]any{"running": running, "timeout": timeout}}
 	if len(skip) > 0 {
 		spec["skip"] = skip
 	}
@@ -99,7 +106,7 @@ func TestRolloutWavesFailureAndSkip(t *testing.T) {
 	// later wave never applies.
 	apply(t, a.d, rolloutDist("web", crasherExe, nil, both))
 	d2 := a.distDigest(t, "web")
-	apply(t, a.d, rolloutWithin("web", d2, waves, "rollback", failingTimeout))
+	apply(t, a.d, rolloutWithin("web", d2, waves, "rollback", failingRunning, failingTimeout))
 	testwait.For(t, "server applied v2", func() bool {
 		v := b.committedProgram("web")
 		return v != nil && strings.Contains(string(v.Object.Spec), "crasher")
@@ -129,7 +136,7 @@ func TestRolloutWavesFailureAndSkip(t *testing.T) {
 	// onFailure halt: the failed candidate stays, the next wave stays shut.
 	apply(t, a.d, rolloutDist("web", crasherExe, []string{"halt"}, both))
 	d3 := a.distDigest(t, "web")
-	apply(t, a.d, rolloutWithin("web", d3, waves, "halt", failingTimeout))
+	apply(t, a.d, rolloutWithin("web", d3, waves, "halt", failingRunning, failingTimeout))
 	testwait.For(t, "server failed v3", func() bool { return rolloutState(a, b, "web", ruid, d3) == store.RolloutFailed })
 	b.wantArgs(t, "web", "halt")
 	c.wantDist(t, "web", uid, d3, receive.DistWaitingRollout)

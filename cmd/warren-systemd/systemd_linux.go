@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -282,7 +283,17 @@ func (u unitState) exit() *supervisor.Exit {
 }
 
 func show(ctx context.Context, l supervisor.Launch) (unitState, error) {
-	out, err := ctl(ctx, "show", "--property=Id,LoadState,MainPID,ActiveState,ExecMainCode,ExecMainStatus,ExecMainStartTimestamp", unit(l))
+	args := []string{"show", "--property=Id,LoadState,MainPID,ActiveState,ExecMainCode,ExecMainStatus,ExecMainStartTimestamp", unit(l)}
+	if !noMicroTimestamps.Load() {
+		args = slices.Insert(args, 1, "--timestamp=us")
+	}
+	out, err := ctl(ctx, args...)
+	if err != nil && !noMicroTimestamps.Load() && strings.Contains(string(out), "--timestamp") {
+		// systemd before 248 has no microsecond timestamps: ask the old way
+		// from now on.
+		noMicroTimestamps.Store(true)
+		return show(ctx, l)
+	}
 	fields := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
 		k, v, ok := strings.Cut(line, "=")
@@ -301,8 +312,30 @@ func show(ctx context.Context, l supervisor.Launch) (unitState, error) {
 	}
 	u := unitState{code: fields["ExecMainCode"], status: fields["ExecMainStatus"]}
 	u.pid, _ = strconv.Atoi(fields["MainPID"])
-	u.since, _ = time.ParseInLocation("Mon 2006-01-02 15:04:05 MST", fields["ExecMainStartTimestamp"], time.Local)
+	u.since = parseStart(fields["ExecMainStartTimestamp"])
 	return u, nil
+}
+
+// noMicroTimestamps is set once systemctl turns out not to know
+// --timestamp=us (systemd before 248).
+var noMicroTimestamps atomic.Bool
+
+// parseStart reads systemd's ExecMainStartTimestamp, such as
+// "Thu 2026-12-03 10:00:00.123456 UTC". A value without a fraction is a
+// start systemd cut to whole seconds (older systemd): the real start lies
+// up to a second after it, so it counts as the end of that second. A health
+// check may then see a program as younger than it is, never older, which is
+// the safe side for deciding that a program has run long enough. A value
+// that cannot be read is the zero time (no start).
+func parseStart(v string) time.Time {
+	t, err := time.ParseInLocation("Mon 2006-01-02 15:04:05.999999 MST", v, time.Local)
+	if err != nil {
+		return time.Time{}
+	}
+	if !strings.Contains(v, ".") {
+		t = t.Add(time.Second)
+	}
+	return t
 }
 
 // exitWait bounds how long Inspect waits for systemd to record the exit of

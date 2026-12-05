@@ -254,3 +254,46 @@ func TestSweepRemovesLeftoverEnvFiles(t *testing.T) {
 		t.Fatal("leftover env file survived the sweep")
 	}
 }
+
+func TestParseStartKeepsMicrosecondsAndRoundsWholeSecondsUp(t *testing.T) {
+	exact := parseStart("Thu 2026-12-03 10:00:00.123456 UTC")
+	if want := time.Date(2026, 12, 3, 10, 0, 0, 123456000, time.UTC); !exact.Equal(want) {
+		t.Fatalf("microsecond start %v, want %v", exact, want)
+	}
+	// An older systemd cuts the start to the second: it counts as the end of
+	// that second, so the program is never taken for older than it is.
+	whole := parseStart("Thu 2026-12-03 10:00:00 UTC")
+	if want := time.Date(2026, 12, 3, 10, 0, 1, 0, time.UTC); !whole.Equal(want) {
+		t.Fatalf("whole-second start %v, want %v", whole, want)
+	}
+	for _, bad := range []string{"", "n/a", "garbage"} {
+		if !parseStart(bad).IsZero() {
+			t.Fatalf("%q parsed", bad)
+		}
+	}
+}
+
+// A systemctl that does not know --timestamp=us is asked again without it,
+// and not with it again.
+func TestShowFallsBackWhenSystemctlLacksMicrosecondTimestamps(t *testing.T) {
+	old := ctl
+	t.Cleanup(func() { ctl = old; noMicroTimestamps.Store(false) })
+	var asked [][]string
+	ctl = func(ctx context.Context, args ...string) ([]byte, error) {
+		asked = append(asked, args)
+		if slices.Contains(args, "--timestamp=us") {
+			return []byte("systemctl: unrecognized option '--timestamp=us'\n"), errors.New("exit status 1")
+		}
+		return []byte("Id=warren-m-p-i1-n.service\nLoadState=loaded\nMainPID=7\nExecMainCode=0\nExecMainStatus=0\nExecMainStartTimestamp=Thu 2026-12-03 10:00:00 UTC\n"), nil
+	}
+	l := supervisor.Launch{Mesh: "m", Program: "p", Instance: "i1", Nonce: "n"}
+	for range 2 {
+		u, err := show(t.Context(), l)
+		if err != nil || u.pid != 7 || !u.since.Equal(time.Date(2026, 12, 3, 10, 0, 1, 0, time.UTC)) {
+			t.Fatalf("show %+v %v", u, err)
+		}
+	}
+	if len(asked) != 3 {
+		t.Fatalf("systemctl asked %d times, want 3 (with, without, without): %v", len(asked), asked)
+	}
+}

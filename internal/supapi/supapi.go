@@ -32,6 +32,7 @@ type Server struct {
 	desired  []supervisor.Program
 	ready    bool
 	status   []supervisor.Status
+	reported time.Time // when status was received
 	sessions map[net.Conn]session
 }
 
@@ -56,17 +57,30 @@ func (s *Server) SetDesired(programs []supervisor.Program) {
 // are starting, running, stopping or failed, and the entries of programs
 // that have none.
 func (s *Server) Instances() []supervisor.Status {
+	instances, _ := s.Report()
+	return instances
+}
+
+// Report is Instances with when the supervisor sent them. A status says what
+// was true then, not now, so a health check measures a program's run up to
+// that time.
+func (s *Server) Report() ([]supervisor.Status, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(s.status), func(st supervisor.Status) bool { return st.State == supervisor.StateEnded })
+	return slices.DeleteFunc(slices.Clone(s.status), func(st supervisor.Status) bool { return st.State == supervisor.StateEnded }), s.reported
 }
 
 // Status is each program's representative entry of the last report: its
 // current instance, else its newest one, else its entry without an
 // instance. Ended instances are history and never represent a program.
 func (s *Server) Status() map[string]supervisor.Status {
+	return Representatives(s.Instances())
+}
+
+// Representatives picks each program's entry from instances (see Status).
+func Representatives(instances []supervisor.Status) map[string]supervisor.Status {
 	out := map[string]supervisor.Status{}
-	for _, st := range s.Instances() {
+	for _, st := range instances {
 		old, exists := out[st.ID]
 		if !exists || st.Current || (!old.Current && st.Since.After(old.Since)) {
 			out[st.ID] = st
@@ -181,6 +195,7 @@ func (s *Server) routes() *upgrade.Mux {
 		}
 		s.mu.Lock()
 		s.status = req.Instances
+		s.reported = time.Now()
 		s.mu.Unlock()
 		if s.cfg.OnStatus != nil {
 			s.cfg.OnStatus(req.Instances)

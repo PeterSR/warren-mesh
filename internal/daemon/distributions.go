@@ -643,26 +643,7 @@ func (d *Daemon) markHealthy() {
 		if a.State != store.AppliedCurrent || a.HealthyAt != 0 || underRollout[a.Digest] {
 			continue
 		}
-		healthy := true
-		for key := range a.Objects {
-			id, err := object.ParseKey(key)
-			if err != nil || id.Kind != object.KindProgram {
-				continue
-			}
-			p, ok := progs[id.Name]
-			if !ok {
-				healthy = false
-				break
-			}
-			if !p.Enabled {
-				continue
-			}
-			ran, ok := p.ranFor(now)
-			if p.State != "running" || !ok || ran < healthyAfter {
-				healthy = false
-				break
-			}
-		}
+		healthy := ownedProgramsRan(progs, a.Objects, now, healthyAfter, nil, time.Time{})
 		if healthy {
 			if err := d.node.Engine().MarkDistributionHealthy(a.Digest, now.UnixNano()); err != nil {
 				d.log.Debug("mark distribution healthy", "err", err)
