@@ -163,7 +163,7 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 		if len(pos) == 0 && f.want.Name != "" && f.want.Platform != "" && f.artifacts != "" && f.key != "" {
 			v := f.want.Version
 			if v == "" {
-				v = version.Version
+				v = version.Release
 			}
 			yaml, err := preset.Build(f.want.Name, f.want.Platform, v, f.artifacts)
 			if err != nil {

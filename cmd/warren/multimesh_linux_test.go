@@ -83,7 +83,7 @@ func (e *hostEnv) newNode(name string) *hostNode {
 // extra arguments given (the plugin's own flags: advertise address, peers).
 func (e *hostEnv) preset(n *hostNode, bins string, args ...string) {
 	e.t.Helper()
-	raw, err := preset.Build("linux-exec", e.arch, version.Version, bins)
+	raw, err := preset.Build("linux-exec", e.arch, version.Release, bins)
 	if err != nil {
 		e.t.Fatal(err)
 	}

@@ -106,7 +106,8 @@ environment's secrets.
 ## Cutting a release
 
 1. Make sure `main` is green.
-2. Set `Version` in `sdk/version/version.go` to the new version. The binaries report it, and the
+2. Set `Release` in `sdk/version/version.go` to the new version. The release binaries report it (the
+   release build stamps `channel=release`; any other build reports `X.Y.Z-dev.g<commit>`), and the
    workflow fails the release when it differs from the tag without its `v`. A release candidate
    sets it to, for example, `"0.1.0-rc.1"` and is tagged `v0.1.0-rc.1`.
 3. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a new empty

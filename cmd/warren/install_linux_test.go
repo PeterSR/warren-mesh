@@ -93,7 +93,7 @@ func newBurrowRig(t *testing.T) *burrowRig {
 	}
 	buildPreset := func(name string, port int) string {
 		t.Helper()
-		raw, err := preset.Build("linux-exec", arch, version.Version, bins)
+		raw, err := preset.Build("linux-exec", arch, version.Release, bins)
 		if err != nil {
 			t.Fatal(err)
 		}
