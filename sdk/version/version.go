@@ -3,7 +3,10 @@
 // built from this repository reports it in its handshakes.
 package version
 
-import "runtime/debug"
+import (
+	"runtime/debug"
+	"time"
+)
 
 // Release is the release this source is, or is working towards (semver
 // MAJOR.MINOR.PATCH, never a pre-release). The peer protocols and plugin
@@ -55,27 +58,39 @@ func compose(release, channel, pre string, read func() (*debug.BuildInfo, bool))
 	if !ok {
 		return v
 	}
-	if info.Main.Version == "v"+release {
-		return release
-	}
-	var rev string
+	var rev, when string
 	var dirty bool
 	for _, s := range info.Settings {
 		switch s.Key {
 		case "vcs.revision":
 			rev = s.Value
+		case "vcs.time":
+			when = s.Value
 		case "vcs.modified":
 			dirty = s.Value == "true"
 		}
 	}
+	// A module-mode `go install module@v0.1.1` records the module version and
+	// no VCS settings. Since Go 1.24 a plain build in a checkout at the tag
+	// records the tag as the main module version too, but with the revision,
+	// so the revision is what tells a build of the tag's source from the tag.
 	if rev == "" {
+		if info.Main.Version == "v"+release {
+			return release
+		}
 		return v
 	}
-	// "g" keeps an all-digit short hash from being a numeric identifier,
-	// which semver forbids a leading zero in.
-	v += ".g" + rev[:min(7, len(rev))]
+	// The commit time comes first so dev builds order by age, not by hash:
+	// semver orders the pre-release identifiers one by one. "g" keeps an
+	// all-digit short hash from being a numeric identifier, which semver
+	// forbids a leading zero in. A modified tree puts "dirty" before the hash,
+	// so it sorts below the clean build of its commit, never above it.
+	if t, err := time.Parse(time.RFC3339, when); err == nil {
+		v += "." + t.UTC().Format("20060102150405")
+	}
 	if dirty {
 		v += ".dirty"
 	}
+	v += ".g" + rev[:min(7, len(rev))]
 	return v
 }

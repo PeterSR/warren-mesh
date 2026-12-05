@@ -13,6 +13,12 @@ func info(settings ...debug.BuildSetting) func() (*debug.BuildInfo, bool) {
 
 func TestCompose(t *testing.T) {
 	rev := debug.BuildSetting{Key: "vcs.revision", Value: "0123456789abcdef"}
+	when := debug.BuildSetting{Key: "vcs.time", Value: "2026-12-05T17:08:04Z"}
+	tagged := func(settings ...debug.BuildSetting) func() (*debug.BuildInfo, bool) {
+		return func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Version: "v0.1.1"}, Settings: settings}, true
+		}
+	}
 	for _, c := range []struct {
 		name, channel, pre string
 		read               func() (*debug.BuildInfo, bool)
@@ -26,8 +32,13 @@ func TestCompose(t *testing.T) {
 		{"go install of another version", "dev", "", func() (*debug.BuildInfo, bool) {
 			return &debug.BuildInfo{Main: debug.Module{Version: "v0.1.0"}}, true
 		}, "0.1.1-dev"},
+		// Go 1.24 stamps the tag on a plain build of a checkout at the tag, with
+		// the revision: that build is not the release.
+		{"build of the tagged commit", "dev", "", tagged(rev, when), "0.1.1-dev.20261205170804.g0123456"},
+		{"module version without vcs", "dev", "", tagged(), "0.1.1"},
 		{"dev with commit", "dev", "", info(rev), "0.1.1-dev.g0123456"},
-		{"dev dirty", "dev", "", info(rev, debug.BuildSetting{Key: "vcs.modified", Value: "true"}), "0.1.1-dev.g0123456.dirty"},
+		{"dev with commit time", "dev", "", info(rev, when), "0.1.1-dev.20261205170804.g0123456"},
+		{"dev dirty", "dev", "", info(rev, when, debug.BuildSetting{Key: "vcs.modified", Value: "true"}), "0.1.1-dev.20261205170804.dirty.g0123456"},
 		{"dev without vcs", "dev", "", info(), "0.1.1-dev"},
 		{"dev without build info", "dev", "", func() (*debug.BuildInfo, bool) { return nil, false }, "0.1.1-dev"},
 	} {
@@ -49,6 +60,30 @@ func TestDevVersionOrders(t *testing.T) {
 	}{
 		{dev, Release, -1}, {dev, "0.1.0", 1}, {dev, "0.1.2", -1},
 		{dev, rc, -1}, {rc, Release, -1}, {rc, dev, 1},
+	} {
+		got, err := semver.CompareStrings(c.a, c.b)
+		if err != nil || got != c.want {
+			t.Errorf("%s vs %s: %d %v, want %d", c.a, c.b, got, err, c.want)
+		}
+	}
+	// Dev builds order by commit time, not hash, and a modified tree is not
+	// above the clean build of its commit.
+	at := func(hash, ts string, dirty bool) string {
+		set := []debug.BuildSetting{{Key: "vcs.revision", Value: hash}, {Key: "vcs.time", Value: ts}}
+		if dirty {
+			set = append(set, debug.BuildSetting{Key: "vcs.modified", Value: "true"})
+		}
+		return compose(Release, "dev", "", info(set...))
+	}
+	older := at("f000000aaaa", "2026-12-05T10:00:00Z", false)
+	newer := at("0000001bbbb", "2026-12-05T11:00:00Z", false)
+	for _, c := range []struct {
+		a, b string
+		want int
+	}{
+		{older, newer, -1}, {newer, older, 1},
+		{at("0000001bbbb", "2026-12-05T11:00:00Z", true), newer, -1},
+		{at("0000001bbbb", "2026-12-05T11:00:00Z", true), older, 1},
 	} {
 		got, err := semver.CompareStrings(c.a, c.b)
 		if err != nil || got != c.want {
