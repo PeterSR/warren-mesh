@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/own"
@@ -71,11 +71,17 @@ func (n *Node) Identify(ctx context.Context, link Link, address string) (string,
 }
 
 // AcceptStream writes the 101 that turns a stream channel into the stream.
+// The connection must be the *own.Conn the stream handler was given; any
+// other connection is an error, and the caller keeps owning it.
 func AcceptStream(c net.Conn) error {
-	_ = c.SetWriteDeadline(time.Now().Add(handshakeTimeout))
-	_, err := c.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + StreamProtocol + "\r\n\r\n"))
-	_ = c.SetWriteDeadline(time.Time{})
-	return err
+	oc, ok := c.(*own.Conn)
+	if !ok {
+		return fmt.Errorf("peer: AcceptStream of a %T, not the handler's *own.Conn", c)
+	}
+	return oc.Step(context.Background(), handshakeTimeout, func() error {
+		_, err := oc.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + StreamProtocol + "\r\n\r\n"))
+		return err
+	})
 }
 
 // RefuseStream answers a stream channel with an error and closes it.
@@ -85,59 +91,51 @@ func RefuseStream(c net.Conn, status int, code, detail string) {
 	_ = c.Close()
 }
 
-// guarded closes a stream when its peer stops being an active member, and
-// stops watching when the stream is closed.
-type guarded struct {
-	net.Conn
-	once sync.Once
-	done chan struct{}
-}
-
-func (g *guarded) Close() error {
-	g.once.Do(func() { close(g.done) })
-	return g.Conn.Close()
-}
-
-func (g *guarded) CloseWrite() error { return upgrade.CloseWrite(g.Conn) }
-
-func (n *Node) guard(ctx context.Context, key string, c net.Conn, inbound bool) net.Conn {
-	g := &guarded{Conn: c, done: make(chan struct{})}
-	inc, _, _, _ := n.engine.Channel(key)
+// guard interrupts a stream when its peer stops being an active member or
+// is not the incarnation inc, the one membership was checked against, and
+// stops watching when the stream ends (c.Done). It frees nothing: the
+// stream's owner closes c, and an interrupted stream ends the owner's pipe.
+// It reports false, with c interrupted, if the node cannot run it any more.
+func (n *Node) guard(ctx context.Context, key string, inc uint64, c *own.Conn, inbound bool) bool {
 	if !n.spawn(func() {
 		for {
 			current, _, allowed, changed := n.engine.Channel(key)
 			if inbound && n.refreshPolicy() != nil {
-				_ = g.Close()
+				c.Interrupt()
 				return
 			}
 			n.mu.Lock()
 			listen, settings := n.listen, n.changed
 			n.mu.Unlock()
 			if !allowed || inc != current || (inbound && !listen) {
-				_ = g.Close()
+				c.Interrupt()
 				return
 			}
 			select {
-			case <-g.done:
+			case <-c.Done():
 				return
 			case <-changed:
 			case <-settings:
 			case <-ctx.Done():
-				_ = g.Close()
+				c.Interrupt()
 				return
 			}
 		}
 	}) {
-		_ = g.Close()
+		c.Interrupt()
+		return false
 	}
-	return g
+	return true
 }
 
 // answerStream answers a stream open. The returned function hands the
 // connection to the stream handler, which owns it from then on (it is kept
 // there, after the step that read the request has ended).
 func (n *Node) answerStream(ctx context.Context, c *own.Conn, key string, o openRequest, req *http.Request) func() {
-	if err := n.engine.Authorize(key, o.Mesh, unwrapEnvelopes(o.Chain)); err != nil {
+	// The incarnation Authorize decided under: it may be the one Authorize
+	// itself moved to, by learning a member not known here yet.
+	inc, err := n.engine.AuthorizeAt(key, o.Mesh, unwrapEnvelopes(o.Chain))
+	if err != nil {
 		_ = refuse(c, http.StatusForbidden, "not-member", err)
 		return nil
 	}
@@ -149,9 +147,10 @@ func (n *Node) answerStream(ctx context.Context, c *own.Conn, key string, o open
 		return nil
 	}
 	return func() {
-		g := n.guard(ctx, key, c.Keep(), true)
-		if !n.spawn(func() { h(ctx, key, req, g) }) {
-			_ = g.Close()
+		n.guard(ctx, key, inc, c, true)
+		handed := c.Keep()
+		if !n.spawn(func() { h(ctx, key, req, handed) }) {
+			_ = handed.Close() // still ours: nobody took it
 		}
 	}
 }
@@ -164,16 +163,17 @@ func (n *Node) OpenStream(ctx context.Context, link Link, address, expected stri
 	if err != nil {
 		return nil, err
 	}
-	if _, _, allowed, _ := n.engine.Channel(expected); !allowed {
+	inc, _, allowed, _ := n.engine.Channel(expected) // the incarnation the stream is guarded against
+	if !allowed {
 		return nil, receive.ErrNotMember
 	}
 	c, err := dial(ctx, link, address, expected, n.key)
 	if err != nil {
 		return nil, err
 	}
+	defer c.CloseUnlessKept()
 	body, err := json.Marshal(openRequest{Purpose: "stream", Mesh: mesh, Chain: wrapEnvelopes(chain)})
 	if err != nil || len(body) > openBytes {
-		_ = c.Close()
 		return nil, receive.ErrProof
 	}
 	req, _ := http.NewRequest(http.MethodPost, "http://warren"+openPath, bytes.NewReader(body))
@@ -181,25 +181,16 @@ func (n *Node) OpenStream(ctx context.Context, link Link, address, expected stri
 	for k, v := range hdr {
 		req.Header[k] = v
 	}
-	// The other end may wait for its service: the caller's deadline wins,
-	// without one the open has 60 s. Cancelling ctx aborts the wait.
-	deadline := time.Now().Add(60 * time.Second)
-	if d, ok := ctx.Deadline(); ok {
-		deadline = d
-	}
-	_ = c.SetDeadline(deadline)
-	// Cancel by closing: the connection is not reused, and a close ends the
-	// open at once rather than at the deadline.
-	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
-	sc, _, err := upgrade.Dial(c, req, StreamProtocol)
-	if !stop() && err == nil {
-		_ = sc.Close()
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		_ = c.Close()
+	// The other end may wait for its service: the open has 60 s, or ctx's
+	// deadline if that is sooner. Cancelling ctx aborts the wait.
+	if err := c.Step(ctx, 60*time.Second, func() error {
+		_, err := upgrade.DialConn(c, req, StreamProtocol)
+		return err
+	}); err != nil {
 		return nil, err
 	}
-	_ = c.SetDeadline(time.Time{})
-	return n.guard(context.Background(), expected, sc, false), nil
+	if !n.guard(context.Background(), expected, inc, c, false) {
+		return nil, errors.New("peer: the node is shutting down") // the deferred CloseUnlessKept closes c
+	}
+	return c.Keep(), nil
 }
