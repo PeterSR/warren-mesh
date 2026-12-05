@@ -20,6 +20,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Version strings: release builds report the tag (for example `0.1.1`), and every other build reports a pre-release that sorts below it, such as `0.1.1-dev.20261205170804.g1a2b3c4` (the commit time, then the short hash, with `.dirty` before the hash for a modified tree). Snapshot and other non-release builds report a development version too. A development build looks named presets up in the release it works towards and says so when that is not published; set `WARREN_PRESET_DIR` or pass a preset file.
+- `client.Dial` and the streams `client.Listen` hands out, like the admission plugin's session connection, are now backed by an internal connection type that has exactly one owner, instead of a bare `*net.UnixConn` or a wrapper that appeared only when bytes were buffered. They are still `net.Conn`s and `client.CloseWrite` still half-closes them. A program that type-asserted a stream to `*net.UnixConn` no longer gets it; that held only when no bytes were buffered behind the handshake, so it was never promised. `client.Dial` also checks that Warren switched to `warren-stream`, and a refusal with no error code carries the HTTP status text as its `Code`.
 
 ### Fixed
 

@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -25,6 +24,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/h2c"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 )
 
 // Socket is the file name of the admission socket in a program directory.
@@ -157,8 +157,11 @@ func (p *Plugin) Serve(ctx context.Context) (bool, error) {
 	}
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer conn.Close()
-	stop := context.AfterFunc(sctx, func() { conn.Close() })
+	defer conn.CloseUnlessKept()
+	// A long-lived watch on the session, not a step: the context ending
+	// wakes the blocked checks request, and the deferred close above frees
+	// the connection.
+	stop := context.AfterFunc(sctx, conn.Interrupt) // own:ok the session's lifetime watch, interrupt only
 	defer stop()
 	s := Session{ID: hdr.Get("X-Warren-Admission-Session"), Node: hdr.Get("X-Warren-Node"), NodeKey: hdr.Get("X-Warren-Node-Key")}
 	if c := hdr.Get("X-Warren-Admission-Config"); c != "" {
@@ -222,45 +225,39 @@ func verdict(ctx context.Context, hc *http.Client, id string, v Verdict) error {
 	return nil
 }
 
-// handshake upgrades a connection to admission.sock.
-func handshake(ctx context.Context, sock string, body []byte) (net.Conn, http.Header, error) {
-	c, err := fsutil.DialUnix(ctx, nil, sock)
+// handshake upgrades a connection to admission.sock. The caller owns the
+// connection it returns.
+func handshake(ctx context.Context, sock string, body []byte) (*own.Conn, http.Header, error) {
+	raw, err := fsutil.DialUnix(ctx, nil, sock)
 	if err != nil {
 		return nil, nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
-	defer stop()
+	c := own.Wrap(raw)
+	defer c.CloseUnlessKept()
 	head := fmt.Sprintf("POST /v1/admission/handshake HTTP/1.1\r\nHost: warren\r\nConnection: Upgrade\r\nUpgrade: h2c-warren\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", len(body))
-	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-	if _, err := io.WriteString(c, head); err != nil {
-		c.Close()
-		return nil, nil, err
-	}
-	if _, err := c.Write(body); err != nil {
-		c.Close()
-		return nil, nil, err
-	}
-	br := bufio.NewReader(c)
-	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
+	var hdr http.Header
+	err = c.Step(ctx, 10*time.Second, func() error {
+		if _, err := io.WriteString(c, head); err != nil {
+			return err
+		}
+		if _, err := c.Write(body); err != nil {
+			return err
+		}
+		br := bufio.NewReader(c)
+		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusSwitchingProtocols {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			return fmt.Errorf("admission: handshake: %s %s", resp.Status, strings.TrimSpace(string(b)))
+		}
+		c.Unread(br)
+		hdr = resp.Header
+		return nil
+	})
 	if err != nil {
-		c.Close()
 		return nil, nil, err
 	}
-	if resp.StatusCode != http.StatusSwitchingProtocols {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		c.Close()
-		return nil, nil, fmt.Errorf("admission: handshake: %s %s", resp.Status, strings.TrimSpace(string(b)))
-	}
-	_ = c.SetDeadline(time.Time{})
-	if br.Buffered() == 0 {
-		return c, resp.Header, nil
-	}
-	return &bufConn{Conn: c, r: io.MultiReader(br, c)}, resp.Header, nil
+	return c.Keep(), hdr, nil
 }
-
-type bufConn struct {
-	net.Conn
-	r io.Reader
-}
-
-func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }

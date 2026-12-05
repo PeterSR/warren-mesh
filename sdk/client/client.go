@@ -5,7 +5,6 @@
 package client
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +20,8 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/httpx"
+	"github.com/warren-mesh/warren-mesh/internal/own"
+	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 )
 
 // Client talks to one program's service socket.
@@ -223,48 +224,31 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 // protocol ("" for the target's first). Cancelling ctx, or its deadline,
 // abandons the open and closes the connection.
 func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, error) {
-	conn, err := fsutil.DialUnix(ctx, nil, filepath.Join(c.dir, "service.sock"))
+	raw, err := fsutil.DialUnix(ctx, nil, filepath.Join(c.dir, "service.sock"))
 	if err != nil {
 		return nil, err
 	}
+	oc := own.Wrap(raw)
+	defer oc.CloseUnlessKept()
 	req, _ := http.NewRequest("POST", "http://warren/v1/service/streams", nil)
 	req.Header.Set("X-Warren-Instance", c.instance)
 	req.Header.Set("X-Warren-To", address)
 	if protocol != "" {
 		req.Header.Set("X-Warren-Protocol", protocol)
 	}
-	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "warren-stream")
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	fail := func(err error) (net.Conn, error) {
-		stop()
-		conn.Close()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	// Only ctx bounds the open (d is 0), as it always has.
+	err = oc.Step(ctx, 0, func() error {
+		_, err := upgrade.DialConn(oc, req, "warren-stream")
+		return err
+	})
+	if err != nil {
+		var ue *upgrade.Error
+		if errors.As(err, &ue) {
+			return nil, &Error{Status: ue.Status, Code: ue.Code, Detail: ue.Detail}
 		}
 		return nil, err
 	}
-	if err := req.Write(conn); err != nil {
-		return fail(err)
-	}
-	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, req)
-	if err != nil {
-		return fail(err)
-	}
-	if resp.StatusCode != http.StatusSwitchingProtocols {
-		defer resp.Body.Close()
-		return fail(readErr(resp))
-	}
-	if !stop() {
-		conn.Close() // ctx ended just as the 101 came
-		return nil, ctx.Err()
-	}
-	_ = conn.SetDeadline(time.Time{})
-	return wrap(conn, br), nil
+	return oc.Keep(), nil
 }
 
 // Redial keeps one stream to address open: it dials, calls use with the
@@ -352,23 +336,17 @@ func (c *Client) ListenFunc(ctx context.Context, accept func(from, protocol stri
 				return
 			}
 		}
-		raw, brw, err := http.NewResponseController(w).Hijack()
+		// AcceptConn sends the 101 and puts back the bytes the caller sent
+		// right behind its request, which may already sit in the server's
+		// buffer.
+		oc, err := upgrade.AcceptConn(w, r, "warren-stream", nil)
 		if err != nil {
 			return
 		}
-		// Bytes the caller sent right behind its request may already sit in
-		// the server's buffer.
-		hj := raw
-		if brw != nil && brw.Reader.Buffered() > 0 {
-			hj = wrap(raw, brw.Reader)
-		}
-		if _, err := io.WriteString(hj, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n"); err != nil {
-			hj.Close()
-			return
-		}
+		defer oc.CloseUnlessKept()
 		var labels map[string]string
 		_ = json.Unmarshal([]byte(r.Header.Get("X-Warren-Caller-Labels")), &labels)
-		go handle(&Stream{Conn: hj, Labels: labels, From: from, To: r.Header.Get("X-Warren-To"), Protocol: proto, CallerKey: r.Header.Get("X-Warren-Caller-Key"), Verified: r.Header.Get("X-Warren-Verified"), ID: r.Header.Get("X-Warren-Stream")})
+		go handle(&Stream{Conn: oc.Keep(), Labels: labels, From: from, To: r.Header.Get("X-Warren-To"), Protocol: proto, CallerKey: r.Header.Get("X-Warren-Caller-Key"), Verified: r.Header.Get("X-Warren-Verified"), ID: r.Header.Get("X-Warren-Stream")})
 	})
 	return httpx.Serve(ctx, &http.Server{Handler: mux}, ln)
 }
@@ -391,19 +369,4 @@ func CloseWrite(c net.Conn) error {
 		return CloseWrite(s.Conn)
 	}
 	return c.Close()
-}
-
-type bufConn struct {
-	net.Conn
-	r io.Reader
-}
-
-func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
-func (b *bufConn) CloseWrite() error          { return CloseWrite(b.Conn) }
-
-func wrap(c net.Conn, br *bufio.Reader) net.Conn {
-	if br.Buffered() == 0 {
-		return c
-	}
-	return &bufConn{Conn: c, r: io.MultiReader(br, c)}
 }
