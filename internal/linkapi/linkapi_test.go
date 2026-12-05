@@ -1172,8 +1172,8 @@ func TestCloseOfABlockingHandedOverSocket(t *testing.T) {
 }
 
 // The link going down interrupts a channel whose socket was handed over, as
-// it does one the plugin copies: the far end sees the end, and the owner
-// closes.
+// it does one the plugin copies: its owner closes it, and the far end then
+// sees the connection fail (a reset: the interrupt aborts a TCP socket).
 func TestDownClosesAHandedOverChannel(t *testing.T) {
 	r := newRig(t)
 	r.wantRoutes(t, 0)
@@ -1181,15 +1181,17 @@ func TestDownClosesAHandedOverChannel(t *testing.T) {
 	far, mine := tcpPairFor(t)
 	go r.c.Incoming(context.Background(), mine, "9.9.9.9:1", nil)
 	ch, _ := testwait.Recv(t, r.in, "the incoming channel")
-	defer ch.Close() // the link only interrupts: the owner closes
+	defer ch.Close()
 	if _, ok := underlying(ch).(*net.TCPConn); !ok {
 		t.Fatalf("channel is a %T, want a handed over socket", underlying(ch))
 	}
 	r.cancel()
 	r.wantRoutes(t, 0)
+	testwait.Closed(t, ch.Done(), "the link to interrupt the channel")
+	_ = ch.Close()                                              // the link only interrupts: the owner closes
 	_ = far.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on the read, the close is what ends it
-	if _, err := far.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("the remote end still open after the link went down: %v", err)
+	if _, err := far.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("the remote end did not see the connection fail after the link went down: %v", err)
 	}
 }
 

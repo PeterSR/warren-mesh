@@ -229,3 +229,38 @@ func TestPipeCopiesALotOfData(t *testing.T) {
 		t.Fatalf("counted %d bytes, want %d", counts[0], len(want))
 	}
 }
+
+// Linux resets a connection on close whenever unread input remains, so this
+// holds only because the client stops writing after its one byte; a client that
+// kept writing would have its unread input reset the stream under the
+// service's data. (Unrelated to the abort: that is skipped for a half closed
+// socket with data left in its send queue.)
+// A direction that finished cleanly keeps what it delivered when the pipe
+// aborts afterwards: the service writes and closes, Pipe forwards it and half
+// closes the client's TCP end, then the client writes, the write to the closed
+// service fails and the pipe aborts. A reset would drop what the client has
+// not read yet.
+func TestPipeAbortAfterAFinishedDirectionStillDeliversIt(t *testing.T) {
+	svc, farSvc := conntest.SocketPair(t)
+	cli, farCli := tcpPair(t)
+	a, b := Wrap(svc), Wrap(cli)
+	done := make(chan struct{})
+	go func() { Pipe(context.Background(), a, b); close(done) }()
+	want := make([]byte, 1<<20)
+	_, _ = rand.Read(want)
+	if _, err := farSvc.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	_ = farSvc.Close()
+	testwait.For(t, "the pipe to half close the client's end", func() bool { return b.s.wclosed.Load() })
+	// The client has read nothing yet; its write now fails at the service.
+	if _, err := farCli.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Closed(t, done, "the pipe to abort")
+	_ = farCli.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the connection
+	got, err := io.ReadAll(farCli)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the client read %d of %d bytes, %v", len(got), len(want), err)
+	}
+}
