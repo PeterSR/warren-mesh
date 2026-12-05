@@ -22,7 +22,7 @@ const selfKey = "ed25519:SELFSELFSELFSELFSELFSELFSELFSELFSELFSELFSEL"
 // can be held against every kind of author without building each one.
 func fakeControl(t *testing.T, views map[string]map[string]any) *client {
 	t.Helper()
-	base, err := os.MkdirTemp("/tmp", "wfake")
+	base, err := os.MkdirTemp("", "wfake")
 	if err != nil {
 		t.Fatal(err)
 	}

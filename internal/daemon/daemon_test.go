@@ -28,7 +28,7 @@ func quietLog() *slog.Logger {
 }
 
 func tmp(t testing.TB) string {
-	root, err := os.MkdirTemp("/tmp", "wd")
+	root, err := os.MkdirTemp("", "wd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestLayoutChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for listen, ok := range map[string]bool{
-		"/tmp/raw.sock": true,
+		"/tmp/raw.sock": true, // tmp:ok a path as data, never created
 		filepath.Join(rt, "programs", "raw", "x.sock"):       true,
 		filepath.Join(rt, "programs", "raw", "i1", "x.sock"): false,
 		filepath.Join(rt, "programs", "other", "x.sock"):     false,

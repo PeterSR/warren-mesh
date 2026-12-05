@@ -36,7 +36,7 @@ func TestTemplatePathDropsExe(t *testing.T) {
 // applies a template naming it: after `install --link-shared ssh=...` set
 // the mesh's port, adding the plugin again must not put the default back.
 func TestAddKeepsExistingRoleSections(t *testing.T) {
-	root, err := os.MkdirTemp("/tmp", "wadd")
+	root, err := os.MkdirTemp("", "wadd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestApplyAndAddRefuseEveryNode(t *testing.T) {
 // prints what the target answered): the line `warren add` prints is one
 // terminal safe line, as the one `warren apply` and the others print is.
 func TestAddPrintsRemoteReasonCleaned(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "wfake")
+	dir, err := os.MkdirTemp("", "wfake")
 	if err != nil {
 		t.Fatal(err)
 	}

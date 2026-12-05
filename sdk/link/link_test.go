@@ -75,7 +75,7 @@ func TestConnectKeepsOpaqueSSHAddress(t *testing.T) {
 // A peer's connection arriving in that gap must still be offered to Warren,
 // which decides whether the link is up; the client has not seen the 200 yet.
 func TestIncomingLeavesUpCheckToWarren(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "lk")
+	dir, err := os.MkdirTemp("", "lk")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func tcpPair(t *testing.T) (a, b net.Conn) {
 // unixListener listens on a fresh unix socket.
 func unixListener(t *testing.T) net.Listener {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "lk")
+	dir, err := os.MkdirTemp("", "lk")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,7 +22,7 @@ import (
 // file description blocking, which is allowed to do.
 func handedSocket(t *testing.T) (warren, far net.Conn, block func()) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "hs")
+	dir, err := os.MkdirTemp("", "hs")
 	if err != nil {
 		t.Fatal(err)
 	}

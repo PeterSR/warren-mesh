@@ -67,7 +67,7 @@ func startSSHD(t *testing.T, permitOpen int) *localSSHD {
 		t.Skip("no current user")
 	}
 	// sshd refuses long socket and key paths poorly; keep the tree short.
-	dir, err := os.MkdirTemp("/tmp", "wsshd-")
+	dir, err := os.MkdirTemp("", "wsshd-")
 	if err != nil {
 		t.Fatal(err)
 	}

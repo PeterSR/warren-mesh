@@ -21,7 +21,7 @@ import (
 // unixPair is a connected pair of unix stream connections.
 func unixPair(t testing.TB) (a, b *net.UnixConn) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "ho")
+	dir, err := os.MkdirTemp("", "ho")
 	if err != nil {
 		t.Fatal(err)
 	}

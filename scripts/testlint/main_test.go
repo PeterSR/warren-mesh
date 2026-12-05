@@ -338,3 +338,16 @@ func TestProdLintTerminalText(t *testing.T) {
 		t.Errorf("got %d findings %v, want 6", len(got), got)
 	}
 }
+
+func TestTmpLiteral(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a/bad.go", "package a\n\nvar a = \"/tmp\"\nvar b = \"/tmp/x\"\nvar c = \"/tmpfs\"\nvar d = \"x/tmp\"\n")
+	write(t, root, "a/ok_test.go", "package a\n\nvar a = \"/tmp\" // tmp:ok a path as data\nvar b = \"/tmp\" // tmp:ok\n")
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || !strings.Contains(got[0], "bad.go:3") || !strings.Contains(got[1], "bad.go:4") || !strings.Contains(got[2], "ok_test.go:4") {
+		t.Fatalf("problems: %v", got)
+	}
+}

@@ -23,7 +23,7 @@ import (
 // refuses them over 104 bytes, and t.TempDir's are longer there.
 func sockDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "fs")
+	dir, err := os.MkdirTemp("", "fs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestListenUnixModeIsSetBeforeThePathAppears(t *testing.T) {
 // A connection from ListenUnix's listener and one from DialUnix both read
 // through handover.Guard, and both still show the unix connection under it.
 func TestUnixConnectionsAreGuarded(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "fu")
+	dir, err := os.MkdirTemp("", "fu")
 	if err != nil {
 		t.Fatal(err)
 	}

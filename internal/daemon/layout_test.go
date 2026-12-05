@@ -100,7 +100,7 @@ func TestRuntimeDirMustBePrivate(t *testing.T) {
 	// The base above the mesh's directory (the /tmp/warren-<uid> fallback)
 	// is checked too: one open to others, a symlink, or one owned by
 	// another user is refused, and nothing is made in it.
-	for name, base := range map[string]string{"open to others": open, "a symlink": link, "owned by root": "/tmp"} {
+	for name, base := range map[string]string{"open to others": open, "a symlink": link, "owned by root": "/tmp"} { // tmp:ok the point is a root owned directory
 		mesh := filepath.Join(base, "m"+filepath.Base(root))
 		if err := run(mesh); err == nil || !strings.Contains(err.Error(), "runtime directory") {
 			t.Errorf("a runtime base %s: %v", name, err)

@@ -43,6 +43,14 @@ and a flake is fixed, not rerun.
 - No `time.Sleep`, `time.After`, `time.NewTimer`, `time.Tick` or
   `time.Now().Add` to synchronise. `go run ./scripts/testlint` refuses them
   in `*_test.go` files, and CI runs it.
+- Temporary files and directories come from `t.TempDir()` or `os.TempDir()`, never a
+  literal `/tmp` (`go run ./scripts/testlint` refuses it; `// tmp:ok <reason>` allows a
+  path that is only data). On a host where `/tmp` is tmpfs (Fedora), tmpfs counts
+  against memory caps and is often full: run the whole suite with a short disk
+  `TMPDIR` (for example `TMPDIR=/var/tmp/wt`; keep it short, unix socket paths are
+  limited to 108 bytes on Linux and 104 on macOS). The packages that use
+  `warrentest.Main` point `TMPDIR` at a disk directory themselves; the others do not
+  yet.
 - The timeout of a wait is a safety net, 60 seconds by default, scaled by
   `WARREN_TEST_TIMEOUT_SCALE`. Never shorten it to make a test faster, and
   never lengthen it to make a flake go away.

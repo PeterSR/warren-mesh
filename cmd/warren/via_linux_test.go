@@ -44,7 +44,7 @@ func TestMain(m *testing.M) {
 // A temporary plugin given by absolute path is served the --via-config file
 // as its config, and `{}` as its shared section.
 func TestViaConfigServedAsTempLinks(t *testing.T) {
-	root, err := os.MkdirTemp("/tmp", "via")
+	root, err := os.MkdirTemp("", "via")
 	if err != nil {
 		t.Fatal(err)
 	}

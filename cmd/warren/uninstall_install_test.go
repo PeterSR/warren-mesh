@@ -13,7 +13,7 @@ import (
 // interrupted uninstall left and voids its retry record, so that a later
 // uninstall of this install does not count as a retry.
 func TestInstallVoidsWhatAnUninstallLeft(t *testing.T) {
-	root, err := os.MkdirTemp("/tmp", "ui")
+	root, err := os.MkdirTemp("", "ui")
 	if err != nil {
 		t.Fatal(err)
 	}

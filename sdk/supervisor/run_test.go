@@ -52,7 +52,7 @@ func (b *fakeBackend) count() int {
 
 func testSeed(t *testing.T) Seed {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "sup")
+	root, err := os.MkdirTemp("", "sup")
 	if err != nil {
 		t.Fatal(err)
 	}

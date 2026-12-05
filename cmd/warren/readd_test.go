@@ -28,7 +28,7 @@ type addNode struct {
 
 func startAddNode(t *testing.T, ctx context.Context) *addNode {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "wadd")
+	root, err := os.MkdirTemp("", "wadd")
 	if err != nil {
 		t.Fatal(err)
 	}

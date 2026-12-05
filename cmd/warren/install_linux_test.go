@@ -51,7 +51,7 @@ func newBurrowRig(t *testing.T) *burrowRig {
 	root := testproc.Dir(t, "", "install-")
 	// The long GOTMPDIR stays on disk. A short alias keeps only the
 	// kernel's socket path strings within the Unix socket limit.
-	short := testproc.Dir(t, "/tmp", "install-")
+	short := testproc.Dir(t, "", "install-")
 	alias := filepath.Join(short, "r")
 	if err := os.Symlink(root, alias); err != nil {
 		t.Fatal(err)

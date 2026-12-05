@@ -63,7 +63,7 @@ type fakeDaemon struct {
 
 func startFakeDaemon(t *testing.T, d *fakeDaemon) *client {
 	t.Helper()
-	base, err := os.MkdirTemp("/tmp", "bd-")
+	base, err := os.MkdirTemp("", "bd-")
 	if err != nil {
 		t.Fatal(err)
 	}

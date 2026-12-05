@@ -20,7 +20,7 @@ import (
 var to = testwait.Timeout()
 
 func tmp(t *testing.T) string {
-	d, err := os.MkdirTemp("/tmp", "wt")
+	d, err := os.MkdirTemp("", "wt")
 	if err != nil {
 		t.Fatal(err)
 	}

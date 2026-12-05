@@ -59,7 +59,7 @@ func newRig(t *testing.T) *rig { return newRigWith(t, nil) }
 
 // newRigWith is newRig with tune called on the server before it serves.
 func newRigWith(t *testing.T, tune func(*Server)) *rig {
-	dir, _ := os.MkdirTemp("/tmp", "la")
+	dir, _ := os.MkdirTemp("", "la")
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "link.sock")
 	// Warren listens through fsutil, which on macOS reads through the
@@ -393,7 +393,7 @@ func TestRoutesAreDeliveredInOrder(t *testing.T) {
 }
 
 func TestCloseStopsServing(t *testing.T) {
-	dir, _ := os.MkdirTemp("/tmp", "la")
+	dir, _ := os.MkdirTemp("", "la")
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	ln, err := net.Listen("unix", filepath.Join(dir, "link.sock"))
 	if err != nil {
@@ -431,7 +431,7 @@ func TestCloseStopsServing(t *testing.T) {
 // client that knows only `config` still reads it.
 func TestConfigEndpointCarriesBothSections(t *testing.T) {
 	get := func(s *Server) (string, linkclientBody) {
-		dir, _ := os.MkdirTemp("/tmp", "la")
+		dir, _ := os.MkdirTemp("", "la")
 		t.Cleanup(func() { os.RemoveAll(dir) })
 		sock := filepath.Join(dir, "link.sock")
 		ln, err := net.Listen("unix", sock)
@@ -547,7 +547,7 @@ func TestDialTakesTheHandedOverConnection(t *testing.T) {
 // the bytes itself; Warren uses the connection to dial.sock as before.
 func TestDialWithAPluginThatCopies(t *testing.T) {
 	ln := echoServer(t)
-	dir, _ := os.MkdirTemp("/tmp", "la")
+	dir, _ := os.MkdirTemp("", "la")
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	dial := filepath.Join(dir, "dial.sock")
 	dl, err := net.Listen("unix", dial)
@@ -898,7 +898,7 @@ func tcpPairFor(t *testing.T) (a, b net.Conn) {
 // server is up as if a routes request were held.
 func fakeDialSock(t *testing.T, answer func(wc net.Conn)) *Server {
 	t.Helper()
-	dir, _ := os.MkdirTemp("/tmp", "la")
+	dir, _ := os.MkdirTemp("", "la")
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	dial := filepath.Join(dir, "dial.sock")
 	dl, err := net.Listen("unix", dial)

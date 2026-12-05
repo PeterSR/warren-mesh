@@ -45,7 +45,7 @@ func (b *runningBackend) Stop(context.Context, Launch, time.Duration) error { re
 // Warren refusing the registration of one program's instance must not stop
 // the supervision of the others.
 func TestRegisterRefusalKeepsOthers(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supreg")
+	dir, err := os.MkdirTemp("", "supreg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestRegisterRefusalKeepsOthers(t *testing.T) {
 // A refused registration of the new instance as current must not move
 // s.Current or retire the old instance.
 func TestRefusedRegistrationKeepsRollout(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supreg")
+	dir, err := os.MkdirTemp("", "supreg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func (b *mismatchBackend) Stop(_ context.Context, l Launch, _ time.Duration) err
 // A launch whose process runs another image than its binary is stopped and
 // counted as a failed start; it must not stop the supervision of the others.
 func TestImageMismatchKeepsOthers(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supimg")
+	dir, err := os.MkdirTemp("", "supimg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ func TestImageMismatchKeepsOthers(t *testing.T) {
 // instance directory: that is Warren's, on ended. Stopping every program
 // (the supervisor shutting down) ends their instances the same way.
 func TestInstanceEndedReportedUntilAccepted(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supend")
+	dir, err := os.MkdirTemp("", "supend")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func (b *brokenBackend) Stop(_ context.Context, l Launch, _ time.Duration) error
 // and the error is that program's status, logged once. A first pass that
 // fails reports the program as failed.
 func TestBackendErrorKeepsOthers(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supbad")
+	dir, err := os.MkdirTemp("", "supbad")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -653,7 +653,7 @@ func (b *slowBackend) Stop(_ context.Context, l Launch, grace time.Duration) err
 // program's processes stay in the report until they have stopped, a serial
 // program's replacement starts only then, and stopTimeout is capped.
 func TestSlowStopKeepsOthers(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supslow")
+	dir, err := os.MkdirTemp("", "supslow")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -912,7 +912,7 @@ func TestEndedPastTheCapIsLogged(t *testing.T) {
 // every instance or refusing every one, and returns a client to it.
 func registrar(t *testing.T, refuse bool) *Client {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "supreg")
+	dir, err := os.MkdirTemp("", "supreg")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -26,7 +26,7 @@ func TestAdmitUninstall(t *testing.T) {
 		return state
 	}
 	unreachable := func(t *testing.T) *client {
-		dir, err := os.MkdirTemp("/tmp", "ua-")
+		dir, err := os.MkdirTemp("", "ua-")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func TestAdmitUninstallStatusHasADeadline(t *testing.T) {
 	old := statusTimeout
 	statusTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { statusTimeout = old })
-	base, err := os.MkdirTemp("/tmp", "ud-")
+	base, err := os.MkdirTemp("", "ud-")
 	if err != nil {
 		t.Fatal(err)
 	}

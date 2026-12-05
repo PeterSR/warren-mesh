@@ -31,7 +31,7 @@ type node struct {
 }
 
 func start(t *testing.T, ctx context.Context, name string) *node {
-	root, _ := os.MkdirTemp("/tmp", "wc")
+	root, _ := os.MkdirTemp("", "wc")
 	t.Cleanup(func() { os.RemoveAll(root) })
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	rt := filepath.Join(root, "r")
@@ -113,7 +113,7 @@ func TestTwoServicesTalkAcrossNodes(t *testing.T) {
 
 // fake serves handler on a component dir's service.sock, like Warren would.
 func fake(t *testing.T, h http.Handler) *client.Client {
-	dir, _ := os.MkdirTemp("/tmp", "wf")
+	dir, _ := os.MkdirTemp("", "wf")
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	ln, err := net.Listen("unix", filepath.Join(dir, "service.sock"))
 	if err != nil {
@@ -170,7 +170,7 @@ func TestDialHonoursCancelWithoutDeadline(t *testing.T) {
 }
 
 func TestListenFuncRefuses(t *testing.T) {
-	dir, _ := os.MkdirTemp("/tmp", "wl")
+	dir, _ := os.MkdirTemp("", "wl")
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	c, _ := client.New(dir)
 	ctx, cancel := context.WithCancel(context.Background())

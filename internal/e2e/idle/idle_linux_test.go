@@ -292,7 +292,7 @@ func allowedPath(stateDir string) func(string) bool {
 }
 
 func TestIdleNodeIsQuiet(t *testing.T) {
-	root, err := os.MkdirTemp("/tmp", "idle")
+	root, err := os.MkdirTemp("", "idle")
 	if err != nil {
 		t.Fatal(err)
 	}

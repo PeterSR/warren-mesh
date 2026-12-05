@@ -30,7 +30,7 @@ func TestSpecValidate(t *testing.T) {
 	for _, s := range []Spec{
 		{ID: "admin"}, {ID: "Bad Name"}, {ID: ""},
 		{ID: "x", Allow: rules("nope")}, {ID: "x", Reach: rules("a@")},
-		{ID: "x", Inbound: "raw"}, {ID: "x", Listen: "/tmp/x"}, {ID: "x", Inbound: "weird"},
+		{ID: "x", Inbound: "raw"}, {ID: "x", Listen: "/tmp/x"}, // tmp:ok a path as data, never created, {ID: "x", Inbound: "weird"},
 		{ID: "x", Labels: map[string]string{"a b": "c"}},
 	} {
 		if err := s.Validate(); err == nil {

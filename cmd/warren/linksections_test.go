@@ -88,7 +88,7 @@ func TestLinkDifferenceNamesSection(t *testing.T) {
 // whether it only selects a supervisor or carries a preset.
 func TestInstallRefusesSupervisorWithLinkValues(t *testing.T) {
 	for _, flag := range []string{"config", "shared"} {
-		root, err := os.MkdirTemp("/tmp", "li")
+		root, err := os.MkdirTemp("", "li")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -18,7 +18,7 @@ import (
 // another user serves (one swapped into a shared runtime directory) is
 // refused.
 func TestClientRefusesSocketOfAnotherUser(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supuid")
+	dir, err := os.MkdirTemp("", "supuid")
 	if err != nil {
 		t.Fatal(err)
 	}

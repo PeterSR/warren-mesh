@@ -127,7 +127,7 @@ type localMesh struct {
 
 func meshForUpgrade(t *testing.T) *localMesh {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "upgrade")
+	root, err := os.MkdirTemp("", "upgrade")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -40,7 +40,7 @@ func quietLog() *slog.Logger {
 // startNode starts a node named name with a TCP link called "tcp".
 func startNode(t *testing.T, ctx context.Context, name string) *tnode {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "wm")
+	root, err := os.MkdirTemp("", "wm")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestJoinRefusals(t *testing.T) {
 func TestRestartKeepsMembershipAndReconnects(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	root, _ := os.MkdirTemp("/tmp", "wm")
+	root, _ := os.MkdirTemp("", "wm")
 	t.Cleanup(func() { os.RemoveAll(root) })
 	actx, stopA := context.WithCancel(ctx)
 	a, b := openNode(t, actx, "laptop", filepath.Join(root, "s"), filepath.Join(root, "r")), startNode(t, ctx, "server")
@@ -503,7 +503,7 @@ func TestRevokedKeyRefusedInvite(t *testing.T) {
 func TestSponsorKeepsRouteBackToJoiner(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	root, err := os.MkdirTemp("/tmp", "wm") // short: the runtime dir holds unix sockets
+	root, err := os.MkdirTemp("", "wm") // short: the runtime dir holds unix sockets
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -644,7 +644,7 @@ func TestLearnedRouteWithAnotherKeyIsDropped(t *testing.T) {
 func TestLearnedRoutesFollowMembership(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	root, err := os.MkdirTemp("/tmp", "wm") // short: the runtime dir holds unix sockets
+	root, err := os.MkdirTemp("", "wm") // short: the runtime dir holds unix sockets
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,7 +708,7 @@ func TestLearnedRoutesFollowMembership(t *testing.T) {
 func TestLearnedRoutesLoadTolerantly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	root, err := os.MkdirTemp("/tmp", "wm") // short: the runtime dir holds unix sockets
+	root, err := os.MkdirTemp("", "wm") // short: the runtime dir holds unix sockets
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -830,7 +830,7 @@ func openNodeAt(t *testing.T, ctx context.Context, name, state, runtime, address
 func TestLearnedRouteSurvivesALongOutage(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	root, err := os.MkdirTemp("/tmp", "wm") // short: the runtime dirs hold unix sockets
+	root, err := os.MkdirTemp("", "wm") // short: the runtime dirs hold unix sockets
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -993,7 +993,7 @@ func TestKeepLinksForgetsDeletedLinks(t *testing.T) {
 func TestKeepLinksAfterARestart(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	root, err := os.MkdirTemp("/tmp", "wm") // short: the runtime dir holds unix sockets
+	root, err := os.MkdirTemp("", "wm") // short: the runtime dir holds unix sockets
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1079,7 +1079,7 @@ func (l *lockedBuffer) String() string {
 func TestIdenticalRejoinChangesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	root, err := os.MkdirTemp("/tmp", "wm") // short: the runtime dir holds unix sockets
+	root, err := os.MkdirTemp("", "wm") // short: the runtime dir holds unix sockets
 	if err != nil {
 		t.Fatal(err)
 	}
