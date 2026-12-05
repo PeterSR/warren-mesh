@@ -213,12 +213,51 @@ func pickMesh(flagValue, stateBase string) (string, error) {
 	return name, nil
 }
 
+// globalFlags are the flags that may stand before the command as well as
+// after it. All take a value.
+var globalFlags = map[string]bool{"mesh": true, "node": true, "runtime-dir": true, "state-dir": true}
+
+// hoistGlobalFlags moves the global flags that precede the command behind it
+// (`warren --mesh x status` is `warren status --mesh x`). Anything else
+// leading, such as -h, is left for the command word to be recognised.
+func hoistGlobalFlags(args []string) []string {
+	var lead []string
+	i := 0
+	for i < len(args) {
+		name := strings.TrimLeft(args[i], "-")
+		if len(name) == len(args[i]) || len(args[i])-len(name) > 2 {
+			break
+		}
+		name, _, hasValue := strings.Cut(name, "=")
+		if !globalFlags[name] {
+			break
+		}
+		if hasValue {
+			lead = append(lead, args[i])
+			i++
+			continue
+		}
+		if i+1 >= len(args) {
+			break
+		}
+		lead = append(lead, args[i], args[i+1])
+		i += 2
+	}
+	if len(lead) == 0 || i >= len(args) {
+		return args
+	}
+	out := []string{args[i]}
+	out = append(out, args[i+1:]...)
+	return append(out, lead...)
+}
+
 func main() {
-	if len(os.Args) < 2 {
+	argv := hoistGlobalFlags(os.Args[1:])
+	if len(argv) < 1 {
 		usage(termErr())
 		os.Exit(2)
 	}
-	cmd, args := os.Args[1], os.Args[2:]
+	cmd, args := argv[0], argv[1:]
 	if cmd == "-h" || cmd == "--help" || cmd == "help" {
 		usage(termOut())
 		return
