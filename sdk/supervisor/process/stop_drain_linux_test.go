@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -113,11 +114,15 @@ func TestTrackerFindsDescendantsOfAMember(t *testing.T) {
 
 // A program that forks while it is stopped leaves nothing behind, and the
 // record-logs helper is not left stopped: the group is frozen before its
-// members are killed. The program forks a fixed few generations (see
-// forkGenerations), so it cannot run away; run this package only under
-// `systemd-run --user --scope -p MemoryMax=2G -p TasksMax=512 --`.
+// members are killed. The program forks a fixed number of short-lived
+// children, one every forkEvery, for three times the grace (see forkLeaves),
+// so it cannot run away and is still forking when the kill comes; run this
+// package only under
+// `systemd-run --user --scope -p MemoryMax=2G -p TasksMax=4096 --`.
 func TestStopEndsAGroupThatKeepsForking(t *testing.T) {
-	backend, l := launchSelf(t, "fork-loop")
+	const grace = 200 * time.Millisecond
+	dir := t.TempDir()
+	backend, l := launchSelf(t, "fork-loop", "FORK_DIR="+dir)
 	record, ok, err := readRecord(backend.base(l))
 	if err != nil || !ok || record.HelperPID == 0 {
 		t.Fatalf("the record does not name the helper: %+v %v %v", record, ok, err)
@@ -126,8 +131,85 @@ func TestStopEndsAGroupThatKeepsForking(t *testing.T) {
 	t.Cleanup(func() { _ = syscall.Kill(-record.PID, syscall.SIGKILL) })
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := backend.Stop(ctx, l, 200*time.Millisecond); err != nil {
+	// The forking starts with the stop, and outlasts the grace.
+	if err := os.WriteFile(filepath.Join(dir, "start"), nil, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	began := time.Now()
+	if err := backend.Stop(ctx, l, grace); err != nil {
+		t.Fatal(err)
+	}
+	testwait.For(t, "the launch's processes to be gone", func() bool { return len(launchProcesses(l.Nonce)) == 0 })
+	// Forking was still going on when the kill came: it did not finish its
+	// forkLeaves, and its last fork was past half the grace.
+	raw, _ := os.ReadFile(filepath.Join(dir, "forks"))
+	forks := strings.Fields(string(raw))
+	if len(forks) == 0 || len(forks) >= forkLeaves {
+		t.Fatalf("%d forks, want some but fewer than %d: the program was not forking at the kill", len(forks), forkLeaves)
+	}
+	last, err := strconv.ParseInt(forks[len(forks)-1], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at := time.Unix(0, last).Sub(began); at < grace/2 {
+		t.Fatalf("the last fork was %v into the stop, want past %v", at, grace/2)
+	}
+}
+
+// forkCount is how many leaves the fork-loop program has started so far.
+func forkCount(dir string) int {
+	raw, _ := os.ReadFile(filepath.Join(dir, "forks"))
+	return len(strings.Fields(string(raw)))
+}
+
+// The freeze is what ends a program that is still forking after the grace:
+// once killGroup has frozen the group, nothing forks until the kill. The
+// grace is waited out here, with the program forking all the while, and the
+// forks counted across the freeze.
+func TestKillGroupFreezesAGroupThatIsStillForking(t *testing.T) {
+	dir := t.TempDir()
+	backend, l := launchSelf(t, "fork-loop", "FORK_DIR="+dir)
+	record, ok, err := readRecord(backend.base(l))
+	if err != nil || !ok || record.HelperPID == 0 {
+		t.Fatalf("the record does not name the helper: %+v %v %v", record, ok, err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-record.PID, syscall.SIGKILL) })
+	if err := os.WriteFile(filepath.Join(dir, "start"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Past a grace of 200 ms the program is still forking.
+	testwait.For(t, "forking to go on past the grace", func() bool { return forkCount(dir) >= 200/20 })
+	before := forkCount(dir)
+	if before >= forkLeaves {
+		t.Fatalf("the program had finished forking (%d) before the kill", before)
+	}
+	var frozen, later int
+	err = killGroup(record, func() {
+		// A member takes up the stop a moment after the signal.
+		testwait.For(t, "the group's members to be stopped", func() bool {
+			pids, err := procobs.GroupMembers(record.PID)
+			if err != nil {
+				return false
+			}
+			for _, pid := range pids {
+				if st := procState(pid); st != 'T' && st != 'Z' && st != 0 {
+					return false
+				}
+			}
+			return true
+		})
+		frozen = forkCount(dir)
+		time.Sleep(5 * forkEvery) // testwait:ok forking would show in this long
+		later = forkCount(dir)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if later != frozen {
+		t.Errorf("the group forked %d more while it was frozen", later-frozen)
+	}
+	if frozen >= forkLeaves {
+		t.Errorf("%d forks at the freeze: the program had finished", frozen)
 	}
 	testwait.For(t, "the launch's processes to be gone", func() bool { return len(launchProcesses(l.Nonce)) == 0 })
 }

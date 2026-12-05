@@ -71,6 +71,7 @@ scripts/... cmd
 # test-only: test harnesses, fakes and end to end tests. Importable only from
 # test files and other test-only packages.
 internal/e2e/... test-only
+internal/warrentest/... test-only
 scripts/installtest test-only
 cmd/warren-tailscale/internal/tailscale/fakets test-only
 cmd/warren-tailscale/internal/tslink/warrenfake test-only
