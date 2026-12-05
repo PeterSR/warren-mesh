@@ -507,7 +507,12 @@ func TestRequestEvaluationRateAcrossRestart(t *testing.T) {
 	if row.Outcome != store.OutcomeCommitted {
 		t.Fatalf("the queued request is %q after the budget window passed and the sweep ran", row.Outcome)
 	}
-	outcome(t, op, target, queued, store.OutcomeCommitted)
+	// One direct call, no retry: assertPending just made a round trip over
+	// this session, so a failure here is a real transport fault.
+	got, err := op.n.RequestOutcome(op.ctx, target.fp(), queued.Digest.String())
+	if err != nil || got.Outcome != store.OutcomeCommitted {
+		t.Fatalf("the committed decision over the session: %q, %v", got.Outcome, err)
+	}
 }
 
 func TestPreRevocationRequestRefusedAfterReadmission(t *testing.T) {

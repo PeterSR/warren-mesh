@@ -165,6 +165,8 @@ func (d *Daemon) stagedRows() (out, stale []object.Object, err error) {
 	return out, stale, nil
 }
 
+// stage records o as the staged row of its identity. The caller holds
+// changeMu.
 func (d *Daemon) stage(o object.Object, deleted bool) error {
 	value, base := "", ""
 	if !deleted {
@@ -210,7 +212,7 @@ func (d *Daemon) committedDigest(kind, name string) (string, error) {
 
 // unstage drops the staged row of an identity this node just committed or
 // deleted in a mesh, so a leftover cannot shadow the committed version or
-// come back at the next flush.
+// come back at the next flush. The caller holds changeMu.
 func (d *Daemon) unstage(kind, name string) error {
 	rows, err := d.node.Store().MetaByPrefix(stagedKey(kind, name))
 	if err != nil {
@@ -239,7 +241,7 @@ func (d *Daemon) isUnreadableStaged(kind, name string) (bool, error) {
 	return json.Unmarshal([]byte(raw), &o) != nil, nil
 }
 
-// dropStaged removes an identity's staged row.
+// dropStaged removes an identity's staged row. The caller holds changeMu.
 func (d *Daemon) dropStaged(kind, name string) error {
 	if err := d.unstage(kind, name); err != nil {
 		return err

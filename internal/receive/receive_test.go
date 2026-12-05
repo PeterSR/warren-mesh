@@ -191,3 +191,24 @@ func TestRequestScansAreIncremental(t *testing.T) {
 		t.Fatalf("a hold change did not schedule a scan: %d", got)
 	}
 }
+
+// A budget wake of zero (every charge left the window between the store's two
+// clock reads) must not clear an earlier wake, such as a held request's
+// expiry, and must schedule the rescan for now.
+func TestBudgetWakeZeroKeepsEarlierWake(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	e := &Engine{now: func() time.Time { return now }}
+	expiry := now.Add(time.Hour)
+	e.wakeRequests(expiry)
+	e.wakeRequests(e.budgetWake(time.Time{}))
+	if e.requestWake.IsZero() {
+		t.Fatal("a zero budget wake cleared the request wake")
+	}
+	if !e.requestWake.Equal(now) {
+		t.Fatalf("request wake %v, want now %v: the cleared window rescans at once", e.requestWake, now)
+	}
+	e.wakeRequests(time.Time{})
+	if !e.requestWake.Equal(now) {
+		t.Fatalf("a zero time changed the wake to %v", e.requestWake)
+	}
+}
