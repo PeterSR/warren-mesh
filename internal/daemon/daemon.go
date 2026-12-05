@@ -70,6 +70,10 @@ type Daemon struct {
 	stop      context.CancelFunc // ends the daemon (after leaving)
 	heartbeat atomic.Int64
 
+	// committedRow replaces the store's committed-row read when set (a test
+	// seam for injecting store faults).
+	committedRow func(key string) (*store.Committed, error)
+
 	// follows counts the open remote log follows per caller.
 	followMu sync.Mutex
 	follows  map[string]int

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )
 
@@ -200,5 +202,38 @@ func TestStaleStagedRowDropped(t *testing.T) {
 	}
 	if staged, _ := d.staged(); len(staged) != 0 {
 		t.Fatalf("the stale row stayed: %d", len(staged))
+	}
+}
+
+// A store error while judging a staged row must neither drop the row nor be
+// read as "nothing committed": the row stays and the error surfaces.
+func TestStoreErrorKeepsStagedChange(t *testing.T) {
+	d := start(t, tmp(t))
+	if err := d.node.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	d.joined()
+	apply(t, d, prog("p", "/bin/committed"))
+	// Staged over a committed version, so the row carries a real base digest.
+	if err := d.stage(object.Object{APIVersion: object.GroupWarren, Kind: object.KindProgram, Spec: []byte(`{"path":"/bin/staged"}`),
+		Metadata: object.Metadata{Name: "p"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("injected store fault")
+	d.committedRow = func(string) (*store.Committed, error) { return nil, boom }
+	if _, err := d.staged(); !errors.Is(err, boom) {
+		t.Fatalf("staged hid the store error: %v", err)
+	}
+	if err := d.flushStaged(); !errors.Is(err, boom) {
+		t.Fatalf("flushStaged hid the store error: %v", err)
+	}
+	if err := d.stage(object.Object{APIVersion: object.GroupWarren, Kind: object.KindProgram, Spec: []byte(`{"path":"/bin/x"}`),
+		Metadata: object.Metadata{Name: "q"}}, false); !errors.Is(err, boom) {
+		t.Fatalf("stage hid the store error: %v", err)
+	}
+	d.committedRow = nil
+	staged, err := d.staged()
+	if err != nil || len(staged) != 1 || !strings.Contains(string(staged[0].Spec), "/bin/staged") {
+		t.Fatalf("the staged change was lost: %v %v", staged, err)
 	}
 }
