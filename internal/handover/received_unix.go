@@ -3,152 +3,148 @@
 package handover
 
 import (
+	"io"
 	"net"
 	"os"
-	"sync"
-	"sync/atomic"
-	"time"
-
-	"golang.org/x/sys/unix"
+	"syscall"
 )
-
-// watchEvery is how often the watchdog looks, in nanoseconds (tests shorten it).
-var watchEvery atomic.Int64
-
-func init() { watchEvery.Store(int64(time.Second)) }
 
 // received is the connection Receive returns. Its socket shares one open
 // file description with the sender's copy, so the sender can set flags on it
-// at any time, O_NONBLOCK among them. Once that is cleared, Go's reads and
-// writes block inside the system call, where neither a deadline nor anything
-// else reaches them: each idle read would hold a goroutine and an OS thread
-// (Go aborts at 10000), and whatever the caller reserved for them, for as
-// long as the sender likes.
+// at any time, O_NONBLOCK among them. A plain read or write on a socket that
+// has lost O_NONBLOCK blocks inside the system call, where neither a
+// deadline nor anything else reaches it: each idle read would hold a
+// goroutine and an OS thread (Go aborts at 10000), and whatever the caller
+// reserved for them, for as long as the sender likes.
 //
-// So every received connection with an operation in flight is looked at by
-// one watchdog, about once a second, and one whose descriptor is blocking is
-// shut down, which wakes the call. The channel is lost, and only the channel
-// of the plugin that did it. Deadlines need nothing of their own: on a
-// non-blocking socket Go's poller ends the operation, leaving the connection
-// usable as a caller that sets a short deadline expects, and on a blocking
-// one the watchdog ends it within the second, deadline or not. Every
-// consumer gets this by taking the connection from Receive.
+// So nothing here depends on the flag. Every system call made for Read and
+// Write carries MSG_DONTWAIT, which makes that one call non-blocking
+// whatever the description's flags are, and a would-block is handed back to
+// Go's poller, which waits for readiness with the connection's deadlines and
+// Close acting on it, as on any net.Conn. No call can block in the kernel,
+// so there is nothing to watch for, and a plugin can clear the flag, set it
+// again, or toggle it at any moment without effect. Every consumer gets this
+// by taking the connection from Receive.
 type received struct {
 	net.Conn
-	inflight atomic.Int32
-	kills    atomic.Uint32 // counts the shutdowns, so an operation can tell one ended it
+	tcp *net.TCPConn
+	rc  syscall.RawConn
 }
 
-// The watchdog goroutine runs while conns is not empty.
-var watch struct {
-	mu      sync.Mutex
-	conns   map[*received]struct{}
-	running bool
-	rounds  atomic.Uint64 // completed looks, for tests
-}
-
-func newReceived(nc net.Conn) *received {
-	c := &received{Conn: nc}
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	if watch.conns == nil {
-		watch.conns = map[*received]struct{}{}
+func newReceived(nc net.Conn) (*received, bool) {
+	t, ok := nc.(*net.TCPConn)
+	if !ok {
+		return nil, false
 	}
-	watch.conns[c] = struct{}{}
-	if !watch.running {
-		watch.running = true
-		go watchdog()
+	rc, err := t.SyscallConn()
+	if err != nil {
+		return nil, false
 	}
-	return c
+	return &received{Conn: nc, tcp: t, rc: rc}, true
 }
 
-func watchdog() {
-	for {
-		time.Sleep(time.Duration(watchEvery.Load()))
-		watch.mu.Lock()
-		if len(watch.conns) == 0 {
-			watch.running = false
-			watch.mu.Unlock()
-			return
-		}
-		var busy []*received
-		for c := range watch.conns {
-			if c.inflight.Load() > 0 {
-				busy = append(busy, c)
-			}
-		}
-		watch.mu.Unlock()
-		for _, c := range busy {
-			if c.blocking() {
-				c.kills.Add(1)
-				Shutdown(c)
-			}
-		}
-		watch.rounds.Add(1)
+// opError dresses err as net.Conn does: a deadline or a close from the
+// poller, or an error number from the call. io.EOF is returned bare.
+func (c *received) opError(op, call string, err error) error {
+	switch err {
+	case nil, io.EOF:
+		return err
 	}
-}
-
-// timeout is err's replacement for an operation the watchdog ended.
-func (c *received) timeout(op string) error {
-	return &net.OpError{Op: op, Net: "tcp", Source: c.LocalAddr(), Addr: c.RemoteAddr(), Err: os.ErrDeadlineExceeded}
+	if errno, ok := err.(syscall.Errno); ok {
+		err = os.NewSyscallError(call, errno)
+	}
+	return &net.OpError{Op: op, Net: "tcp", Source: c.LocalAddr(), Addr: c.RemoteAddr(), Err: err}
 }
 
 func (c *received) Read(p []byte) (int, error) {
-	k := c.kills.Load()
-	c.inflight.Add(1)
-	n, err := c.Conn.Read(p)
-	c.inflight.Add(-1)
-	if err != nil && c.kills.Load() != k {
-		err = c.timeout("read")
+	if len(p) == 0 {
+		return 0, nil
 	}
-	return n, err
+	var n int
+	var rerr error
+	err := c.rc.Read(func(fd uintptr) bool {
+		n, rerr = recvDontWait(int(fd), p)
+		return rerr != syscall.EAGAIN // false: the poller waits for the socket
+	})
+	if err == nil {
+		err = rerr
+	}
+	n = max(n, 0)
+	if err == nil && n == 0 {
+		err = io.EOF // the peer closed its end
+	}
+	return n, c.opError("read", "recvfrom", err)
 }
 
 func (c *received) Write(p []byte) (int, error) {
-	k := c.kills.Load()
-	c.inflight.Add(1)
-	n, err := c.Conn.Write(p)
-	c.inflight.Add(-1)
-	if err != nil && c.kills.Load() != k {
-		err = c.timeout("write")
+	var done int
+	var werr error
+	err := c.rc.Write(func(fd uintptr) bool {
+		for done < len(p) {
+			n, e := sendDontWait(int(fd), p[done:])
+			if n > 0 {
+				done += n
+			}
+			if e != nil {
+				werr = e
+				return e != syscall.EAGAIN // false: the poller waits for room
+			}
+			if n <= 0 {
+				werr = io.ErrUnexpectedEOF
+				return true
+			}
+		}
+		werr = nil
+		return true
+	})
+	if err == nil {
+		err = werr
 	}
-	return n, err
+	if err == io.ErrUnexpectedEOF {
+		err = io.ErrShortWrite
+	}
+	return done, c.opError("write", "sendmsg", err)
 }
 
-// blocking reports whether the socket has lost O_NONBLOCK. A descriptor it
-// cannot look at counts as blocking: the only cost of being wrong that way
-// is a channel that was in trouble anyway.
-func (c *received) blocking() bool {
-	rc, ok := socketOf(c.Conn)
-	if !ok {
-		return false
+// recvDontWait is one recvfrom on fd that does not block whatever fd's flags
+// are. A would-block comes back as EAGAIN.
+func recvDontWait(fd int, p []byte) (int, error) {
+	for {
+		n, _, err := syscall.Recvfrom(fd, p, syscall.MSG_DONTWAIT)
+		if err != syscall.EINTR {
+			return n, err
+		}
 	}
-	block := true
-	if err := rc.Control(func(fd uintptr) {
-		fl, err := unix.FcntlInt(fd, unix.F_GETFL, 0)
-		block = err != nil || fl&unix.O_NONBLOCK == 0
-	}); err != nil {
-		return false // the connection is closed; nothing to wake
-	}
-	return block
 }
 
-// Close shuts the socket down first, so it cannot wait for a read that a
-// blocking socket never ends.
+// sendDontWait is one send on fd that does not block whatever fd's flags
+// are, and (where the system has the flag) does not raise SIGPIPE. A
+// would-block comes back as EAGAIN.
+func sendDontWait(fd int, p []byte) (int, error) {
+	for {
+		n, err := syscall.SendmsgN(fd, p, nil, nil, syscall.MSG_DONTWAIT|msgNoSignal)
+		if err != syscall.EINTR {
+			return n, err
+		}
+	}
+}
+
+// Close shuts the socket down both ways before closing it. That no longer
+// wakes anything, since no call can block, but the descriptor is shared with
+// the plugin's copy of the open file description: closing Warren's descriptor
+// alone only drops one reference, and the connection would stay open for as
+// long as the plugin held its copy. The shutdown ends the channel itself, so
+// the far end sees it end when Warren says so.
 func (c *received) Close() error {
-	watch.mu.Lock()
-	delete(watch.conns, c)
-	watch.mu.Unlock()
 	Shutdown(c)
 	return c.Conn.Close()
 }
 
-func (c *received) CloseWrite() error {
-	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
-	}
-	return c.Close()
-}
+func (c *received) CloseWrite() error { return c.tcp.CloseWrite() }
+func (c *received) CloseRead() error  { return c.tcp.CloseRead() }
+
+// SyscallConn is the socket's own, for code that needs the descriptor.
+func (c *received) SyscallConn() (syscall.RawConn, error) { return c.rc, nil }
 
 // Unwrap is the plain socket behind the connection, for tests that look at
 // what was received.

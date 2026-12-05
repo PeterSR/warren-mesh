@@ -292,16 +292,20 @@ closes its connection to the network. Before the ask, a plugin that did not
 offer or confirm simply copies.
 
 A handed over socket shares its open file description with the plugin's
-copy, so a plugin that kept a copy could still disturb the channel: shut
-it down, or make it blocking. A blocking socket would hold an operating
-system thread for every read waiting on it, so Warren looks at every handed
-over socket with an operation in flight about once a second and shuts down
-one that has been made blocking: that channel is lost, and only that one. A
-plugin runs as the same user as Warren, so it could do worse anyway; it is
-trusted with the liveness of the channels it hands over, as it is with those
-it copies. Warren shuts each handed-over socket down before closing it, and
+copy, so a plugin that kept a copy could still disturb the channel: shut it
+down, or make it blocking. Warren does not depend on the socket's flags. Each
+read and write it makes on a handed over socket is a single non-blocking
+system call (`MSG_DONTWAIT`, whatever the description's flags are), and when
+the call would wait, Go's runtime poller waits for the socket instead, with
+the connection's deadlines and `Close` acting on that wait. No call of
+Warren's can block in the kernel, so no number of clearings and restorings of
+the flag holds a thread or a slot beyond the deadline. A plugin runs as the
+same user as Warren, so it could do worse anyway; it is trusted with the
+liveness of the channels it hands over, as it is with those it copies. Warren
+shuts each handed-over socket down before closing it, because the plugin's
+copy would otherwise keep the connection open after Warren's close, and
 closes the channels of a link that goes down each on its own, so one such
-socket cannot hang a close or keep the link from coming back. `sdk/link`
+socket cannot keep the link from coming back. `sdk/link`
 does all of this for a `Network` whose connections are `*net.TCPConn`; any
 other connection is copied.
 

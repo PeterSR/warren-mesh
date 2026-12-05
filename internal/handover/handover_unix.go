@@ -135,7 +135,12 @@ func Receive(uc net.Conn, deadline time.Time) (net.Conn, error) {
 		_ = nc.Close()
 		return nil, errors.New("handover: the socket is not connected")
 	}
-	return newReceived(nc), nil
+	r, ok := newReceived(nc)
+	if !ok {
+		_ = nc.Close()
+		return nil, errors.New("handover: not a TCP socket")
+	}
+	return r, nil
 }
 
 // scanRights is every descriptor number in oob, the control data a recvmsg
@@ -185,11 +190,10 @@ func closeAll(fds []int) {
 	}
 }
 
-// Shutdown shuts c's socket down both ways, which wakes a read blocked on
-// it even if the socket was made blocking behind Go's back (a plugin can do
-// that to a socket it handed over, through its own copy), so a Close that
-// follows does not wait for that read forever. It does nothing to a
-// connection that is not a socket of its own.
+// Shutdown shuts c's socket down both ways. The socket's open file
+// description may be shared with a copy the sender kept, so closing one
+// descriptor alone does not end the connection; this does. It does nothing
+// to a connection that is not a socket of its own.
 func Shutdown(c net.Conn) {
 	rc, ok := socketOf(c)
 	if !ok {

@@ -19,7 +19,7 @@ import (
 )
 
 // unixPair is a connected pair of unix stream connections.
-func unixPair(t *testing.T) (a, b *net.UnixConn) {
+func unixPair(t testing.TB) (a, b *net.UnixConn) {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "ho")
 	if err != nil {
@@ -44,7 +44,7 @@ func unixPair(t *testing.T) (a, b *net.UnixConn) {
 }
 
 // tcpPair is a connected pair of TCP connections on loopback.
-func tcpPair(t *testing.T) (a, b net.Conn) {
+func tcpPair(t testing.TB) (a, b net.Conn) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -370,7 +370,15 @@ func TestReceiveEndsWithTheConnection(t *testing.T) {
 
 // handedOver hands a TCP socket over and returns Warren's end, the far end, and
 // the plugin making the shared file description blocking.
-func handedOver(t *testing.T) (got, far net.Conn, block func()) {
+func handedOver(t testing.TB) (got, far net.Conn, block func()) {
+	t.Helper()
+	got, far, set := handedOverFlag(t)
+	return got, far, func() { set(true) }
+}
+
+// handedOverFlag is handedOver with the plugin's hand on the flag: set(true)
+// makes the shared file description blocking, set(false) non-blocking again.
+func handedOverFlag(t testing.TB) (got, far net.Conn, set func(blocking bool)) {
 	t.Helper()
 	plugin, warren := unixPair(t)
 	mine, far := tcpPair(t)
@@ -400,13 +408,13 @@ func handedOver(t *testing.T) (got, far net.Conn, block func()) {
 	if err, _ := testwait.Recv(t, sent, "the sender to finish"); err != nil {
 		t.Fatal(err)
 	}
-	return got, far, func() {
+	return got, far, func(blocking bool) {
 		rc, err := mine.(*net.TCPConn).SyscallConn()
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := rc.Control(func(fd uintptr) {
-			if err := syscall.SetNonblock(int(fd), false); err != nil {
+			if err := syscall.SetNonblock(int(fd), !blocking); err != nil {
 				t.Error(err)
 			}
 		}); err != nil {
