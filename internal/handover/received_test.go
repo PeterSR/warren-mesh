@@ -284,3 +284,41 @@ func TestReceivedHidesThePollFD(t *testing.T) {
 		t.Fatalf("the RawConn (%T) exposes PollFD", rc)
 	}
 }
+
+// A Read or a Write on a received socket allocates nothing: each direction
+// reuses one prebuilt callback and its state.
+func TestReceivedReadAndWriteDoNotAllocate(t *testing.T) {
+	got, far, _ := handedOver(t)
+	buf := make([]byte, 512)
+	in := make([]byte, 512)
+	if n := testing.AllocsPerRun(200, func() {
+		if _, err := far.Write(in); err != nil { // far is a plain conn: no allocation either
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(got, buf); err != nil {
+			t.Fatal(err)
+		}
+	}); n != 0 {
+		t.Errorf("Read allocates %v times per call, want 0", n)
+	}
+
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		sink := make([]byte, 4096)
+		for {
+			if _, err := far.Read(sink); err != nil {
+				return
+			}
+		}
+	}()
+	if n := testing.AllocsPerRun(200, func() {
+		if _, err := got.Write(buf); err != nil {
+			t.Fatal(err)
+		}
+	}); n != 0 {
+		t.Errorf("Write allocates %v times per call, want 0", n)
+	}
+	_ = got.Close()
+	testwait.Recv(t, drained, "the drain to end")
+}

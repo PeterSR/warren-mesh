@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"syscall"
 )
 
@@ -29,6 +30,23 @@ type received struct {
 	net.Conn
 	tcp *net.TCPConn
 	rc  syscall.RawConn
+
+	// Each direction has one prebuilt callback for rc.Read or rc.Write and
+	// the state it works on, so a Read or Write allocates nothing. net.Conn
+	// allows concurrent calls, so each direction's state is guarded by its
+	// own mutex, held across the rc call. The fd lock inside rc serialises
+	// calls in one direction anyway.
+	rmu  sync.Mutex
+	rbuf []byte
+	rn   int
+	rerr error
+	rfn  func(fd uintptr) bool
+
+	wmu  sync.Mutex
+	wbuf []byte
+	wdn  int
+	werr error
+	wfn  func(fd uintptr) bool
 }
 
 func newReceived(nc net.Conn) (*received, bool) {
@@ -40,7 +58,38 @@ func newReceived(nc net.Conn) (*received, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return &received{Conn: nc, tcp: t, rc: rc}, true
+	c := &received{Conn: nc, tcp: t, rc: rc}
+	c.rfn = c.readOnce
+	c.wfn = c.writeOnce
+	return c, true
+}
+
+// readOnce is the callback for rc.Read. It works on rbuf, rn and rerr, which
+// the caller holds rmu for.
+func (c *received) readOnce(fd uintptr) bool {
+	c.rn, c.rerr = recvDontWait(int(fd), c.rbuf)
+	return c.rerr != syscall.EAGAIN // false: the poller waits for the socket
+}
+
+// writeOnce is the callback for rc.Write. It works on wbuf, wdn and werr,
+// which the caller holds wmu for.
+func (c *received) writeOnce(fd uintptr) bool {
+	for c.wdn < len(c.wbuf) {
+		n, e := sendDontWait(int(fd), c.wbuf[c.wdn:])
+		if n > 0 {
+			c.wdn += n
+		}
+		if e != nil {
+			c.werr = e
+			return e != syscall.EAGAIN // false: the poller waits for room
+		}
+		if n <= 0 {
+			c.werr = io.ErrUnexpectedEOF
+			return true
+		}
+	}
+	c.werr = nil
+	return true
 }
 
 // opError dresses err as net.Conn does: a deadline or a close from the
@@ -60,12 +109,12 @@ func (c *received) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	var n int
-	var rerr error
-	err := c.rc.Read(func(fd uintptr) bool {
-		n, rerr = recvDontWait(int(fd), p)
-		return rerr != syscall.EAGAIN // false: the poller waits for the socket
-	})
+	c.rmu.Lock()
+	c.rbuf, c.rn, c.rerr = p, 0, nil
+	err := c.rc.Read(c.rfn)
+	n, rerr := c.rn, c.rerr
+	c.rbuf, c.rerr = nil, nil
+	c.rmu.Unlock()
 	if err == nil {
 		err = rerr
 	}
@@ -77,26 +126,12 @@ func (c *received) Read(p []byte) (int, error) {
 }
 
 func (c *received) Write(p []byte) (int, error) {
-	var done int
-	var werr error
-	err := c.rc.Write(func(fd uintptr) bool {
-		for done < len(p) {
-			n, e := sendDontWait(int(fd), p[done:])
-			if n > 0 {
-				done += n
-			}
-			if e != nil {
-				werr = e
-				return e != syscall.EAGAIN // false: the poller waits for room
-			}
-			if n <= 0 {
-				werr = io.ErrUnexpectedEOF
-				return true
-			}
-		}
-		werr = nil
-		return true
-	})
+	c.wmu.Lock()
+	c.wbuf, c.wdn, c.werr = p, 0, nil
+	err := c.rc.Write(c.wfn)
+	done, werr := c.wdn, c.werr
+	c.wbuf, c.werr = nil, nil
+	c.wmu.Unlock()
 	if err == nil {
 		err = werr
 	}
