@@ -69,50 +69,65 @@ func offlineStore(meshFlag, stateBase string) (*artifact.Store, string, error) {
 	return s, "", nil
 }
 
+// buildBundle packs dir into an archive, stores it, re-reads it and signs it
+// when a key was given. A signed preset in dir is verified against the
+// release keys and the --trust-key keys of this command, nothing else.
+func buildBundle(f offlineFlags, dir string) (out, hash string, b *bundle.Bundle, err error) {
+	files, err := bundle.ReadDir(dir)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if err := bundle.CheckProgramScripts(files); err != nil {
+		return "", "", nil, err
+	}
+	var buf bytes.Buffer
+	if err := bundle.Write(&buf, files); err != nil {
+		return "", "", nil, err
+	}
+	out = f.out
+	if out == "" {
+		out = filepath.Base(filepath.Clean(dir)) + ".tar.gz"
+	}
+	trust, err := bundle.NewTrust(true, f.trust...)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if err := os.WriteFile(out, buf.Bytes(), 0o644); err != nil {
+		return "", "", nil, err
+	}
+	hash, _, err = f.store.PutFile(out)
+	if err != nil {
+		return "", "", nil, err
+	}
+	b, err = bundle.Read(out, bundle.Options{SHA256: hash, Trust: trust})
+	if err != nil {
+		return "", "", nil, err
+	}
+	if f.key != "" {
+		priv, err := os.ReadFile(f.key)
+		if err != nil {
+			return "", "", nil, err
+		}
+		sig, err := bundle.SignArchive(out, priv)
+		if err != nil {
+			return "", "", nil, err
+		}
+		if err := os.WriteFile(out+".minisig", sig, 0644); err != nil {
+			return "", "", nil, err
+		}
+	}
+	return out, hash, b, nil
+}
+
 func offline(cmd string, pos []string, f offlineFlags) bool {
 	switch cmd {
 	case "bundle":
 		if len(pos) != 1 {
 			die(fmt.Errorf("bundle needs the directory"))
 		}
-		files, err := bundle.ReadDir(pos[0])
+		out, h, b, err := buildBundle(f, pos[0])
 		if err != nil {
 			die(err)
-		}
-		if err := bundle.CheckProgramScripts(files); err != nil {
-			die(err)
-		}
-		var buf bytes.Buffer
-		if err := bundle.Write(&buf, files); err != nil {
-			die(err)
-		}
-		out := f.out
-		if out == "" {
-			out = filepath.Base(filepath.Clean(pos[0])) + ".tar.gz"
-		}
-		if err := os.WriteFile(out, buf.Bytes(), 0o644); err != nil {
-			die(err)
-		}
-		h, _, err := f.store.PutFile(out)
-		if err != nil {
-			die(err)
-		}
-		b, err := bundle.Read(out, bundle.Options{SHA256: h})
-		if err != nil {
-			die(err)
-		}
-		if f.key != "" {
-			priv, err := os.ReadFile(f.key)
-			if err != nil {
-				die(err)
-			}
-			sig, err := bundle.SignArchive(out, priv)
-			if err != nil {
-				die(err)
-			}
-			if err := os.WriteFile(out+".minisig", sig, 0644); err != nil {
-				die(err)
-			}
 		}
 		outf("%s sha256:%s (%s %s, %d objects)\n", out, h, b.Manifest.Header.Name, b.Manifest.Header.Version, len(b.Manifest.Objects))
 	case "artifact add":
