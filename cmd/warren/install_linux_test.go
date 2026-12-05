@@ -48,10 +48,10 @@ func newBurrowRig(t *testing.T) *burrowRig {
 	// Their cleanups run last and kill every process started under them:
 	// the exec supervisor leaves its programs running when it stops. A run
 	// that was killed is cleaned up by the next one.
-	root := testproc.Dir(t, "", "i")
+	root := testproc.Dir(t, "", "wi-")
 	// The long GOTMPDIR stays on disk. A short alias keeps only the
 	// kernel's socket path strings within the Unix socket limit.
-	short := testproc.Dir(t, "", "i")
+	short := testproc.Dir(t, "", "wi-")
 	alias := filepath.Join(short, "r")
 	if err := os.Symlink(root, alias); err != nil {
 		t.Fatal(err)
