@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
@@ -262,5 +264,23 @@ func BenchmarkReceivedThroughput(b *testing.B) {
 				<-done
 			}
 		})
+	}
+}
+
+// Copying between a received connection and a file cannot take the os
+// package's splice or sendfile path, which would read and write the socket
+// by its own flags: the RawConn it offers has no PollFD.
+func TestReceivedHidesThePollFD(t *testing.T) {
+	got, _, _ := handedOver(t)
+	sc, ok := got.(syscall.Conn)
+	if !ok {
+		t.Fatal("no SyscallConn")
+	}
+	rc, err := sc.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reflect.TypeOf(rc).MethodByName("PollFD"); ok {
+		t.Fatalf("the RawConn (%T) exposes PollFD", rc)
 	}
 }

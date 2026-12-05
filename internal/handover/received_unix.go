@@ -143,8 +143,19 @@ func (c *received) Close() error {
 func (c *received) CloseWrite() error { return c.tcp.CloseWrite() }
 func (c *received) CloseRead() error  { return c.tcp.CloseRead() }
 
-// SyscallConn is the socket's own, for code that needs the descriptor.
-func (c *received) SyscallConn() (syscall.RawConn, error) { return c.rc, nil }
+// SyscallConn gives code that needs the descriptor its Control, Read and
+// Write, and nothing else. The socket's own RawConn also has PollFD, which
+// os.File's ReadFrom and WriteTo look for to splice or sendfile on the
+// socket directly, past MSG_DONTWAIT: those follow the description's
+// O_NONBLOCK, which the plugin controls.
+func (c *received) SyscallConn() (syscall.RawConn, error) { return rawOnly{c.rc}, nil }
+
+// rawOnly is a syscall.RawConn without the methods of the concrete type.
+type rawOnly struct{ rc syscall.RawConn }
+
+func (r rawOnly) Control(f func(fd uintptr)) error    { return r.rc.Control(f) }
+func (r rawOnly) Read(f func(fd uintptr) bool) error  { return r.rc.Read(f) }
+func (r rawOnly) Write(f func(fd uintptr) bool) error { return r.rc.Write(f) }
 
 // Unwrap is the plain socket behind the connection, for tests that look at
 // what was received.
