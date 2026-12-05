@@ -106,10 +106,11 @@ environment's secrets.
 ## Cutting a release
 
 1. Make sure `main` is green.
-2. Set `Release` in `sdk/version/version.go` to the new version. The release binaries report it (the
-   release build stamps `channel=release`; any other build reports `X.Y.Z-dev.g<commit>`), and the
-   workflow fails the release when it differs from the tag without its `v`. A release candidate
-   sets it to, for example, `"0.1.0-rc.1"` and is tagged `v0.1.0-rc.1`.
+2. Set `Release` in `sdk/version/version.go` to the new version's `X.Y.Z`, never with a pre-release.
+   The release build stamps `channel=release` and, from the tag, the pre-release (`prerelease=rc.1`
+   for `v0.1.0-rc.1`), so the binaries report the tag without its `v`. Any other build reports
+   `X.Y.Z-dev.g<commit>`, which sorts below every candidate and the release. The workflow fails the
+   release when the stamped version differs from the tag without its `v`.
 3. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a new empty
    `## [Unreleased]` above it, and add or update the version links at the bottom. The release
    fails when the version has no section; check with `go run ./scripts/changelog vX.Y.Z`.
@@ -122,6 +123,12 @@ environment's secrets.
 
 5. Approve the `sign` job when it asks. When the workflow is green, open the draft release, read
    it, and publish it.
+6. On `main`, set `Release` to the next patch version, so builds after the tag are development builds
+   of the next release and cannot be mistaken for the tag.
+
+Until a release is published, a development build of it looks up named presets (`linux-exec` and
+so on) in that release's assets, which do not exist yet; the error says so. Use `WARREN_PRESET_DIR`
+or pass a preset file to test before publishing.
 
 A tag with a `-` suffix (`v0.2.0-rc.1`) makes a prerelease. Tags must follow Semantic Versioning
 without build metadata; the workflow refuses anything else.

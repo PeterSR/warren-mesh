@@ -83,3 +83,13 @@ func TestBuildRefusesScriptBinary(t *testing.T) {
 		t.Fatalf("script binary: %v", err)
 	}
 }
+
+// A development build looks a named preset up in the release it works
+// towards; when that is missing the error says why and what to do.
+func TestDevBuildMissingPresetExplains(t *testing.T) {
+	t.Setenv("WARREN_PRESET_DIR", t.TempDir())
+	_, err := Load(context.Background(), "linux-exec", "linux/amd64", "", nil)
+	if err == nil || !strings.Contains(err.Error(), "development build") || !strings.Contains(err.Error(), "WARREN_PRESET_DIR") {
+		t.Fatalf("error: %v", err)
+	}
+}

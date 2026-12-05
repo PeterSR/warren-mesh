@@ -62,9 +62,12 @@ jobs:
         # that still has the old one would ship binaries that name it.
         run: |
           want="${GITHUB_REF_NAME#v}"
-          got="$(go run -ldflags "-X github.com/warren-mesh/warren-mesh/sdk/version.channel=release" ./cmd/warren version)"
+          pre=""
+          case "$want" in *-*) pre="${want#*-}" ;; esac
+          pkg=github.com/warren-mesh/warren-mesh/sdk/version
+          got="$(go run -ldflags "-X $pkg.channel=release -X $pkg.prerelease=$pre" ./cmd/warren version)"
           if [ "$got" != "$want" ]; then
-            echo "::error::the tag $GITHUB_REF_NAME says $want, but warren version says $got; set Release in sdk/version/version.go"
+            echo "::error::the tag $GITHUB_REF_NAME says $want, but warren version says $got; set Release in sdk/version/version.go (without any pre-release)"
             exit 1
           fi
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4

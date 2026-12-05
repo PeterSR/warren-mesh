@@ -3,33 +3,63 @@
 // built from this repository reports it in its handshakes.
 package version
 
-import "runtime/debug"
+import (
+	"runtime/debug"
+	"strings"
+)
 
-// Release is the release this source is, or is working towards (semver). The
-// peer protocols and plugin contracts have their own versions, which change
-// much less often. Cutting a release sets it to the tag without its v.
+// Release is the release this source is, or is working towards (semver
+// MAJOR.MINOR.PATCH, never a pre-release). The peer protocols and plugin
+// contracts have their own versions, which change much less often. Cutting a
+// release sets it to the tag's core without its v; a release candidate's
+// suffix is stamped at build time (prerelease), not kept here, so a
+// development build always sorts below every candidate of its release.
 const Release = "0.1.1"
 
-// channel is "release" in the builds the release workflow makes (it stamps
-// it with -ldflags "-X github.com/warren-mesh/warren-mesh/sdk/version.channel=release").
-// Any other build is a development build.
+// channel is "release" in the builds the release workflow makes, which stamps
+// it and prerelease with -ldflags "-X github.com/warren-mesh/warren-mesh/sdk/version.channel=release
+// -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease=rc.1". Any other build is a
+// development build.
 var channel = "dev"
 
-// Version is the version a binary reports. A release build says exactly
-// Release. Any other build is older than that release and says so, for
-// example 0.1.1-dev.g1a2b3c4, so it cannot be mistaken for the tag. The
-// suffix is a semver pre-release (no build metadata, which bundle and preset
-// versions refuse), so version comparison orders it below Release.
-var Version = compose(Release, channel, debug.ReadBuildInfo)
+// prerelease is the tag's pre-release part (for example "rc.1") in a release
+// build, empty for a final release.
+var prerelease = ""
 
-func compose(release, channel string, read func() (*debug.BuildInfo, bool)) string {
+// Version is the version a binary reports. A release build says Release, plus
+// "-" and the pre-release for a candidate. Any other build is older than all
+// of those and says so, for example 0.1.1-dev.g1a2b3c4: "dev" sorts before
+// "rc", and the suffix is a semver pre-release (no build metadata, which
+// bundle and preset versions refuse). A binary installed with `go install
+// module@v0.1.1` is that release.
+var Version = compose(Release, channel, prerelease, debug.ReadBuildInfo)
+
+// Published is the release whose presets and bundles a named preset is
+// fetched from: this binary's release, or for a development build the
+// release it works towards (which may not be published yet).
+var Published = published(Release, Version)
+
+func published(release, version string) string {
+	if strings.Contains(version, "-dev") {
+		return release
+	}
+	return version
+}
+
+func compose(release, channel, pre string, read func() (*debug.BuildInfo, bool)) string {
 	if channel == "release" {
+		if pre != "" {
+			return release + "-" + pre
+		}
 		return release
 	}
 	v := release + "-dev"
 	info, ok := read()
 	if !ok {
 		return v
+	}
+	if info.Main.Version == "v"+release {
+		return release
 	}
 	var rev string
 	var dirty bool
