@@ -151,7 +151,11 @@ func TestOpenStreamCancelOnBlockingHandedSocket(t *testing.T) {
 	res := make(chan result, 1)
 	go func() {
 		c, err := b.n.OpenStream(ctx, linkFunc(func(context.Context, string) (*own.Conn, error) { return own.Wrap(warren), nil }), "a", a.fp(), nil)
-		res <- result{c, err}
+		r := result{err: err}
+		if c != nil { // not a nil *own.Conn inside a non-nil net.Conn
+			r.c = c
+		}
+		res <- r
 	}()
 	testwait.Closed(t, asked, "the open to reach the far end")
 	block()

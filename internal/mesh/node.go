@@ -727,7 +727,7 @@ func (n *Node) RouteTo(key string) (id, address string, ok bool) {
 
 // OpenStream opens a new channel to member key on a direct route and sends a
 // stream open with hdr; on 101 it returns the stream connection.
-func (n *Node) OpenStream(ctx context.Context, key string, hdr http.Header) (net.Conn, error) {
+func (n *Node) OpenStream(ctx context.Context, key string, hdr http.Header) (*own.Conn, error) {
 	id, addr, ok := n.RouteTo(key)
 	if !ok {
 		// The session may be the other side's dial: this node's own routes

@@ -24,8 +24,6 @@ testgo sdk/link/link_test.go TestIncomingDiscardsADescriptorOnTheAnswer 1
 # internal/handover, which owns the one exempt read deadline). Goes away as
 # each package moves to own; a deliberate exception is annotated in the code
 # with // own:ok <reason>, not listed here.
-deadline internal/peer/stream.go RefuseStream 1
-deadline internal/svc/stream.go (*Registry).deliver 2
 deadline sdk/admission/admission.go handshake 2
 deadline sdk/client/client.go (*Client).Dial 2
 deadline sdk/link/link.go (*Client).connect 3
@@ -41,9 +39,6 @@ afterfunc sdk/client/client.go (*Client).Dial 1
 # embed: a wrapper type that embeds a connection. Each becomes own.Wrap with
 # OnClose, or goes away with the thing it wrapped.
 embed internal/h2c/h2c.go goneConn 1
-embed internal/svc/child.go childConn 1
-embed internal/svc/stream.go grantConn 1
-embed internal/svc/stream.go relConn 1
 embed internal/upgrade/upgrade.go bufConn 1
 embed sdk/admission/admission.go bufConn 1
 embed sdk/client/client.go bufConn 1
