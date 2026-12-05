@@ -2,6 +2,7 @@ package warrentest
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -20,7 +21,20 @@ func TestExportDiskTemp(t *testing.T) {
 		t.Skip("no memory backed directory to test with")
 	}
 	t.Setenv("TMPDIR", "/dev/shm")
+	// What a dead run left is swept by the next one.
+	base, _ := DiskTempDir()
+	dead, err := os.MkdirTemp(base, tempPrefix)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer os.RemoveAll(dead)
+	if err := os.WriteFile(filepath.Join(dead, ".testproc-owner"), []byte("999999999 1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cleanup := exportDiskTemp()
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Errorf("the directory of a dead run stayed: %v", err)
+	}
 	dir := os.Getenv("TMPDIR")
 	if dir == "/dev/shm" || !onDisk(dir) || !strings.Contains(dir, "warrentest-tmp-") {
 		cleanup()
