@@ -25,6 +25,8 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/handover"
+	"github.com/warren-mesh/warren-mesh/internal/httpx"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 )
 
@@ -241,7 +243,7 @@ func (c *Client) connect(ctx context.Context, wc net.Conn) {
 	prefix, err := br.Peek(len("CONNECT "))
 	if err == nil && string(prefix) != "CONNECT " && c.Bootstrap != nil {
 		_ = wc.SetReadDeadline(time.Time{})
-		c.serveBootstrap(ctx, upgrade.Wrap(wc, br))
+		c.serveBootstrap(ctx, own.Wrap(upgrade.Wrap(wc, br)))
 		return
 	}
 	req, err := http.ReadRequest(br)
@@ -474,33 +476,11 @@ func ListenRetry(ctx context.Context, addr string) (net.Listener, error) {
 	}
 }
 
-type oneListener struct {
-	net.Conn
-	once     sync.Once
-	done     chan struct{}
-	accepted bool
-}
-
-func (l *oneListener) Addr() net.Addr { return l.Conn.LocalAddr() }
-func (l *oneListener) Accept() (net.Conn, error) {
-	if !l.accepted {
-		l.accepted = true
-		return l, nil
-	}
-	<-l.done
-	return nil, net.ErrClosed
-}
-func (l *oneListener) Close() error {
-	l.once.Do(func() { close(l.done) })
-	return l.Conn.Close()
-}
-func (c *Client) serveBootstrap(ctx context.Context, conn net.Conn) {
-	ln := &oneListener{Conn: conn, done: make(chan struct{})}
-	srv := &http.Server{Handler: c.Bootstrap, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+// serveBootstrap serves the bootstrap handler on conn alone, and closes it.
+func (c *Client) serveBootstrap(ctx context.Context, conn *own.Conn) {
+	srv := &http.Server{Handler: c.Bootstrap}
 	srv.SetKeepAlivesEnabled(false)
-	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
-	defer stop()
-	_ = srv.Serve(ln)
+	_ = httpx.ServeOne(ctx, srv, conn)
 }
 
 // AddressGroup is how Warren groups the remote address a plugin gives with

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/internal/httpx"
 )
 
 // Client talks to one program's service socket.
@@ -369,13 +370,7 @@ func (c *Client) ListenFunc(ctx context.Context, accept func(from, protocol stri
 		_ = json.Unmarshal([]byte(r.Header.Get("X-Warren-Caller-Labels")), &labels)
 		go handle(&Stream{Conn: hj, Labels: labels, From: from, To: r.Header.Get("X-Warren-To"), Protocol: proto, CallerKey: r.Header.Get("X-Warren-Caller-Key"), Verified: r.Header.Get("X-Warren-Verified"), ID: r.Header.Get("X-Warren-Stream")})
 	})
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	stop := context.AfterFunc(ctx, func() { srv.Close() })
-	defer stop()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return httpx.Serve(ctx, &http.Server{Handler: mux}, ln)
 }
 
 // refuse answers an error as the contract writes them: the code in

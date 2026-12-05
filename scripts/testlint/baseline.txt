@@ -46,35 +46,25 @@ deadline sdk/link/link.go (*Client).handOver 1
 # afterfunc: a closure that stops a connection or an http.Server when a
 # context ends. Each becomes a Step, a guard goroutine that interrupts, or
 # httpx.
-afterfunc internal/admission/admission.go serveMux 1
-afterfunc internal/daemon/control.go serveHTTP 1
-afterfunc internal/h2c/h2c.go ServeConn 1
 afterfunc internal/linkapi/linkapi.go (*Server).Dial 1
-afterfunc internal/linkapi/linkapi.go (*Server).Serve 1
 afterfunc internal/peer/open.go (*Node).Connect 2
 afterfunc internal/peer/open.go (*Node).Incoming 1
 afterfunc internal/peer/open.go (*Node).Join 1
 afterfunc internal/peer/open.go (*Node).sendLeave 1
 afterfunc internal/peer/stream.go (*Node).OpenStream 1
-afterfunc internal/supapi/supapi.go (*Server).Serve 1
 afterfunc sdk/admission/admission.go (*Plugin).Serve 1
 afterfunc sdk/admission/admission.go handshake 1
 afterfunc sdk/client/client.go (*Client).Dial 1
-afterfunc sdk/client/client.go (*Client).ListenFunc 1
-afterfunc sdk/link/link.go (*Client).serveBootstrap 1
 
 # embed: a wrapper type that embeds a connection. Each becomes own.Wrap with
 # OnClose, or goes away with the thing it wrapped.
-embed internal/h2c/h2c.go closeNotify 1
 embed internal/h2c/h2c.go goneConn 1
 embed internal/linkapi/linkapi.go trackedConn 1
 embed internal/peer/stream.go guarded 1
 embed internal/peer/wire.go tlsPipe 1
-embed internal/supapi/supapi.go singleConn 1
 embed internal/svc/child.go childConn 1
 embed internal/svc/stream.go grantConn 1
 embed internal/svc/stream.go relConn 1
 embed internal/upgrade/upgrade.go bufConn 1
 embed sdk/admission/admission.go bufConn 1
 embed sdk/client/client.go bufConn 1
-embed sdk/link/link.go oneListener 1

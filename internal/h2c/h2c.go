@@ -10,6 +10,9 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/httpx"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 )
 
 // MaxStreams is the concurrent stream limit on every h2c connection.
@@ -25,25 +28,16 @@ func protocols() *http.Protocols {
 	return &p
 }
 
-// ServeConn serves h on one connection until it closes or ctx ends. The
-// connection is closed by the time it returns, so no request is served
-// after that.
-//
-// Serve returns as soon as the listener closes, which on ctx is before
-// srv.Close has reached the connection itself. The closing goroutine may
-// not have got there yet, so ServeConn closes the server again itself:
-// Close is safe to repeat and only returns once the connection is closed.
+// ServeConn serves h on one connection until it closes or ctx ends. It takes
+// c over: c is closed by the time it returns, so no request is served after
+// that. A c that is already an *own.Conn is used as it is.
 func ServeConn(ctx context.Context, c net.Conn, h http.Handler) error {
-	srv := &http.Server{Handler: h, Protocols: protocols(), HTTP2: config(), ReadHeaderTimeout: 10 * time.Second}
-	l := newOneConn(c)
-	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
-	defer stop()
-	err := srv.Serve(l)
-	_ = srv.Close()
-	if errors.Is(err, net.ErrClosed) || errors.Is(err, http.ErrServerClosed) {
-		return nil
+	oc, ok := c.(*own.Conn)
+	if !ok {
+		oc = own.Wrap(c) // own:ok ServeConn consumes the connection it is given, as documented
 	}
-	return err
+	srv := &http.Server{Handler: h, Protocols: protocols(), HTTP2: config()}
+	return httpx.ServeOne(ctx, srv, oc)
 }
 
 // dialError marks a failure to get a connection at all: nothing was sent.
@@ -125,49 +119,5 @@ type goneConn struct {
 func (c *goneConn) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(func() { close(c.gone) })
-	return err
-}
-
-// oneConn is a listener that hands out one connection, then blocks until
-// closed.
-type oneConn struct {
-	ch   chan net.Conn
-	done chan struct{}
-	once sync.Once
-	addr net.Addr
-}
-
-func newOneConn(c net.Conn) *oneConn {
-	o := &oneConn{ch: make(chan net.Conn, 1), done: make(chan struct{}), addr: c.LocalAddr()}
-	o.ch <- c
-	return o
-}
-
-func (o *oneConn) Accept() (net.Conn, error) {
-	select {
-	case c := <-o.ch:
-		return &closeNotify{Conn: c, o: o}, nil
-	case <-o.done:
-		return nil, net.ErrClosed
-	}
-}
-
-func (o *oneConn) Close() error {
-	o.once.Do(func() { close(o.done) })
-	return nil
-}
-
-func (o *oneConn) Addr() net.Addr { return o.addr }
-
-// closeNotify ends the listener when its one connection closes, so ServeConn
-// returns.
-type closeNotify struct {
-	net.Conn
-	o *oneConn
-}
-
-func (c *closeNotify) Close() error {
-	err := c.Conn.Close()
-	_ = c.o.Close()
 	return err
 }

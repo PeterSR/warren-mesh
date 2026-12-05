@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/httpx"
 	"github.com/warren-mesh/warren-mesh/internal/invite"
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/object"
@@ -20,23 +21,7 @@ import (
 )
 
 func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	closed := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		defer close(closed)
-		srv.Close()
-	})
-	err := srv.Serve(ln)
-	// Serve returns as soon as the listener is closed, before srv.Close
-	// has finished waiting for it: return only when that goroutine has,
-	// so whoever waits for serveHTTP has waited for all of it.
-	if !stop() {
-		<-closed
-	}
-	if !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return httpx.Serve(ctx, &http.Server{Handler: h}, ln)
 }
 
 func fail(w http.ResponseWriter, status int, code string, err error) {

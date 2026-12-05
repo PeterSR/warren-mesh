@@ -19,6 +19,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/handover"
+	"github.com/warren-mesh/warren-mesh/internal/httpx"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/link"
 )
@@ -234,9 +235,7 @@ func checkPlace(what string, r Route, needAddress bool) error {
 
 // Serve answers on ln until it is closed or ctx ends.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	srv := &http.Server{Handler: s.mux(), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
-	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
-	defer stop()
+	srv := &http.Server{Handler: s.mux()}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -245,11 +244,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 	s.srv = srv
 	s.mu.Unlock()
-	err := srv.Serve(ln)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
+	return httpx.Serve(ctx, srv, ln)
 }
 
 // mux is the routes of link.sock.
