@@ -137,8 +137,8 @@ func TestATLSCloseWriteThatReturnedNilDeliversEverythingBeforeAnInterrupt(t *tes
 	if err := c.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	// Read to the close_notify before the Interrupt: a reset may drop what the far
-	// side has not read yet (Linux), and this checks what CloseWrite promised.
+	// Read to the close_notify before the Interrupt, so this checks what
+	// CloseWrite promised on its own.
 	_ = far.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the connection
 	got, err := io.ReadAll(far)
 	if err != nil || len(got) != len(want) {
@@ -147,5 +147,27 @@ func TestATLSCloseWriteThatReturnedNilDeliversEverythingBeforeAnInterrupt(t *tes
 	c.Interrupt()
 	if err := c.CloseWrite(); !errors.Is(err, ErrInterrupted) {
 		t.Fatalf("CloseWrite after the Interrupt = %v, want ErrInterrupted", err)
+	}
+}
+
+// The real stack: a nil TLS CloseWrite, everything acknowledged, then an
+// immediate Interrupt. The send queue is empty, so the Interrupt resets, and
+// what was acknowledged survives it: the far side reads all that was written and
+// the close_notify, which ends its stream cleanly before the reset can matter.
+func TestInterruptRightAfterANilTLSCloseWriteStillDeliversEverything(t *testing.T) {
+	c, far, _, _, _ := tlsPair(t)
+	want := make([]byte, 1000)
+	if _, err := c.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.For(t, "everything to be acknowledged", func() bool { return acked(c) })
+	c.Interrupt()
+	_ = far.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the connection
+	got, err := io.ReadAll(far)
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("the far side read %d of %d bytes, %v", len(got), len(want), err)
 	}
 }

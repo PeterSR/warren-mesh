@@ -20,7 +20,10 @@ import (
 //   - a selector wclosed outside a function literal that is the argument of a
 //     call of withHC, and a use of that literal's parameter other than as the
 //     operand of such a selector (so the pointer cannot leave the lock);
-//   - a method named withHC, or a function named locked, on anything but *state.
+//   - an argument of withHC that is not a function literal (a named function
+//     could keep the pointer), a variable of type halfClose, and new(halfClose);
+//   - a method named withHC on anything but *state, a plain function named
+//     withHC, and any method named locked.
 func TestHalfCloseStateIsReachedOnlyThroughWithHC(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
@@ -35,7 +38,7 @@ func TestHalfCloseStateIsReachedOnlyThroughWithHC(t *testing.T) {
 		bad := func(n ast.Node, format string) { t.Errorf("%s: %s", fset.Position(n.Pos()), format) }
 		isWithHC := func(d ast.Decl) bool {
 			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != "withHC" {
+			if !ok || fn.Name.Name != "withHC" || fn.Recv == nil || len(fn.Recv.List) == 0 {
 				return false
 			}
 			star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
@@ -58,6 +61,8 @@ func TestHalfCloseStateIsReachedOnlyThroughWithHC(t *testing.T) {
 			}
 			if lit, ok := call.Args[0].(*ast.FuncLit); ok && len(lit.Type.Params.List) == 1 && len(lit.Type.Params.List[0].Names) == 1 {
 				allowed[lit] = lit.Type.Params.List[0].Names[0]
+			} else {
+				bad(call, "withHC takes a function literal with one named parameter")
 			}
 			return true
 		})
@@ -71,7 +76,7 @@ func TestHalfCloseStateIsReachedOnlyThroughWithHC(t *testing.T) {
 						}
 					}
 				}
-				if (fn.Name.Name == "withHC" && !recvState) || (fn.Name.Name == "locked" && fn.Recv != nil) {
+				if (fn.Name.Name == "withHC" && !recvState && fn.Recv != nil) || (fn.Name.Name == "withHC" && fn.Recv == nil) || (fn.Name.Name == "locked" && fn.Recv != nil) {
 					bad(fn, "withHC must be a method of *state, and nothing else may be called locked")
 				}
 			}
@@ -83,6 +88,16 @@ func TestHalfCloseStateIsReachedOnlyThroughWithHC(t *testing.T) {
 				case *ast.SelectorExpr:
 					if n.Sel.Name == "hc" {
 						bad(n, "the half close state is used directly; go through (*state).withHC")
+					}
+				case *ast.ValueSpec:
+					if id, ok := n.Type.(*ast.Ident); ok && id.Name == "halfClose" {
+						bad(n, "a variable of type halfClose")
+					}
+				case *ast.CallExpr:
+					if fun, ok := n.Fun.(*ast.Ident); ok && fun.Name == "new" && len(n.Args) == 1 {
+						if id, ok := n.Args[0].(*ast.Ident); ok && id.Name == "halfClose" {
+							bad(n, "new(halfClose)")
+						}
 					}
 				case *ast.CompositeLit:
 					if id, ok := n.Type.(*ast.Ident); ok && id.Name == "halfClose" {

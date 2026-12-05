@@ -80,7 +80,9 @@ func TestInterruptOfAHalfClosedSocketResetsOnlyWhenItsSendQueueIsEmpty(t *testin
 }
 
 // gateTCP is a TCP connection whose half close waits for the test between
-// "CloseWrite got to the socket" and doing it.
+// "CloseWrite got to the socket" and returning nil without touching the socket
+// (the reset of an Interrupt would make a real shutdown fail, and the error path
+// would then hide the check this is for: the one after the call, under the lock).
 type gateTCP struct {
 	*net.TCPConn
 	entered chan struct{}
@@ -90,7 +92,7 @@ type gateTCP struct {
 func (g gateTCP) CloseWrite() error {
 	close(g.entered)
 	<-g.release
-	return g.TCPConn.CloseWrite()
+	return nil
 }
 
 // The two outcomes of CloseWrite racing Interrupt, each made to happen by
@@ -108,7 +110,7 @@ func TestInterruptLandingInsideACloseWriteMakesItReturnErrInterrupted(t *testing
 	go func() { res <- c.CloseWrite() }()
 	testwait.Closed(t, g.entered, "CloseWrite to get to the socket")
 	c.Interrupt()
-	close(g.release) // the shutdown goes through, after the Interrupt
+	close(g.release) // the half close reports success, after the Interrupt
 	if err, _ := testwait.Recv(t, res, "CloseWrite to end"); !errors.Is(err, ErrInterrupted) {
 		t.Fatalf("CloseWrite = %v, want ErrInterrupted: nil would promise what the reset dropped", err)
 	}
