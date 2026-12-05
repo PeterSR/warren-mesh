@@ -37,23 +37,28 @@ func (c *Conn) Step(ctx context.Context, d time.Duration, f func() error) error 
 		return ErrStepBusy
 	}
 	defer s.stepping.Store(false)
+	yield(s, "step:begun")
 
 	start := time.Now()
 	// A connection that takes no deadline (a layer that has none) is still
 	// bounded: d then runs as a timer that interrupts it, as the context does.
 	var stop func() bool
-	var timer *time.Timer
+	var timer stopper
 	if d > 0 {
 		if err := c.SetDeadline(start.Add(d)); err != nil {
-			timer = time.AfterFunc(d, c.Interrupt)
+			timer = startTimer(s, d, c.Interrupt)
 		}
 	}
 	if ctx.Done() != nil { // a context that cannot end costs nothing
 		stop = context.AfterFunc(ctx, c.Interrupt)
 	}
 	err := f()
+	yield(s, "step:f-returned")
 	timedOut := timer != nil && !timer.Stop() // the timer ran: it is the deadline that a socket would have reported
-	if stop != nil && (!stop() || ctx.Err() != nil) {
+	yield(s, "step:timer-stopped")
+	stopped := stop != nil && stop()
+	yield(s, "step:stop-called")
+	if stop != nil && (!stopped || ctx.Err() != nil) {
 		// (context.cancel closes Done before it runs the AfterFunc, so stop can
 		// report true after ctx ended: ctx.Err is the other witness.)
 		// ctx ended, so the connection is to be interrupted, however f ended.
@@ -74,3 +79,6 @@ func (c *Conn) Step(ctx context.Context, d time.Duration, f func() error) error 
 	}
 	return err
 }
+
+// stopper is the part of a timer that Step uses.
+type stopper interface{ Stop() bool }

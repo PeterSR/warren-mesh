@@ -1,0 +1,151 @@
+//go:build linux || darwin
+
+package own
+
+import (
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/testwait"
+)
+
+// A real TLS layer over a TCP socket: crypto/tls takes the write deadline over
+// in CloseWrite (a 5 s one for close_notify, then one in the past) and waits for
+// a writer that holds the layer, so a CloseWrite that an Interrupt meets inside
+// the layer, with a writer blocked on a peer that does not read, must still end
+// at once: the Interrupt resets the socket and does not lean on the deadline.
+// The three cases are ordered by construction, not by timing: the gate tells the
+// test that CloseWrite is inside the layer, and the writer is known to be
+// blocked when the bytes it got through stop growing.
+
+// gate is the view above the TLS layer: it says when CloseWrite got to the layer.
+type gate struct {
+	net.Conn
+	entered chan struct{}
+}
+
+func (g *gate) CloseWrite() error {
+	close(g.entered)
+	return g.Conn.(interface{ CloseWrite() error }).CloseWrite()
+}
+
+// counted counts what the layer wrote to the socket under it.
+type counted struct {
+	net.Conn
+	n atomic.Int64
+}
+
+func (c *counted) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+func tlsPair(t *testing.T) (c *Conn, far *tls.Conn, raw net.Conn, g *gate, under *counted) {
+	serverCfg, clientCfg := tlsConfigs(t)
+	a, b := tcpPair(t)
+	t.Cleanup(func() { _ = b.(*net.TCPConn).SetLinger(0); b.Close() })
+	if kernelQueue {
+		_ = a.(*net.TCPConn).SetWriteBuffer(32 << 10)
+		_ = b.(*net.TCPConn).SetReadBuffer(32 << 10)
+	}
+	far = tls.Server(b, serverCfg)
+	served := make(chan error, 1)
+	go func() { served <- far.Handshake() }()
+	c = Wrap(a)
+	var tc *tls.Conn
+	if err := c.Layer(func(u net.Conn) net.Conn {
+		under = &counted{Conn: u}
+		tc = tls.Client(under, clientCfg)
+		g = &gate{Conn: tc, entered: make(chan struct{})}
+		return g
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Step(t.Context(), testwait.Timeout(), tc.Handshake); err != nil {
+		t.Fatal(err)
+	}
+	if err, _ := testwait.Recv(t, served, "the server's handshake"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c, far, b, g, under
+}
+
+func TestInterruptBeforeATLSCloseWriteRefusesIt(t *testing.T) {
+	c, _, _, g, _ := tlsPair(t)
+	c.Interrupt()
+	if err := c.CloseWrite(); !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("CloseWrite = %v, want ErrInterrupted", err)
+	}
+	select {
+	case <-g.entered:
+		t.Fatal("the TLS layer's CloseWrite was called after an Interrupt")
+	default:
+	}
+}
+
+func TestInterruptInsideATLSCloseWriteEndsItAtOnce(t *testing.T) {
+	c, _, raw, g, under := tlsPair(t)
+	type wres struct {
+		n   int
+		err error
+	}
+	writer := make(chan wres, 1)
+	go func() { n, err := c.Write(make([]byte, 8<<20)); writer <- wres{n, err} }()
+	// The writer is blocked when what it got through stops growing.
+	last := int64(-1)
+	testwait.For(t, "the writer to block on the peer that does not read", func() bool {
+		n := under.n.Load()
+		stuck := n > 0 && n == last
+		last = n
+		return stuck
+	})
+	cw := make(chan error, 1)
+	go func() { cw <- c.CloseWrite() }()
+	testwait.Closed(t, g.entered, "CloseWrite to get to the TLS layer")
+	start := time.Now()
+	c.Interrupt()
+	err, _ := testwait.Recv(t, cw, "CloseWrite to end")
+	// The stall that this guards against was 5 s: the bound is the point.
+	if d := time.Since(start); d > testwait.Scale(2*time.Second) {
+		t.Fatalf("CloseWrite ended %v after the Interrupt", d)
+	}
+	if !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("CloseWrite = %v, want ErrInterrupted", err)
+	}
+	if w, _ := testwait.Recv(t, writer, "the writer to end"); w.err == nil {
+		t.Fatal("the writer was not interrupted")
+	}
+	_ = c.Close()
+	if resetsAfterFIN {
+		testwait.For(t, "the far side to see the reset", func() bool { return tcpState(t, raw) == tcpClose })
+	}
+}
+
+func TestATLSCloseWriteThatReturnedNilDeliversEverythingBeforeAnInterrupt(t *testing.T) {
+	c, far, _, _, _ := tlsPair(t)
+	want := make([]byte, 1000)
+	if _, err := c.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	// Read to the close_notify before the Interrupt: a reset may drop what the far
+	// side has not read yet (Linux), and this checks what CloseWrite promised.
+	_ = far.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the connection
+	got, err := io.ReadAll(far)
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("the far side read %d of %d bytes, %v", len(got), len(want), err)
+	}
+	c.Interrupt()
+	if err := c.CloseWrite(); !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("CloseWrite after the Interrupt = %v, want ErrInterrupted", err)
+	}
+}
