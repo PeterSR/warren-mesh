@@ -129,6 +129,10 @@ func Open(dir string, opts Options) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	// An install made before the mode was enforced has a wider directory.
+	if err := fsutil.TightenDir(dir); err != nil {
+		return nil, err
+	}
 	if opts.Schema != 0 {
 		found := false
 		for i, m := range opts.Migrations {
@@ -151,6 +155,13 @@ func Open(dir string, opts Options) (*Store, error) {
 	s := &Store{dir: dir, opts: opts, lock: lock}
 	s.cleanSnapshotTemps()
 	if err := s.open(); err != nil {
+		s.teardown()
+		return nil, err
+	}
+	// The database holds secret ciphertexts and the object store. SQLite
+	// gives its -wal and -shm the mode of the database, so these are 0600
+	// from the start on a new store; this repairs one made with the umask's.
+	if err := fsutil.TightenFiles(dir); err != nil {
 		s.teardown()
 		return nil, err
 	}
@@ -183,6 +194,13 @@ func (s *Store) open() error {
 }
 
 func openDB(path string) (*sql.DB, error) {
+	// Create the file private before SQLite does: it creates the -wal and
+	// -shm with the database's mode.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
 	dsn := mainDSN(path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
