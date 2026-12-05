@@ -45,6 +45,22 @@ type rig struct {
 
 	incMu sync.Mutex
 	inc   func(*own.Conn, string, func()) // what Warren does with an incoming channel
+
+	dialMu sync.Mutex
+	dialed []net.Conn // connections a test opened or was handed and keeps open
+	over   bool       // the test ended: what arrives later is closed at once
+}
+
+// keep closes c when the test ends, or now if it has. Safe from any goroutine
+// (a server goroutine can hand over a channel after the test returned).
+func (r *rig) keep(c net.Conn) {
+	r.dialMu.Lock()
+	defer r.dialMu.Unlock()
+	if r.over {
+		c.Close()
+		return
+	}
+	r.dialed = append(r.dialed, c)
 }
 
 // setIncoming replaces what Warren does with an incoming channel. The
@@ -76,6 +92,7 @@ func newRigWith(t *testing.T, tune func(*Server)) *rig {
 			r.incMu.Lock()
 			f := r.inc
 			r.incMu.Unlock()
+			r.keep(c) // the handlers of these tests may never close what they are given
 			f(c, address, done)
 		},
 	})
@@ -85,6 +102,14 @@ func newRigWith(t *testing.T, tune func(*Server)) *rig {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	t.Cleanup(func() {
+		r.dialMu.Lock()
+		defer r.dialMu.Unlock()
+		r.over = true
+		for _, c := range r.dialed {
+			c.Close()
+		}
+	})
 	go r.s.Serve(ctx, ln)
 	r.c = &link.Client{Socket: sock, Self: link.Self{Name: "a", Address: "x"}, Net: tcpNet{}, BackoffMin: 10 * time.Millisecond}
 	pctx, pcancel := context.WithCancel(ctx)
@@ -163,6 +188,7 @@ func TestDownClosesChannels(t *testing.T) {
 	testwait.For(t, "the link client to be up", r.c.Up)
 	// An incoming channel through the plugin client.
 	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
 	go r.c.Incoming(context.Background(), b, "9.9.9.9:1", nil)
 	ch, _ := testwait.Recv(t, r.in, "the incoming channel")
 	go func() { a.Write([]byte("x")) }()
@@ -190,6 +216,7 @@ func TestUnprovenLimit(t *testing.T) {
 		if err != nil {
 			return 0, err
 		}
+		r.keep(c)
 		req, _ := http.NewRequest("POST", "http://warren/v1/link/channels", nil)
 		_, _, err = upgrade.Dial(c, req, "warren-channel")
 		var e *upgrade.Error
@@ -215,6 +242,7 @@ func (r *rig) channelFrom(address string) int {
 	if err != nil {
 		return 0
 	}
+	r.keep(c)
 	req, _ := http.NewRequest("POST", "http://warren/v1/link/channels", nil)
 	req.Header.Set("X-Warren-Link-Address", address)
 	_, _, err = upgrade.Dial(c, req, "warren-channel")

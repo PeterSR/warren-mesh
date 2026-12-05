@@ -242,20 +242,24 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 		req.Header.Set("X-Warren-Protocol", protocol)
 	}
 	// Only ctx bounds the open (d is 0), as it always has.
-	var resp *http.Response
+	// The refusals are mapped inside the step, so that a cancel that lands
+	// as the answer arrives is still decided by Step, which returns ctx.Err()
+	// (a timeout to retry), not a refusal that Redial would take as final.
 	err = oc.Step(ctx, 0, func() error {
-		var err error
-		resp, err = upgrade.DialConn(oc, req, "warren-stream")
+		resp, err := upgrade.DialConn(oc, req, "warren-stream")
+		if err == nil {
+			return nil
+		}
+		var ue *upgrade.Error
+		if errors.As(err, &ue) {
+			return &Error{Status: ue.Status, Code: ue.Code, Detail: ue.Detail}
+		}
+		if resp != nil && resp.StatusCode == http.StatusSwitchingProtocols {
+			return &Error{Status: resp.StatusCode, Code: "bad-upgrade", Detail: err.Error()}
+		}
 		return err
 	})
 	if err != nil {
-		var ue *upgrade.Error
-		if errors.As(err, &ue) {
-			return nil, &Error{Status: ue.Status, Code: ue.Code, Detail: ue.Detail}
-		}
-		if resp != nil && resp.StatusCode == http.StatusSwitchingProtocols {
-			return nil, &Error{Status: resp.StatusCode, Code: "bad-upgrade", Detail: err.Error()}
-		}
 		return nil, err
 	}
 	return oc.Keep(), nil
