@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )
@@ -25,7 +26,7 @@ func TestIdleIncomingChannelIsDroppedEarly(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				a.n.Incoming(a.ctx, server, "203.0.113.7:4000", nil)
+				a.n.Incoming(a.ctx, own.Wrap(server), "203.0.113.7:4000", nil)
 			}()
 			if handshake {
 				if _, _, err := authenticate(a.ctx, client, key(t), false); err != nil {
@@ -56,7 +57,7 @@ func TestPreauthSlotsComeBack(t *testing.T) {
 	for i := range clients {
 		client, server := net.Pipe()
 		clients[i] = client
-		go a.n.Incoming(a.ctx, server, "203.0.113.7:4000", nil)
+		go a.n.Incoming(a.ctx, own.Wrap(server), "203.0.113.7:4000", nil)
 	}
 	testwait.For(t, "every slot taken", func() bool { return len(a.n.preauth) == maxPreauth })
 	if _, err := b.n.Connect(b.ctx, h, "a", a.fp()); err == nil {

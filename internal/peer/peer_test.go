@@ -19,6 +19,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/hlc"
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
@@ -118,7 +119,7 @@ func (p *testNode) stop() {
 
 func (p *testNode) fp() string { return p.key.Fingerprint() }
 
-func (h *harness) Dial(ctx context.Context, address string) (net.Conn, error) {
+func (h *harness) Dial(ctx context.Context, address string) (*own.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -133,9 +134,9 @@ func (h *harness) Dial(ctx context.Context, address string) (net.Conn, error) {
 	h.mu.Unlock()
 	go func() {
 		defer p.wg.Done()
-		p.n.Incoming(p.ctx, server, "test-route", nil)
+		p.n.Incoming(p.ctx, own.Wrap(server), "test-route", nil)
 	}()
-	return client, nil
+	return own.Wrap(client), nil
 }
 
 func (p *testNode) join(sponsor *testNode) {

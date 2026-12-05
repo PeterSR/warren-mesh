@@ -28,6 +28,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/member"
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/peer"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
@@ -383,7 +384,7 @@ func (n *Node) AddLink(ctx context.Context, id, program, dir string, sections ..
 	ctx, stop := n.under(context.WithValue(ctx, linkCtx{}, [2]string{id, program}))
 	srv := linkapi.New(id, filepath.Join(dir, "dial.sock"), linkapi.Handlers{
 		Routes: func(rs []linkapi.Route) { n.setRoutes(id, rs) },
-		Incoming: func(c net.Conn, addr string, done func()) {
+		Incoming: func(c *own.Conn, addr string, done func()) {
 			if !n.spawn(func() { n.peer.Incoming(ctx, c, addr, done) }) {
 				done()
 				_ = c.Close()

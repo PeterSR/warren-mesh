@@ -21,6 +21,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/handover"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testfd"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
@@ -38,18 +39,18 @@ type rig struct {
 	s      *Server
 	c      *link.Client
 	routes chan []Route
-	in     chan net.Conn
+	in     chan *own.Conn
 	sock   string
 	cancel context.CancelFunc // stops the plugin
 
 	incMu sync.Mutex
-	inc   func(net.Conn, string, func()) // what Warren does with an incoming channel
+	inc   func(*own.Conn, string, func()) // what Warren does with an incoming channel
 }
 
 // setIncoming replaces what Warren does with an incoming channel. The
 // server is already serving, so the swap goes through a lock rather than
 // writing the server's Handlers.
-func (r *rig) setIncoming(f func(net.Conn, string, func())) {
+func (r *rig) setIncoming(f func(*own.Conn, string, func())) {
 	r.incMu.Lock()
 	r.inc = f
 	r.incMu.Unlock()
@@ -68,17 +69,17 @@ func newRigWith(t *testing.T, tune func(*Server)) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{routes: make(chan []Route, 16), in: make(chan net.Conn, 16), sock: sock}
+	r := &rig{routes: make(chan []Route, 16), in: make(chan *own.Conn, 16), sock: sock}
 	r.s = New("tcp", filepath.Join(dir, "dial.sock"), Handlers{
 		Routes: func(rs []Route) { r.routes <- rs },
-		Incoming: func(c net.Conn, address string, done func()) {
+		Incoming: func(c *own.Conn, address string, done func()) {
 			r.incMu.Lock()
 			f := r.inc
 			r.incMu.Unlock()
 			f(c, address, done)
 		},
 	})
-	r.inc = func(c net.Conn, _ string, done func()) { done(); r.in <- c }
+	r.inc = func(c *own.Conn, _ string, done func()) { done(); r.in <- c }
 	if tune != nil {
 		tune(r.s)
 	}
@@ -183,7 +184,7 @@ func TestDownClosesChannels(t *testing.T) {
 func TestUnprovenLimit(t *testing.T) {
 	r := newRig(t)
 	r.wantRoutes(t, 0)
-	r.setIncoming(func(net.Conn, string, func()) {}) // never done
+	r.setIncoming(func(*own.Conn, string, func()) {}) // never done
 	hc := func() (int, error) {
 		c, err := net.Dial("unix", r.sock)
 		if err != nil {
@@ -236,7 +237,7 @@ type heldChannels struct {
 
 func holdChannels(r *rig) *heldChannels {
 	h := &heldChannels{from: map[string]int{}}
-	r.setIncoming(func(_ net.Conn, address string, done func()) {
+	r.setIncoming(func(_ *own.Conn, address string, done func()) {
 		h.mu.Lock()
 		h.dones = append(h.dones, done)
 		h.from[link.AddressGroup(address)]++
@@ -485,8 +486,8 @@ type linkclientBody struct{ Config, Shared json.RawMessage }
 
 // underlying is the connection a tracked channel wraps.
 func underlying(c net.Conn) net.Conn {
-	if tc, ok := c.(*trackedConn); ok {
-		c = tc.Conn
+	if oc, ok := c.(*own.Conn); ok {
+		c = oc.NetConn()
 	}
 	if u, ok := c.(interface{ Unwrap() net.Conn }); ok {
 		return u.Unwrap()
@@ -1153,7 +1154,7 @@ func TestCloseOfABlockingHandedOverSocket(t *testing.T) {
 	}
 	defer copyOf.Close()
 	copyOf.Fd() // os.File.Fd makes the shared file description blocking
-	tc := &trackedConn{Conn: warren, untrack: func() {}}
+	tc := own.Wrap(warren)
 	read := make(chan struct{})
 	go func() {
 		_, _ = tc.Read(make([]byte, 1))
@@ -1170,8 +1171,9 @@ func TestCloseOfABlockingHandedOverSocket(t *testing.T) {
 	testwait.Recv(t, read, "the blocked read to end")
 }
 
-// The link going down closes a channel whose socket was handed over, as it
-// closes one the plugin copies.
+// The link going down interrupts a channel whose socket was handed over, as
+// it does one the plugin copies: the far end sees the end, and the owner
+// closes.
 func TestDownClosesAHandedOverChannel(t *testing.T) {
 	r := newRig(t)
 	r.wantRoutes(t, 0)
@@ -1179,6 +1181,7 @@ func TestDownClosesAHandedOverChannel(t *testing.T) {
 	far, mine := tcpPairFor(t)
 	go r.c.Incoming(context.Background(), mine, "9.9.9.9:1", nil)
 	ch, _ := testwait.Recv(t, r.in, "the incoming channel")
+	defer ch.Close() // the link only interrupts: the owner closes
 	if _, ok := underlying(ch).(*net.TCPConn); !ok {
 		t.Fatalf("channel is a %T, want a handed over socket", underlying(ch))
 	}
@@ -1187,5 +1190,39 @@ func TestDownClosesAHandedOverChannel(t *testing.T) {
 	_ = far.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on the read, the close is what ends it
 	if _, err := far.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the remote end still open after the link went down: %v", err)
+	}
+}
+
+// A channel in handshake holds one of the link's slots and one of its
+// address's, and the lease gives both back, whether it is dropped or moved
+// to whoever finishes the handshake.
+func TestTakeSlotsLeaseReleasesBoth(t *testing.T) {
+	s := New("tcp", "d", Handlers{})
+	lease, refusal := s.takeSlots(context.Background(), "10.1.2.3")
+	if refusal != "" {
+		t.Fatal(refusal)
+	}
+	if s.unproven.Load() != 1 || len(s.addrs) != 1 {
+		t.Fatalf("held %d slots, %d addresses, want 1 and 1", s.unproven.Load(), len(s.addrs))
+	}
+	lease.Drop()
+	lease.Drop()
+	if s.unproven.Load() != 0 || len(s.addrs) != 0 {
+		t.Fatalf("after Drop: %d slots, %d addresses", s.unproven.Load(), len(s.addrs))
+	}
+	lease, _ = s.takeSlots(context.Background(), "10.1.2.3")
+	done := lease.Move()
+	lease.Drop() // moved: nothing left to drop
+	if s.unproven.Load() != 1 {
+		t.Fatalf("a moved lease released early: %d", s.unproven.Load())
+	}
+	done()
+	done()
+	if s.unproven.Load() != 0 || len(s.addrs) != 0 {
+		t.Fatalf("after done: %d slots, %d addresses", s.unproven.Load(), len(s.addrs))
+	}
+	s.unproven.Store(MaxUnproven)
+	if l, refusal := s.takeSlots(context.Background(), "10.1.2.3"); l != nil || refusal == "" || len(s.addrs) != 0 {
+		t.Fatalf("a full link took a channel: %v %q (%d addresses)", l, refusal, len(s.addrs))
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/member"
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
@@ -22,7 +23,7 @@ import (
 
 // Incoming bridges linkapi.Handlers.Incoming to the peer protocol. The
 // context belongs to the link lifetime and past releases its pre-auth slot.
-func (n *Node) Incoming(ctx context.Context, raw net.Conn, address string, past func()) {
+func (n *Node) Incoming(ctx context.Context, raw *own.Conn, address string, past func()) {
 	select {
 	case n.preauth <- struct{}{}:
 	default:

@@ -15,6 +15,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/h2c"
 	"github.com/warren-mesh/warren-mesh/internal/linkapi"
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
@@ -22,7 +23,8 @@ import (
 
 // Link is the dialing part of the link contract.
 type Link interface {
-	Dial(context.Context, string) (net.Conn, error)
+	// Dial returns a channel that the caller owns.
+	Dial(context.Context, string) (*own.Conn, error)
 }
 
 var _ Link = (*linkapi.Server)(nil)
