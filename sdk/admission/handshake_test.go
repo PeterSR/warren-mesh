@@ -85,7 +85,11 @@ func TestHandshakeRefusalCloses(t *testing.T) {
 	sock := hub(t, func(c net.Conn) {
 		readHead(c)
 		_, _ = c.Write([]byte("HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\nno"))
-		_, err := c.Read(make([]byte, 1))
+		// The plugin's body may still be on its way; the close ends the reads.
+		var err error
+		for err == nil {
+			_, err = c.Read(make([]byte, 64))
+		}
 		eof <- err
 	})
 	if _, _, err := handshake(context.Background(), sock, []byte("{}")); err == nil {
