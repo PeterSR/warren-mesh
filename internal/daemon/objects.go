@@ -139,8 +139,14 @@ func (d *Daemon) stagedRows() (out, stale []object.Object, err error) {
 	for key, raw := range rows {
 		var o object.Object
 		if err := json.Unmarshal([]byte(raw), &o); err != nil {
-			return nil, nil, fmt.Errorf("staged object: %w", err)
+			// One unreadable row must not stop the others: it is skipped,
+			// kept for the operator to see, and said once per distinct fault.
+			if prev, _ := d.stagedBad.Swap(key, err.Error()); prev != err.Error() {
+				d.log.Warn("staged row is unreadable and skipped", "row", key, "err", err)
+			}
+			continue
 		}
+		d.stagedBad.Delete(key)
 		if base, ok := bases[key]; ok && d.node.Mesh() != "" {
 			cur, err := d.committedDigest(o.Kind, o.Metadata.Name)
 			if err != nil {
@@ -234,6 +240,7 @@ func (d *Daemon) flushStaged() error {
 		if err := d.unstage(o.Kind, o.Metadata.Name); err != nil {
 			return err
 		}
+		d.log.Info("dropped a staged change superseded by a newer commit", "object", o.Kind+"/"+o.Metadata.Name)
 	}
 	for _, o := range objs {
 		id := o.Kind + "/" + o.Metadata.Name

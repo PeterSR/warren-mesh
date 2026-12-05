@@ -267,3 +267,44 @@ func TestLoopDropsLoneStaleRow(t *testing.T) {
 		t.Fatalf("the newer commit was overridden: %v %v", v, err)
 	}
 }
+
+// One unreadable staged row beside a stale row and a live one: the stale row
+// is dropped, the live one is committed, and the bad one is skipped and kept.
+func TestPoisonedStagedRowDoesNotStopTheOthers(t *testing.T) {
+	d := start(t, tmp(t))
+	if err := d.node.Init("laptop"); err != nil {
+		t.Fatal(err)
+	}
+	d.joined()
+	apply(t, d, prog("stale", "/bin/one"))
+	if err := d.stage(object.Object{APIVersion: object.GroupWarren, Kind: object.KindProgram, Spec: []byte(`{"path":"/bin/staged"}`),
+		Metadata: object.Metadata{Name: "stale"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	newer := object.Object{APIVersion: object.GroupWarren, Kind: object.KindProgram, Spec: []byte(`{"path":"/bin/newer"}`),
+		Metadata: object.Metadata{Name: "stale", Scope: d.node.Self()}}
+	if _, err := d.node.Engine().Publish(newer, false); err != nil {
+		t.Fatal(err)
+	}
+	poison := stagedPrefix + object.KindProgram + "/poison"
+	if _, err := d.node.Store().Commit(&store.Mutation{Meta: map[string]string{poison: "{not json"}}); err != nil {
+		t.Fatal(err)
+	}
+	live := object.Object{APIVersion: object.GroupWarren, Kind: object.KindExternalProgram, Spec: []byte(`{}`), Metadata: object.Metadata{Name: "live"}}
+	if err := d.stage(live, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.flushStaged(); err != nil {
+		t.Fatalf("a bad row stopped the flush: %v", err)
+	}
+	if _, err := d.committed(object.KindExternalProgram, "live"); err != nil {
+		t.Fatalf("the live row was not committed: %v", err)
+	}
+	rows, err := d.node.Store().MetaByPrefix(stagedPrefix)
+	if err != nil || len(rows) != 1 || rows[object.KindProgram+"/poison"] == "" {
+		t.Fatalf("expected only the poisoned row to remain: %v %v", rows, err)
+	}
+	if _, err := d.staged(); err != nil {
+		t.Fatalf("staged failed on a bad row: %v", err)
+	}
+}

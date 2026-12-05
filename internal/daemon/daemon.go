@@ -86,6 +86,8 @@ type Daemon struct {
 	afterCheck func()
 	// flushFailed is the last failure of each staged object (changeMu).
 	flushFailed map[string]string
+	// stagedBad is the last parse failure of each unreadable staged row.
+	stagedBad sync.Map
 	// afterCommit, for tests, runs after Apply's commits.
 	afterCommit func()
 
