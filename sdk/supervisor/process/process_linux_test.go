@@ -59,7 +59,8 @@ func TestMain(m *testing.M) {
 		// this group, and record its pid. A setsid-child program runs on
 		// until stopped; a group-child program exits at once.
 		child := exec.Command(os.Args[0])
-		child.Env = []string{testProgram + "=" + os.Getenv("CHILD_MODE"), "CHILD_PIDFILE=" + os.Getenv("CHILD_PIDFILE")}
+		child.Env = []string{testProgram + "=" + os.Getenv("CHILD_MODE"), "CHILD_PIDFILE=" + os.Getenv("CHILD_PIDFILE"),
+			"TRIGGER=" + os.Getenv("TRIGGER"), "GRANDCHILD_PIDFILE=" + os.Getenv("GRANDCHILD_PIDFILE")}
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
 		if os.Getenv(testProgram) == "setsid-child" {
 			child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -70,6 +71,36 @@ func TestMain(m *testing.M) {
 		fmt.Println("ready")
 		if os.Getenv(testProgram) == "group-child" {
 			os.Exit(0)
+		}
+		time.Sleep(time.Hour) // testwait:ok runs until the test stops it
+	case "burst-on-term":
+		// Writes a burst of lines when asked to stop, then ignores the rest.
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		signal.Ignore(syscall.SIGPIPE)
+		fmt.Println("ready")
+		<-term
+		for i := 0; i < 100; i++ {
+			fmt.Printf("burst-%03d\n", i)
+		}
+		time.Sleep(time.Hour) // testwait:ok ignores the stop until killed
+	case "spawner":
+		// A child that starts a grandchild in a session of its own once the
+		// trigger file exists, and records both pids.
+		_ = os.WriteFile(os.Getenv("CHILD_PIDFILE"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		fmt.Println("tick")
+		for {
+			if _, err := os.Stat(os.Getenv("TRIGGER")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond) // testwait:ok waits for the test's trigger
+		}
+		g := exec.Command(os.Args[0])
+		g.Env = []string{testProgram + "=ignores-term", "CHILD_PIDFILE=" + os.Getenv("GRANDCHILD_PIDFILE")}
+		g.Stdout, g.Stderr = os.Stdout, os.Stderr
+		g.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := g.Start(); err != nil {
+			os.Exit(2)
 		}
 		time.Sleep(time.Hour) // testwait:ok runs until the test stops it
 	case "ends-on-term", "ignores-term":
@@ -301,7 +332,12 @@ func TestLogHelperGetsNoSecretEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{secret, "API_TOKEN", "PLAIN=x"} {
+	// Neither the secrets nor the launch's token: the helper has a marker of
+	// its own, derived from the nonce.
+	if !strings.Contains(string(env), helperEnvName+"="+helperMarker(l.Nonce)) {
+		t.Errorf("the record-logs helper has no marker of its own: %q", env)
+	}
+	for _, v := range []string{secret, "API_TOKEN", "PLAIN=x", "WARREN_LAUNCH", l.Nonce} {
 		if strings.Contains(string(env), v) {
 			t.Errorf("the record-logs helper's environment holds %q", v)
 		}

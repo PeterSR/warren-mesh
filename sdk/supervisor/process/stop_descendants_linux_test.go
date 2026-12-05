@@ -18,6 +18,13 @@ import (
 // starts a child in childMode that has cleared its environment.
 func launchWithChild(t *testing.T, mode, childMode string) (*execBackend, supervisor.Launch, string) {
 	t.Helper()
+	return launchWithChildEnv(t, mode, childMode)
+}
+
+// launchWithChildEnv is launchWithChild; the child also gets the paths of a
+// trigger file and of a grandchild's pid file, in the state directory.
+func launchWithChildEnv(t *testing.T, mode, childMode string) (*execBackend, supervisor.Launch, string) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +37,8 @@ func launchWithChild(t *testing.T, mode, childMode string) (*execBackend, superv
 	pidFile := filepath.Join(state, "child.pid")
 	backend := New(supervisor.Seed{StateDir: state}).(*execBackend)
 	l := supervisor.Launch{Binary: bin, Mesh: "alpha", Program: "app", Instance: "i1", Nonce: supervisor.Nonce(),
-		Env: map[string]string{testProgram: mode, "CHILD_MODE": childMode, "CHILD_PIDFILE": pidFile},
+		Env: map[string]string{testProgram: mode, "CHILD_MODE": childMode, "CHILD_PIDFILE": pidFile,
+			"TRIGGER": filepath.Join(state, "trigger"), "GRANDCHILD_PIDFILE": filepath.Join(state, "grand.pid")},
 		Log: filepath.Join(state, "logs", "app", "i1.log")}
 	if err := backend.Start(context.Background(), l); err != nil {
 		t.Fatal(err)
@@ -55,8 +63,8 @@ func running(pid int) bool {
 	return len(state) > 0 && state[0] != "Z" && state[0] != "X"
 }
 
-// launchProcesses are the live processes that carry the launch's marker,
-// the record-logs helper among them.
+// launchProcesses are the live processes that carry the launch's marker, or
+// the record-logs helper's own.
 func launchProcesses(nonce string) []int {
 	var out []int
 	ents, _ := os.ReadDir("/proc")
@@ -66,7 +74,8 @@ func launchProcesses(nonce string) []int {
 			continue
 		}
 		env, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
-		if strings.Contains("\x00"+string(env), "\x00WARREN_LAUNCH="+nonce+"\x00") {
+		e := "\x00" + string(env)
+		if strings.Contains(e, "\x00WARREN_LAUNCH="+nonce+"\x00") || strings.Contains(e, "\x00"+helperEnvName+"="+helperMarker(nonce)+"\x00") {
 			out = append(out, pid)
 		}
 	}

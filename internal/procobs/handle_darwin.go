@@ -224,11 +224,16 @@ func Descendants(root int) ([]Member, error) {
 		children[ppid] = append(children[ppid], Member{PID: int(k.Proc.P_pid), Start: startOf(k)})
 	}
 	var out []Member
+	visited := map[int]bool{root: true}
 	queue := []int{root}
 	for len(queue) > 0 {
 		pid := queue[0]
 		queue = queue[1:]
 		for _, m := range children[pid] {
+			if visited[m.PID] {
+				continue
+			}
+			visited[m.PID] = true
 			out = append(out, m)
 			queue = append(queue, m.PID)
 		}

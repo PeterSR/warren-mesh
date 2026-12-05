@@ -34,6 +34,9 @@ type execBackend struct {
 	born   time.Time
 	stopAt map[string]time.Time
 	swept  bool
+	// logf, when set, receives what a stop notes: a descendant it cannot
+	// signal. The backend has no logger of its own yet.
+	logf func(format string, args ...any)
 }
 
 const helperWindow = 15 * time.Second
@@ -46,6 +49,12 @@ type processRecord struct {
 	Identity string
 	BootID   string `json:",omitempty"`
 	Since    time.Time
+	// HelperPID and HelperIdentity name the launch's record-logs helper, which
+	// the launch helper starts before it execs the program. A stop spares it
+	// when it kills the program's processes, so the lines still in the pipe
+	// are recorded. Both are empty in a record an earlier version wrote.
+	HelperPID      int    `json:",omitempty"`
+	HelperIdentity string `json:",omitempty"`
 }
 
 // New is the backend for the mesh of seed. Launch records live in
@@ -181,14 +190,27 @@ func launchProcess(args []string) error {
 		return err
 	}
 	boot, _ := procobs.BootID()
-	raw, err := json.Marshal(processRecord{PID: pid, Identity: identity, BootID: boot, Since: time.Now()})
-	if err != nil {
+	record := processRecord{PID: pid, Identity: identity, BootID: boot, Since: time.Now()}
+	write := func() error {
+		raw, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		return fsutil.WriteAtomic(base+".pid", raw, 0o600)
+	}
+	if err := write(); err != nil {
 		return err
 	}
-	if err := fsutil.WriteAtomic(base+".pid", raw, 0o600); err != nil {
-		return err
-	}
-	return ExecLogged(supervisor.Binary{Path: path, SHA256: digest}, args[3:])
+	// The launch lock is held until the exec, so no stop reads the record
+	// between this one and the one with the helper.
+	return execLogged(supervisor.Binary{Path: path, SHA256: digest}, args[3:], func(helper int) error {
+		id, err := procobs.Identity(helper)
+		if err != nil {
+			return nil // the helper is gone already: nothing to spare
+		}
+		record.HelperPID, record.HelperIdentity = helper, id
+		return write()
+	})
 }
 
 // Inspect finds the process of l, matching its full identity. The verdict
@@ -361,7 +383,7 @@ func (b *execBackend) Stop(ctx context.Context, l supervisor.Launch, grace time.
 	// signalled alone through its handle, and waited for after the leader
 	// has gone. What is left in the launch's group at the end is ended by
 	// finishStop, which checks each one.
-	tracked := newTracker(base)
+	tracked := newTracker(base, b.logf)
 	defer tracked.close()
 	tracked.scan()
 	signal := func(sig syscall.Signal) error {
@@ -374,6 +396,16 @@ func (b *execBackend) Stop(ctx context.Context, l supervisor.Launch, grace time.
 		default:
 			defer h.Close()
 			leads = true
+			if sig == syscall.SIGKILL {
+				// The record-logs helper is spared: it ends at the end of the
+				// pipe, once the writers are gone (see stopOrphanGroup).
+				if record, ok, err := readRecord(base); err == nil && ok {
+					if err := killGroup(record); err != nil {
+						return fmt.Errorf("pid %d: %w", h.PID(), err)
+					}
+					break
+				}
+			}
 			if err := h.SignalGroup(sig); err != nil && !errors.Is(err, procobs.ErrGone) {
 				return fmt.Errorf("pid %d: %w", h.PID(), err)
 			}
@@ -401,7 +433,7 @@ func (b *execBackend) Stop(ctx context.Context, l supervisor.Launch, grace time.
 		if err != nil {
 			return err
 		}
-		if proc.Running && time.Since(lastScan) >= scanEvery {
+		if time.Since(lastScan) >= scanEvery {
 			tracked.scan()
 			lastScan = time.Now()
 		}
@@ -420,32 +452,57 @@ const scanEvery = 100 * time.Millisecond
 type tracker struct {
 	base    string
 	members map[int]*procobs.Handle
+	// dropped are the members that cannot be signalled (a child that changed
+	// uid, say): they are no longer waited for, and not taken up again.
+	dropped map[int]string
+	logf    func(format string, args ...any)
 }
 
-func newTracker(base string) *tracker {
-	return &tracker{base: base, members: map[int]*procobs.Handle{}}
+func newTracker(base string, logf func(string, ...any)) *tracker {
+	return &tracker{base: base, members: map[int]*procobs.Handle{}, dropped: map[int]string{}, logf: logf}
 }
 
-// scan adds the descendants of the launch's process. They are only the
-// launch's while that process is the one recorded: its handle is held across
-// the listing, and a listing made after it exited is dropped.
+// scan adds the descendants of the launch's process and of each remembered
+// one, so a child that left the group and forked after the launch's process
+// ended is found too. A listing is only the launch's while its root is the
+// process meant: the root's handle is held across the listing, and a listing
+// made after the root exited is dropped. The record-logs helper is not
+// remembered: a stop ends it last (drainHelper).
 func (t *tracker) scan() {
-	leader, err := openRecord(t.base)
-	if err != nil {
-		return
-	}
-	defer leader.Close()
-	found, err := procobs.Descendants(leader.PID())
-	if err != nil || leader.Exited() {
-		return
-	}
-	for _, m := range found {
-		if t.members[m.PID] != nil {
-			continue
+	var helper *procobs.Handle
+	if record, ok, _ := readRecord(t.base); ok && record.HelperPID != 0 {
+		if h, err := procobs.Open(record.HelperPID, record.HelperIdentity); err == nil {
+			helper = h
+			defer h.Close()
 		}
-		if h, err := procobs.Open(m.PID, m.Start); err == nil {
-			t.members[m.PID] = h
+	}
+	list := func(root *procobs.Handle) {
+		found, err := procobs.Descendants(root.PID())
+		if err != nil || root.Exited() {
+			return
 		}
+		for _, m := range found {
+			if t.members[m.PID] != nil || (t.dropped[m.PID] != "" && t.dropped[m.PID] == m.Start) {
+				continue
+			}
+			if helper != nil && m.PID == helper.PID() && m.Start == helper.Start() {
+				continue
+			}
+			if h, err := procobs.Open(m.PID, m.Start); err == nil {
+				t.members[m.PID] = h
+			}
+		}
+	}
+	roots := make([]*procobs.Handle, 0, len(t.members)+1)
+	for _, h := range t.members {
+		roots = append(roots, h)
+	}
+	if leader, err := openRecord(t.base); err == nil {
+		defer leader.Close()
+		roots = append(roots, leader)
+	}
+	for _, h := range roots {
+		list(h)
 	}
 }
 
@@ -461,7 +518,8 @@ func (t *tracker) alive() bool {
 
 // signal sends sig to each remembered process that is alive. When the
 // launch's group was signalled (leads), the ones still in it were reached
-// already and are skipped, so a program is not sent a stop signal twice.
+// already and are skipped, so a program is not sent a stop signal twice. One
+// that may not be signalled is dropped, so a stop does not wait for it.
 func (t *tracker) signal(sig syscall.Signal, leads bool) {
 	record, ok, err := readRecord(t.base)
 	for pid, h := range t.members {
@@ -470,7 +528,14 @@ func (t *tracker) signal(sig syscall.Signal, leads bool) {
 				continue
 			}
 		}
-		_ = h.Signal(sig)
+		if err := h.Signal(sig); errors.Is(err, syscall.EPERM) {
+			t.dropped[pid] = h.Start()
+			h.Close()
+			delete(t.members, pid)
+			if t.logf != nil {
+				t.logf("stop: pid %d of the launch cannot be signalled (%v), not waiting for it", pid, err)
+			}
+		}
 	}
 }
 
@@ -582,8 +647,8 @@ func (b *execBackend) sweep() {
 // markers) proves the group is still the launch's. The group is sent
 // SIGTERM, given until the time `until` to drain (the helper ends at the
 // end of its pipe once the writers are gone, after the last log lines), and
-// then killed, the helper and any writer that cleared its environment with
-// it.
+// then killed, any writer that cleared its environment with it. The helper
+// is killed last (drainHelper), after a moment to record what is in the pipe.
 func (b *execBackend) stopOrphanGroup(ctx context.Context, base string, l supervisor.Launch, until time.Time) error {
 	record, ok, err := readRecord(base)
 	if err != nil || !ok {
@@ -600,6 +665,10 @@ func (b *execBackend) stopOrphanGroup(ctx context.Context, base string, l superv
 				continue
 			}
 			ours, err := h.HasEnv(launchEnv(l))
+			if err == nil && !ours {
+				// The record-logs helper holds its own marker, not the token.
+				ours, err = h.HasEnv(helperEnv(l))
+			}
 			h.Close()
 			if err == nil && ours {
 				// The group has a member, so its id cannot have been taken.
@@ -615,10 +684,10 @@ func (b *execBackend) stopOrphanGroup(ctx context.Context, base string, l superv
 			return err
 		}
 		if !time.Now().Before(until) {
-			if err := syscall.Kill(-record.PID, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
+			if err := killGroup(record); err != nil {
 				return err
 			}
-			return nil
+			return drainHelper(ctx, record)
 		}
 		if !termed {
 			termed = true
@@ -632,4 +701,71 @@ func (b *execBackend) stopOrphanGroup(ctx context.Context, base string, l superv
 		case <-time.After(15 * time.Millisecond):
 		}
 	}
+}
+
+// helperDrain is how long a stop gives the record-logs helper, once the
+// writers are killed, to read what is left in the pipe and end.
+const helperDrain = time.Second
+
+// killGroup sends SIGKILL to the launch's process group, the record-logs
+// helper excepted when the record names it (drainHelper ends it). Each
+// member is signalled through a handle after its group is checked again, so
+// a pid taken by another process meanwhile is not hit. Members that cannot
+// be signalled are skipped.
+func killGroup(record processRecord) error {
+	if record.HelperPID == 0 {
+		if err := syscall.Kill(-record.PID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return nil
+	}
+	pids, err := procobs.GroupMembers(record.PID)
+	if err != nil {
+		return err
+	}
+	for _, pid := range pids {
+		if pid == record.HelperPID {
+			if h, err := procobs.Open(pid, record.HelperIdentity); err == nil {
+				h.Close()
+				continue
+			}
+		}
+		h, err := procobs.Open(pid, "")
+		if err != nil {
+			continue
+		}
+		if g, err := syscall.Getpgid(pid); err == nil && g == record.PID {
+			if err := h.Signal(syscall.SIGKILL); err != nil && !errors.Is(err, procobs.ErrGone) && !errors.Is(err, syscall.EPERM) {
+				h.Close()
+				return err
+			}
+		}
+		h.Close()
+	}
+	return nil
+}
+
+// drainHelper gives the record-logs helper up to helperDrain to reach the
+// end of its pipe, then kills it.
+func drainHelper(ctx context.Context, record processRecord) error {
+	if record.HelperPID == 0 {
+		return nil
+	}
+	h, err := procobs.Open(record.HelperPID, record.HelperIdentity)
+	if err != nil {
+		return nil
+	}
+	defer h.Close()
+	end := time.Now().Add(helperDrain)
+	for !h.Exited() && time.Now().Before(end) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := h.Signal(syscall.SIGKILL); err != nil && !errors.Is(err, procobs.ErrGone) {
+		return err
+	}
+	return nil
 }
