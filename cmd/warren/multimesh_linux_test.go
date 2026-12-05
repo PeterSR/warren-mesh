@@ -298,8 +298,8 @@ func newHostEnv(t *testing.T) *hostEnv {
 	// leaves programs running when it stops (they are adopted by the next
 	// one), so every process started under these directories is killed then,
 	// and by the next run if this one was killed.
-	root := testproc.Dir(t, "", "multimesh-")
-	short := testproc.Dir(t, "", "multimesh-")
+	root := testproc.Dir(t, "", "m")
+	short := testproc.Dir(t, "", "m")
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	t.Cleanup(cancel)
 	e := &hostEnv{t: t, ctx: ctx, root: root, short: short, arch: runtime.GOOS + "/" + runtime.GOARCH}
