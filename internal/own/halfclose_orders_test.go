@@ -139,7 +139,7 @@ func (cfg tcpCfg) trial(t *testing.T, pick picker) bool {
 	// takes the data into the far side's buffer, and the writer would finish).
 	hasWriter := queued && kernelQueue
 	if hasWriter {
-		go func() { n, err := c.Write(make([]byte, 1<<16)); writer <- wr{n, err} }()
+		go func() { n, err := c.Write(zeros64k); writer <- wr{n, err} }()
 	}
 
 	sch := newSched(nil)
@@ -258,20 +258,22 @@ func (cfg tcpCfg) trial(t *testing.T, pick picker) bool {
 		}
 	}
 	_ = far.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the connection
-	got, err := io.ReadAll(far)
+	// Only how much arrived matters, so it is counted, not kept: a suite of
+	// thousands of trials would otherwise allocate gigabytes of garbage.
+	gotN, err := io.Copy(io.Discard, far)
 	// Delivered: everything that was acknowledged, and everything of a
 	// connection that was not reset.
 	promised := !queued || !expectReset
-	if promised && len(got) != written {
-		return fail("the far side read %d of %d bytes (%v); CloseWrite = %v", len(got), written, err, werr)
+	if promised && int(gotN) != written {
+		return fail("the far side read %d of %d bytes (%v); CloseWrite = %v", int(gotN), written, err, werr)
 	}
-	if !promised && len(got) > written {
+	if !promised && int(gotN) > written {
 		return fail("the far side read more than was written")
 	}
 	if !expectReset {
 		// Graceful: the stream ended with the FIN, and nothing reset it.
 		if err != nil {
-			return fail("the far side read %d bytes and then %v; CloseWrite = %v", len(got), err, werr)
+			return fail("the far side read %d bytes and then %v; CloseWrite = %v", int(gotN), err, werr)
 		}
 		if st := tcpState(t, far); st != tcpCloseWait {
 			return fail("the connection was not reset, but the far side is in state %d, not CLOSE_WAIT; CloseWrite = %v", st, werr)
@@ -285,7 +287,7 @@ func (cfg tcpCfg) trial(t *testing.T, pick picker) bool {
 		return true
 	}
 	if st := tcpState(t, far); st != tcpClose {
-		return fail("an Interrupt came first, but the far side was not reset (state %d, read %d of %d bytes, %v); CloseWrite = %v", st, len(got), written, err, werr)
+		return fail("an Interrupt came first, but the far side was not reset (state %d, read %d of %d bytes, %v); CloseWrite = %v", st, int(gotN), written, err, werr)
 	}
 	return true
 }

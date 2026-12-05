@@ -1,13 +1,16 @@
 package conntest
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -159,7 +162,7 @@ func (before state) wait(limit time.Duration) string {
 	for {
 		s, hard := before.leaks()
 		if s != "" && !hard {
-			runtime.GC()
+			collect()
 			s, _ = before.leaks()
 		}
 		if s == "" || !time.Now().Before(deadline) {
@@ -180,30 +183,110 @@ func warm() {
 	}
 }
 
-// Leaks is for TestMain: os.Exit(conntest.Leaks(m)). It turns the collector
-// off for the run (unless the heap nears 2 GiB, as a safety net), so that no
-// finalizer closes the socket of a connection that was dropped without a
-// close before the check can see it. It runs the tests and,
-// if they passed, fails the run when a descriptor is open that was not
-// before them, or a goroutine is running that was not and is not in the
-// allow-list above, after letting both settle for up to the scaled 5 s. A
-// descriptor leak is compared as a set, so a leak masked by an unrelated
-// close is still found. Descriptors are checked on Linux only; goroutines
-// everywhere. Packages whose tests run in parallel with the check's end
-// have none: the check runs after every test has returned.
-func Leaks(m *testing.M) int { return leaks(m.Run, os.Stderr, testwait.Scale(settle)) }
+// Leaks is for TestMain: os.Exit(conntest.Leaks(m)). The soundness of the
+// descriptor check rests on one fact: a connection that its owner dropped
+// without a close is unreachable, and the next collection runs its finalizer,
+// which closes the socket before the check can see it. So Leaks turns the
+// collector off for the run (SetGCPercent -1, with a memory limit of 2 GiB as
+// a safety net), and counts the collections that happened anyway. If a
+// collection ran that Leaks did not force itself (the limit was reached, or a
+// test called runtime.GC), the check was defeated, and Leaks fails the
+// package and says so: a weakened check is never silent. A package that
+// cannot stay under the limit has to allocate less, or use LeaksAllowingGC
+// with a reason.
+//
+// The developer's own settings win and weaken the check, with a note on
+// stderr and no failure: GOGC, GOMEMLIMIT, and a run of benchmarks (-bench),
+// whose timings should pay for the collector.
+//
+// It runs the tests and, if they passed, fails the run when a descriptor is
+// open that was not before them, or a goroutine is running that was not and
+// is not in the allow-list above, after letting both settle for up to the
+// scaled 5 s. A descriptor leak is compared as a set, so a leak masked by an
+// unrelated close is still found. Descriptors are checked on Linux only;
+// goroutines everywhere. Packages whose tests run in parallel with the
+// check's end have none: the check runs after every test has returned.
+func Leaks(m *testing.M) int {
+	return leaks(m.Run, os.Stderr, testwait.Scale(settle), leaksOptions{memLimit: 2 << 30})
+}
 
-func leaks(run func() int, stderr io.Writer, limit time.Duration) int {
-	defer debug.SetGCPercent(debug.SetGCPercent(-1))
-	defer debug.SetMemoryLimit(debug.SetMemoryLimit(2 << 30))
+// LeaksAllowingGC is Leaks for a package whose tests cannot run without a
+// collection (reason says why, and is printed when one ran). Collections run
+// finalizers, so a connection dropped without a close may go unseen: the
+// descriptor check is best effort there. Goroutines are checked as before.
+func LeaksAllowingGC(m *testing.M, reason string) int {
+	return leaks(m.Run, os.Stderr, testwait.Scale(settle), leaksOptions{memLimit: 2 << 30, allowGC: reason})
+}
+
+type leaksOptions struct {
+	memLimit int64
+	allowGC  string // why collections are allowed, or ""
+}
+
+// forced counts the collections that the leak check made itself.
+var forced atomic.Uint64
+
+// collect is runtime.GC for the leak check and the tests of it: it is not
+// taken for a collection that defeated the check.
+func collect() {
+	forced.Add(1)
+	runtime.GC()
+}
+
+// cycles is the number of collections the process has done.
+func cycles() uint64 {
+	s := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	metrics.Read(s)
+	if s[0].Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	return s[0].Value.Uint64()
+}
+
+// developerChoice says why the run is not Leaks' to tune, or "".
+func developerChoice() (why string) {
+	if !flag.Parsed() {
+		flag.Parse() // m.Run would; the benchmark flag is needed now
+	}
+	switch {
+	case os.Getenv("GOGC") != "":
+		return "GOGC is set"
+	case os.Getenv("GOMEMLIMIT") != "":
+		return "GOMEMLIMIT is set"
+	}
+	if f := flag.Lookup("test.bench"); f != nil && f.Value.String() != "" {
+		return "benchmarks are running"
+	}
+	return ""
+}
+
+func leaks(run func() int, stderr io.Writer, limit time.Duration, opt leaksOptions) int {
+	weak := developerChoice()
+	if weak == "" && opt.allowGC == "" {
+		defer debug.SetGCPercent(debug.SetGCPercent(-1))
+		defer debug.SetMemoryLimit(debug.SetMemoryLimit(opt.memLimit))
+	}
 	warm()
 	before := take()
+	startCycles, startForced := cycles(), forced.Load()
 	code := run()
 	if code != 0 {
 		return code
 	}
+	// What ran that this check did not force: the limit, or a test.
+	ran := cycles() - startCycles - (forced.Load() - startForced)
 	if s := before.wait(limit); s != "" {
 		fmt.Fprintf(stderr, "conntest: the tests passed, and left this behind:\n%s\n", s)
+		return 1
+	}
+	switch {
+	case ran == 0:
+	case weak != "":
+		fmt.Fprintf(stderr, "conntest: %d collections ran (%s): a connection dropped without a close may have been finalized before the check, so the descriptor check is best effort\n", ran, weak)
+	case opt.allowGC != "":
+		fmt.Fprintf(stderr, "conntest: %d collections ran, allowed because %s: the descriptor check is best effort\n", ran, opt.allowGC)
+	default:
+		fmt.Fprintf(stderr, "conntest: the leak check was defeated: %d collections ran during the tests that the check did not force (the heap reached its %d MiB limit, or a test called runtime.GC). A collection runs the finalizers, which close the sockets of connections that were dropped without a close, so a leak of that kind could have gone unseen. Allocate less in the tests (share big buffers), or use LeaksAllowingGC with a reason.\n", ran, opt.memLimit>>20)
 		return 1
 	}
 	return code

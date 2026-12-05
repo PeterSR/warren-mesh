@@ -8,7 +8,6 @@ import (
 	"os"
 	"runtime"
 	"runtime/pprof"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,8 +84,13 @@ func gid() uint64 {
 	var buf [64]byte
 	b := buf[:runtime.Stack(buf[:], false)]
 	b = bytes.TrimPrefix(b, []byte("goroutine "))
-	b = b[:bytes.IndexByte(b, ' ')]
-	n, _ := strconv.ParseUint(string(b), 10, 64)
+	var n uint64 // parsed by hand: this runs at every yield of every trial
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + uint64(c-'0')
+	}
 	return n
 }
 
@@ -146,6 +150,8 @@ func (s *sched) step(a *actor) {
 	// goroutine's first yield: both are waited for, so the new actor appears at
 	// a fixed place in the order whichever is quicker.
 	gotEvent, gotArrival := false, !expect
+	bound := time.NewTimer(10 * time.Second) // testwait:ok the safety net of the scheduler: a blocked actor ends the run with the order and the stacks
+	defer bound.Stop()
 	for !gotEvent || !gotArrival {
 		select {
 		case e := <-s.events:
@@ -163,7 +169,7 @@ func (s *sched) step(a *actor) {
 			g.name = fmt.Sprintf("go#%d", len(s.actors))
 			s.actors = append(s.actors, g)
 			gotArrival = true
-		case <-time.After(10 * time.Second): // testwait:ok the safety net of the scheduler: a blocked actor ends the run with the order and the stacks
+		case <-bound.C:
 			s.die("%s blocked after %s (started a goroutine: %v)", a.name, a.at, expect)
 		}
 	}

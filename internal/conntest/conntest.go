@@ -391,6 +391,12 @@ func interruptWakesBlockingRead(t testing.TB, p Pair) {
 	interruptEndsRead(t, p, mine)
 }
 
+// bigWrite is the 256 MiB that writeAsync writes: one buffer for the whole
+// run, made when first needed. A Write only reads it, so concurrent ones share
+// it, and no test allocates its own, which would be gigabytes of garbage in a
+// run that has the collector off (see Leaks).
+var bigWrite = sync.OnceValue(func() []byte { return make([]byte, 256<<20) })
+
 // writeAsync starts a Write of more than any socket buffers, to a far end
 // that does not read, and returns where its result arrives once it is
 // stuck. The caller is told when the Write is blocked, not merely started.
@@ -404,7 +410,7 @@ func writeAsyncMayEnd(t testing.TB, c net.Conn, mayEnd bool) <-chan result {
 	t.Helper()
 	ch := make(chan result, 1)
 	go func() {
-		n, err := c.Write(make([]byte, 256<<20))
+		n, err := c.Write(bigWrite())
 		ch <- result{n, err}
 	}()
 	testwait.For(t, "the Write to block", func() bool {

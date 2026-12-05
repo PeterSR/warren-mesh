@@ -36,7 +36,7 @@ jobs:
       - name: own primitives, and under every order of their racing events (owntest build)
         run: go test -race -count=1 -tags owntest ./internal/own/
       - name: the SDK's dial under a cancel at a named point (owntest build)
-        run: go test -race -count=1 -tags owntest -run 'TestDialCancelAsABareUpgradeArrives' ./sdk/client/
+        run: go test -race -count=1 -tags owntest -run 'TestDialCancelAsTheAnswerArrives' ./sdk/client/
 
   full:
     # Every test at full length, including the end-to-end meshes and the

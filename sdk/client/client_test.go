@@ -115,6 +115,12 @@ func TestTwoServicesTalkAcrossNodes(t *testing.T) {
 
 // fake serves handler on a component dir's service.sock, like Warren would.
 func fake(t *testing.T, h http.Handler) *client.Client {
+	c, _ := fakeAt(t, h)
+	return c
+}
+
+// fakeAt is fake that also says the path of the service.sock it serves.
+func fakeAt(t *testing.T, h http.Handler) (*client.Client, string) {
 	dir, _ := os.MkdirTemp("", "wf") // under TMPDIR, which is kept short for the socket path limit
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	ln, err := net.Listen("unix", filepath.Join(dir, "service.sock"))
@@ -125,7 +131,7 @@ func fake(t *testing.T, h http.Handler) *client.Client {
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	c, _ := client.New(dir)
-	return c
+	return c, filepath.Join(dir, "service.sock")
 }
 
 func TestPresentReturnsA4xx(t *testing.T) {
@@ -250,7 +256,13 @@ func TestRedial(t *testing.T) {
 // connection goes to far, for the test to look at (and close); with
 // closeAfter the server closes it right after its write.
 func hijacked(t *testing.T, answer string, far chan<- net.Conn, closeAfter bool) *client.Client {
-	return fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	c, _ := hijackedAt(t, answer, far, closeAfter)
+	return c
+}
+
+// hijackedAt is hijacked that also says the path of the service socket.
+func hijackedAt(t *testing.T, answer string, far chan<- net.Conn, closeAfter bool) (*client.Client, string) {
+	return fakeAt(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hj, _, err := http.NewResponseController(w).Hijack()
 		if err != nil {
 			return
