@@ -3,10 +3,7 @@
 // built from this repository reports it in its handshakes.
 package version
 
-import (
-	"runtime/debug"
-	"strings"
-)
+import "runtime/debug"
 
 // Release is the release this source is, or is working towards (semver
 // MAJOR.MINOR.PATCH, never a pre-release). The peer protocols and plugin
@@ -37,13 +34,13 @@ var Version = compose(Release, channel, prerelease, debug.ReadBuildInfo)
 // Published is the release whose presets and bundles a named preset is
 // fetched from: this binary's release, or for a development build the
 // release it works towards (which may not be published yet).
-var Published = published(Release, Version)
+var Published = published(Release, Version, channel)
 
-func published(release, version string) string {
-	if strings.Contains(version, "-dev") {
-		return release
+func published(release, version, channel string) string {
+	if channel == "release" {
+		return version
 	}
-	return version
+	return release
 }
 
 func compose(release, channel, pre string, read func() (*debug.BuildInfo, bool)) string {

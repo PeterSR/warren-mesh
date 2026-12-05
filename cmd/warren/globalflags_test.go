@@ -11,45 +11,52 @@ import (
 	"testing"
 )
 
-func TestHoistGlobalFlags(t *testing.T) {
-	for _, c := range []struct{ in, want []string }{
-		{[]string{"status"}, []string{"status"}},
-		{[]string{"status", "--mesh", "x"}, []string{"status", "--mesh", "x"}},
-		{[]string{"--mesh", "x", "status"}, []string{"status", "--mesh", "x"}},
-		{[]string{"--mesh=x", "-node", "n", "peers", "list"}, []string{"peers", "list", "--mesh=x", "-node", "n"}},
-		{[]string{"--state-dir", "/s", "--runtime-dir=/r", "logs", "-f", "web"}, []string{"logs", "-f", "web", "--state-dir", "/s", "--runtime-dir=/r"}},
-		{[]string{"--help"}, []string{"--help"}},
-		{[]string{"--mesh", "x"}, []string{"--mesh", "x"}},
-		{[]string{"--mesh", "x", "--debug", "status"}, []string{"status", "--mesh", "x", "--debug"}},
-		{[]string{"--mesh", "a", "status", "--mesh", "a"}, []string{"status", "--mesh", "a", "--mesh", "a"}},
+func TestSplitGlobalFlags(t *testing.T) {
+	for _, c := range []struct{ in, rest, lead []string }{
+		{[]string{"status"}, []string{"status"}, nil},
+		{[]string{"status", "--mesh", "x"}, []string{"status", "--mesh", "x"}, nil},
+		{[]string{"--mesh", "x", "status"}, []string{"status"}, []string{"--mesh", "x"}},
+		{[]string{"--mesh=x", "-node", "n", "peers", "list"}, []string{"peers", "list"}, []string{"--mesh=x", "-node", "n"}},
+		{[]string{"--state-dir", "/s", "--runtime-dir=/r", "logs", "-f", "web"}, []string{"logs", "-f", "web"}, []string{"--state-dir", "/s", "--runtime-dir=/r"}},
+		{[]string{"--help"}, []string{"--help"}, nil},
+		{[]string{"--debug", "--help"}, []string{"--help"}, nil},
+		{[]string{"--mesh", "x", "-h"}, []string{"-h"}, nil},
+		{[]string{"--mesh", "x"}, []string{"--mesh", "x"}, nil},
+		{[]string{"--mesh", "x", "--debug", "status"}, []string{"status"}, []string{"--mesh", "x", "--debug"}},
+		{[]string{"--mesh", "a", "status", "--mesh", "a"}, []string{"status", "--mesh", "a"}, []string{"--mesh", "a"}},
+		{[]string{"--mesh", "x", "apply", "-f"}, []string{"apply", "-f"}, []string{"--mesh", "x"}},
 	} {
-		if got, err := hoistGlobalFlags(c.in); err != nil || !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%v: got %v (%v), want %v", c.in, got, err, c.want)
+		rest, lead, err := splitGlobalFlags(c.in)
+		if err != nil || !reflect.DeepEqual(rest, c.rest) || !reflect.DeepEqual(lead, c.lead) {
+			t.Errorf("%v: got %v %v (%v), want %v %v", c.in, rest, lead, err, c.rest, c.lead)
 		}
 	}
 }
 
-// The mesh flag works before the command as it does after it.
-func TestHoistGlobalFlagsErrors(t *testing.T) {
+func TestSplitGlobalFlagsErrors(t *testing.T) {
 	for _, in := range [][]string{
 		{"--mesh"},
 		{"--bogus", "status"},
 		{"--mesh", "a", "status", "--mesh", "b"},
 		{"--mesh=a", "status", "--mesh", "b"},
+		{"--mesh", "a", "--mesh", "b", "status"},
+		{"--debug", "status", "--debug=false"},
+		{"--debug", "--debug=false", "status"},
 	} {
-		if got, err := hoistGlobalFlags(in); err == nil {
-			t.Errorf("%v: no error, got %v", in, got)
+		if rest, lead, err := splitGlobalFlags(in); err == nil {
+			t.Errorf("%v: no error, got %v %v", in, rest, lead)
 		}
 	}
 }
 
+// The mesh flag works before the command as it does after it.
 func TestMeshFlagBeforeCommand(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "warren")
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
 	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
-		t.Skipf("cannot build the command: %v\n%s", err, out)
+		t.Fatalf("cannot build the command: %v\n%s", err, out)
 	}
 	empty := t.TempDir()
 	run := func(args ...string) string {
@@ -59,6 +66,9 @@ func TestMeshFlagBeforeCommand(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = &out, &out
 		_ = cmd.Run()
 		return out.String()
+	}
+	if out := run("--mesh", "x", "apply", "-f"); !strings.Contains(out, "needs an argument") {
+		t.Fatalf("a missing -f value was not reported (the mesh flag swallowed?): %q", out)
 	}
 	after := run("status", "--mesh", "Bad_Name")
 	before := run("--mesh", "Bad_Name", "status")

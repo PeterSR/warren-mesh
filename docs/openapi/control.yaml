@@ -298,7 +298,7 @@ paths:
                   - {link: ts, name: server, address: "100.64.0.11:7778", member: server, status: up}
                 supervisor: systemd
                 programs:
-                  - {name: bench, state: running, since: "2026-12-01T20:00:00Z", supervisor: systemd, instance: i1, pid: 4242, enabled: true, instances: [], roles: ["service:bench"]}
+                  - {name: bench, state: running, since: "2026-12-01T20:00:00Z", supervisor: systemd, instance: i1, pid: 4242, enabled: true, instances: [{program: bench, instance: i1, state: running, current: true, pid: 4242, since: "2026-12-01T20:00:00Z"}], roles: ["service:bench"]}
                 generation: 7
                 staged: 0
                 staleBy: []

@@ -18,7 +18,7 @@ func TestHelpWithoutAMesh(t *testing.T) {
 		exe += ".exe"
 	}
 	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
-		t.Skipf("cannot build the command: %v\n%s", err, out)
+		t.Fatalf("cannot build the command: %v\n%s", err, out)
 	}
 	empty := t.TempDir()
 	for _, arg := range []string{"--help", "-h", "help"} {

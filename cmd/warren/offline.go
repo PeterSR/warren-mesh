@@ -94,38 +94,50 @@ func buildBundle(f offlineFlags, dir string) (out, hash string, b *bundle.Bundle
 	if err != nil {
 		return "", "", nil, err
 	}
-	// Verify a temporary copy first: a bundle that is refused is neither
-	// left at out nor stored.
+	// Verify and sign a temporary copy first: a bundle that is refused, or
+	// signed with a bad key, is neither left at out nor stored.
 	sum := sha256.Sum256(buf.Bytes())
-	tmp := out + ".partial"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+	tf, err := os.CreateTemp(filepath.Dir(out), filepath.Base(out)+".partial-*")
+	if err != nil {
+		return "", "", nil, err
+	}
+	tmp := tf.Name()
+	defer os.Remove(tmp) // gone after the rename
+	_, werr := tf.Write(buf.Bytes())
+	if cerr := tf.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return "", "", nil, werr
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil {
 		return "", "", nil, err
 	}
 	b, err = bundle.Read(tmp, bundle.Options{SHA256: hex.EncodeToString(sum[:]), Trust: trust})
 	if err != nil {
-		os.Remove(tmp)
 		return "", "", nil, err
 	}
-	if err := os.Rename(tmp, out); err != nil {
-		os.Remove(tmp)
-		return "", "", nil, err
-	}
-	hash, _, err = f.store.PutFile(out)
-	if err != nil {
-		return "", "", nil, err
-	}
+	var sig []byte
 	if f.key != "" {
 		priv, err := os.ReadFile(f.key)
 		if err != nil {
 			return "", "", nil, err
 		}
-		sig, err := bundle.SignArchive(out, priv)
-		if err != nil {
+		if sig, err = bundle.SignArchive(tmp, priv); err != nil {
 			return "", "", nil, err
 		}
+	}
+	if err := os.Rename(tmp, out); err != nil {
+		return "", "", nil, err
+	}
+	if sig != nil {
 		if err := os.WriteFile(out+".minisig", sig, 0644); err != nil {
 			return "", "", nil, err
 		}
+	}
+	hash, _, err = f.store.PutFile(out)
+	if err != nil {
+		return "", "", nil, err
 	}
 	return out, hash, b, nil
 }
@@ -174,7 +186,7 @@ func offline(cmd string, pos []string, f offlineFlags) bool {
 		if len(pos) == 0 && f.want.Name != "" && f.want.Platform != "" && f.artifacts != "" && f.key != "" {
 			v := f.want.Version
 			if v == "" {
-				v = version.Published
+				v = version.Version
 			}
 			yaml, err := preset.Build(f.want.Name, f.want.Platform, v, f.artifacts)
 			if err != nil {

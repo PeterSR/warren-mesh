@@ -47,8 +47,8 @@ func TestBundleHonoursTrustKey(t *testing.T) {
 	if _, err := os.Lstat(refused.out); !os.IsNotExist(err) {
 		t.Fatalf("the refused archive was written: %v", err)
 	}
-	if _, err := os.Lstat(refused.out + ".partial"); !os.IsNotExist(err) {
-		t.Fatalf("the partial archive stayed: %v", err)
+	if ents, _ := os.ReadDir(filepath.Dir(refused.out)); len(ents) != 0 {
+		t.Fatalf("files left beside the refused bundle: %v", ents)
 	}
 	if ents, _ := os.ReadDir(refused.store.Dir); len(ents) != 0 {
 		t.Fatalf("a refused bundle was stored: %v", ents)
@@ -68,4 +68,29 @@ func lib(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// A key that cannot sign leaves nothing stored or written.
+func TestBundleBadKeyLeavesNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "preset")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "warren.yaml"), []byte("kind: Bundle\nformat: 1\nname: bench\nversion: 1.2.0\nplatform: linux/amd64\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := offlineFlags{out: filepath.Join(t.TempDir(), "b.tar.gz"), store: &artifact.Store{Dir: lib(t)}}
+	f.key = filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(f.key, []byte("not a key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := buildBundle(f, dir); err == nil {
+		t.Fatal("a bad key signed a bundle")
+	}
+	if ents, _ := os.ReadDir(filepath.Dir(f.out)); len(ents) != 0 {
+		t.Fatalf("files left after a bad key: %v", ents)
+	}
+	if ents, _ := os.ReadDir(f.store.Dir); len(ents) != 0 {
+		t.Fatalf("an archive was stored: %v", ents)
+	}
 }

@@ -21,7 +21,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel=release -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }} -X github.com/warren-mesh/warren-mesh/internal/bundle.trustedReleaseKeys={{ .Env.WARREN_RELEASE_KEYS }}
+      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }} -X github.com/warren-mesh/warren-mesh/internal/bundle.trustedReleaseKeys={{ .Env.WARREN_RELEASE_KEYS }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-exec
     main: ./cmd/warren-exec
@@ -33,7 +33,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel=release -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
+      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-systemd
     main: ./cmd/warren-systemd
@@ -45,7 +45,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel=release -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
+      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-link-tcp
     main: ./cmd/warren-link-tcp
@@ -57,7 +57,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel=release -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
+      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-link-ssh
     main: ./cmd/warren-link-ssh
@@ -69,7 +69,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel=release -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
+      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-tailscale
     main: ./cmd/warren-tailscale
@@ -81,7 +81,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel=release -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
+      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-update
     main: ./cmd/warren-update
@@ -93,7 +93,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel=release -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
+      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:

@@ -15,6 +15,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `process.Handle` in the supervisor SDK, a handle on one process that never refers to another that took its pid.
 - A link plugin built on `sdk/link` hands Warren the TCP connection of each channel (`X-Warren-Hand-Over`) instead of copying every byte between it and Warren, which saves about a quarter of Warren's CPU per byte on a one-CPU machine and nearly doubles stream throughput on a multi-core one. The socket moves in a fixed exchange after the HTTP message that confirms it (Warren asks with one byte, the plugin answers with one byte that carries the socket, Warren acknowledges), and a descriptor attached to anything else is discarded. A plugin or Warren of an older version, and the ssh link's dialed channels, keep copying ([link API](docs/link-api.md#handing-over-the-connection)).
 
+### Changed
+
+- Version strings: release builds report the tag (for example `0.1.1`), and every other build reports a pre-release that sorts below it, such as `0.1.1-dev.g1a2b3c4` (`.dirty` for a modified tree). Snapshot and other non-release builds report a development version too. A development build looks named presets up in the release it works towards and says so when that is not published; set `WARREN_PRESET_DIR` or pass a preset file.
+
 ### Fixed
 
 - `warren-systemd` no longer runs `systemctl --user show` for every launch several times a second, which kept the user manager at 20 to 28% of a CPU on an idle node. It watches a running unit's main process through a handle and asks systemd only once that process has exited.
@@ -23,18 +27,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Opening a stream to another node no longer checks the peer certificate's signature a second time; the handshake has already checked it.
 - `warren burrow` shows why a link refused the target, such as the SSH link's `user@host` form, instead of "bootstrap probe did not return a platform". A link plugin refuses a target with `400 bad-target` and a reason; other probe failures are logged by the plugin and still answered without their text.
 - `warren preset keygen` never replaces an existing key file, and also writes the trust key (the `ed25519:` form) to `<file>.pub`, ready for `--trust-key` or a `trust.keys` file.
-
 - A program that logs while it shuts down is no longer killed by its own log pipe. A stop signals the program's whole process group or unit, which included the helper that records its output; the helper died first, so the program's next line raised SIGPIPE and ended it before it finished. `docker compose up` run as a Program left its containers running that way. The helper now ignores the stop signals and ends when the program closes its output.
-
 - Stopping or uninstalling a Program on the exec backend (`warren-exec`) also ends the children that left its process group or session, after the grace period. A child could keep running and logging after its Program was stopped and its binaries removed. The helper that records the output is spared while the program's processes are killed and then has up to a second to record what is left in the pipe; it carries its own marker, derived from the launch nonce by a one-way hash, not the launch token.
-
 - A change staged by `warren apply` before the node joined a mesh could be dropped when the store failed to read the committed version: the error was taken for "nothing committed" and a status or object listing then unstaged the change. The error is now reported and the change kept, and stale staged changes are removed only by the commit step, which the loop also runs when the only staged change is a stale one.
 - `warren --mesh NAME COMMAND` (and `--node`, `--runtime-dir`, `--state-dir`, `--debug`) work before the command as well as after it; a flag given in both places with different values is refused, and any other flag before the command says to put it after.
 - `warren bundle` on a signed core preset checks the result against the release keys and the command's `--trust-key`, as `bundle verify` does, instead of failing with "signature by no trusted key" after writing the archive. A refused bundle is no longer left in the output file or the artifact store.
 - The `instances` array of a program in the status is always present (empty for a stopped program), where it was left out; the OpenAPI `Program` schema now requires it.
-- Version strings: release builds report the tag (for example `0.1.1`), and every other build reports a pre-release that sorts below it, such as `0.1.1-dev.g1a2b3c4` (`.dirty` for a modified tree). A development build looks named presets up in the release it works towards and says so when that is not published; set `WARREN_PRESET_DIR` or pass a preset file.
 
 ### Security
+
 - A node's store (`warren.db` and its `-wal` and `-shm` files) is readable by its user only (0600), in a directory only its user can enter (0700), and an existing install is tightened when Warren opens it. It was 0644.
 - Text from other nodes, remote hosts and plugins can no longer print a forged extra line or reach the terminal unescaped: everything `warren` prints goes through one cleaning writer, `warren add --node` included, and `warren secret reveal` escapes control, bidi and format characters in its JSON. A single raw value (`secret reveal <s> <value>`) stays raw for a pipe and refuses a terminal unless `--raw` is given.
 - TLS session resumption between members is explicitly disabled: the member check relies on a full handshake on every channel.

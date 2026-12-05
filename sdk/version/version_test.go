@@ -68,3 +68,18 @@ func TestTestBuildIsDev(t *testing.T) {
 		t.Fatalf("a development build reports the release version %s", Version)
 	}
 }
+
+// Presets are looked up in the release a development build works towards, and
+// in the exact version of a release build, candidates included.
+func TestPublished(t *testing.T) {
+	for _, c := range []struct{ version, channel, want string }{
+		{"0.1.1-dev.g0123456", "dev", "0.1.1"},
+		{"0.1.1", "dev", "0.1.1"},
+		{"0.1.1", "release", "0.1.1"},
+		{"0.1.1-rc.1", "release", "0.1.1-rc.1"},
+	} {
+		if got := published("0.1.1", c.version, c.channel); got != c.want {
+			t.Errorf("%s (%s): %s, want %s", c.version, c.channel, got, c.want)
+		}
+	}
+}
