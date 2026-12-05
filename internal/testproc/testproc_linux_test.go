@@ -133,7 +133,7 @@ func TestSweepLeavesUnmarkedDirectories(t *testing.T) {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		old := time.Now().Add(-time.Hour)
+		old := time.Unix(1_000_000_000, 0)
 		if err := os.Chtimes(d, old, old); err != nil {
 			t.Fatal(err)
 		}
