@@ -390,8 +390,22 @@ func (e *Engine) park(v *object.Version, reason string) (Outcome, error) {
 // Authorize checks canonical signed evidence against the current local view,
 // then reports whether peer is active. Older proof cannot replace local state.
 func (e *Engine) Authorize(peer, mesh string, chain []object.Envelope) error {
+	_, err := e.AuthorizeAt(peer, mesh, chain)
+	return err
+}
+
+// AuthorizeAt is Authorize that also returns peer's incarnation as it stood
+// when the decision was made, under the same hold of the lock: storing a
+// proof for a member not learned yet is part of that decision, and the
+// incarnation it moves to is the one the answer is about.
+func (e *Engine) AuthorizeAt(peer, mesh string, chain []object.Envelope) (uint64, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	err := e.authorize(peer, mesh, chain)
+	return e.incarnation[peer], err
+}
+
+func (e *Engine) authorize(peer, mesh string, chain []object.Envelope) error {
 	if e.mesh == "" || mesh != e.mesh || peer == e.Self() || len(chain) > maxProof {
 		return ErrProof
 	}
