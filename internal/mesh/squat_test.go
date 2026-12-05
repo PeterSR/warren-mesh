@@ -279,12 +279,26 @@ func TestTrimLearnedProvenFlooderKeepsOthers(t *testing.T) {
 	}
 }
 
-// Two givers each under their share lose nothing.
+// Past the cap, a giver under its share loses nothing: the cut is the
+// bigger giver's alone.
 func TestTrimLearnedUnderShareEvictsNothing(t *testing.T) {
-	list := append(givenRoutes("a", maxLearnedRoutes/2, 5), givenRoutes("b", maxLearnedRoutes/2, 0)...)
+	small := maxLearnedRoutes/2 - 10
+	list := append(givenRoutes("a", maxLearnedRoutes-small+1, 5), givenRoutes("b", small, 0)...)
 	keep, gone := trimLearned(list)
-	if len(gone) != 0 || len(keep) != maxLearnedRoutes {
-		t.Fatalf("gone %d", len(gone))
+	if len(gone) != 1 || len(keep) != maxLearnedRoutes {
+		t.Fatalf("kept %d, gone %d, want %d and 1", len(keep), len(gone), maxLearnedRoutes)
+	}
+	if gone[0].Via != "a" {
+		t.Fatalf("evicted %+v, want one of a's", gone[0])
+	}
+	b := 0
+	for _, r := range keep {
+		if r.Via == "b" {
+			b++
+		}
+	}
+	if b != small {
+		t.Fatalf("b kept %d of %d", b, small)
 	}
 }
 

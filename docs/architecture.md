@@ -422,9 +422,10 @@ being an active member.
 Several routes can name one address: a node keeps a candidate per key there,
 its own and shared ones side by side, and only a dial's proof decides, after
 which the candidates for other keys go and the surviving one is recorded as
-proven (also across restarts). Each giver (this node for its own routes,
-a member for the shared ones) has a fair share of the 256 slots: the cap
-divided by the givers that hold entries. At the cap a node evicts from the
+proven (also across restarts). This node's own routes and the shared ones
+are separate groups of 256 each, and in each group every giver (this node
+for its own, each member for the routes it shares) has a fair share: the
+cap divided by the givers that hold entries. At the cap a node evicts from the
 giver holding the most entries, which is over its share, and only from that
 giver: its oldest unproven route first, else its oldest proven one. So one
 member that floods, with routes that are all proven, can only push out its
