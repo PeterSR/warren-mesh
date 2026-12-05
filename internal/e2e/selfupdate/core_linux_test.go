@@ -93,7 +93,7 @@ func coreMesh(t *testing.T, m *localMesh) *corePrincipal {
 	}
 	go betaLink.Run(ctx)
 
-	root, err := os.MkdirTemp("/tmp", "coreup")
+	root, err := os.MkdirTemp("", "coreup")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/h2c"
 )
 
@@ -223,8 +224,7 @@ func verdict(ctx context.Context, hc *http.Client, id string, v Verdict) error {
 
 // handshake upgrades a connection to admission.sock.
 func handshake(ctx context.Context, sock string, body []byte) (net.Conn, http.Header, error) {
-	var d net.Dialer
-	c, err := d.DialContext(ctx, "unix", sock)
+	c, err := fsutil.DialUnix(ctx, nil, sock)
 	if err != nil {
 		return nil, nil, err
 	}

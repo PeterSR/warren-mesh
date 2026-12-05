@@ -68,7 +68,7 @@ func serve() {
 
 func dial(to string) (net.Conn, error) {
 	if strings.HasPrefix(to, "/") {
-		return net.Dial("unix", to)
+		return net.Dial("unix", to) // fsutil:ok a benchmark client of its own, reading only what Warren sends it
 	}
 	return net.Dial("tcp", to)
 }

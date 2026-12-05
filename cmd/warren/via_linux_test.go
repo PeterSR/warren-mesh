@@ -18,6 +18,11 @@ import (
 // it reads the sections the temporary link serves, records them and
 // advertises the bootstrap capability.
 func TestMain(m *testing.M) {
+	if os.Getenv("WARREN_TEST_CLI") != "" {
+		// The test binary runs as the warren command.
+		main()
+		os.Exit(0)
+	}
 	if os.Getenv("WARREN_TEST_ECHO") != "" {
 		serveTestEcho()
 	}
@@ -39,7 +44,7 @@ func TestMain(m *testing.M) {
 // A temporary plugin given by absolute path is served the --via-config file
 // as its config, and `{}` as its shared section.
 func TestViaConfigServedAsTempLinks(t *testing.T) {
-	root, err := os.MkdirTemp("/tmp", "via")
+	root, err := os.MkdirTemp("", "via")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,12 +19,12 @@
 package testproc
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 const ownerFile = ".testproc-owner"
@@ -45,6 +45,9 @@ func Dir(tb testing.TB, parent, prefix string) string {
 // MkdirOwned is Dir without a test, for TestMain. release kills what runs
 // under the directory, removes it and stops its watchdog.
 func MkdirOwned(parent, prefix string) (dir string, release func(), err error) {
+	if err := checkPrefix(prefix); err != nil {
+		return "", nil, err
+	}
 	if parent == "" {
 		parent = os.TempDir()
 	}
@@ -53,7 +56,14 @@ func MkdirOwned(parent, prefix string) (dir string, release func(), err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, ownerFile), []byte(selfIdentity()), 0o600); err != nil {
+	// The owner file appears whole or not at all: a concurrent Sweep that
+	// read it half written (empty) would take a live run for a dead one.
+	tmp := filepath.Join(dir, ownerFile+".tmp")
+	if err := os.WriteFile(tmp, []byte(selfIdentity()), 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", nil, err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, ownerFile)); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", nil, err
 	}
@@ -65,10 +75,26 @@ func MkdirOwned(parent, prefix string) (dir string, release func(), err error) {
 	}, nil
 }
 
-// Sweep kills the processes under every parent/prefix* directory whose owner
-// is gone, and removes those directories. A directory without an owner file
-// is left alone for a minute, since its owner may be about to write it.
+// checkPrefix refuses a prefix that is not distinctive: Sweep acts on the
+// directories that carry the owner file, but a prefix such as "i" would still
+// make every directory of that name in a shared temporary directory look like
+// a candidate. A prefix has at least 3 bytes and starts with "w" (for
+// Warren: "wi-", "wdnode-").
+func checkPrefix(prefix string) error {
+	if len(prefix) < 3 || prefix[0] != 'w' {
+		return fmt.Errorf("testproc: prefix %q is not distinctive: use 3 or more bytes starting with w, such as %q", prefix, "wname-")
+	}
+	return nil
+}
+
+// Sweep kills the processes under every parent/prefix* directory that carries
+// an owner file whose owner is gone, and removes those directories. A
+// directory without an owner file is never ours and is left alone whatever its
+// name and age, and so is a prefix that is not distinctive.
 func Sweep(parent, prefix string) {
+	if checkPrefix(prefix) != nil {
+		return
+	}
 	if parent == "" {
 		parent = os.TempDir()
 	}
@@ -82,11 +108,7 @@ func Sweep(parent, prefix string) {
 		}
 		dir := filepath.Join(parent, e.Name())
 		raw, err := os.ReadFile(filepath.Join(dir, ownerFile))
-		if err != nil {
-			if info, err := e.Info(); err != nil || time.Since(info.ModTime()) < time.Minute {
-				continue
-			}
-		} else if alive(string(raw)) {
+		if err != nil || alive(string(raw)) {
 			continue
 		}
 		KillUnder(dir)

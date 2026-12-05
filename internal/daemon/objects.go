@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -110,33 +111,62 @@ const stagedPrefix = "staged:"
 
 func stagedKey(kind, name string) string { return stagedPrefix + kind + "/" + name }
 
+// staged returns the objects staged by this node's operator. It is a read
+// path: it changes nothing, and a row it cannot judge (the store failed) is
+// kept and reported as an error, never dropped.
 func (d *Daemon) staged() ([]object.Object, error) {
+	out, _, err := d.stagedRows()
+	return out, err
+}
+
+// hasStagedRows reports whether any staged row exists, live or stale.
+func (d *Daemon) hasStagedRows() (bool, error) {
+	rows, err := d.node.Store().MetaByPrefix(stagedPrefix)
+	return len(rows) > 0, err
+}
+
+// stagedRows is staged plus the rows that are older than something committed
+// since (stale). Only the write path (flushStaged) unstages those.
+func (d *Daemon) stagedRows() (out, stale []object.Object, err error) {
 	rows, err := d.node.Store().MetaByPrefix(stagedPrefix)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	bases, err := d.node.Store().MetaByPrefix(stagedBasePrefix)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []object.Object
 	for key, raw := range rows {
 		var o object.Object
 		if err := json.Unmarshal([]byte(raw), &o); err != nil {
-			return nil, fmt.Errorf("staged object: %w", err)
-		}
-		if base, ok := bases[key]; ok && d.node.Mesh() != "" && base != d.committedDigest(o.Kind, o.Metadata.Name) {
-			// Something newer was committed since: drop the row.
-			_ = d.unstage(o.Kind, o.Metadata.Name)
+			// One unreadable row must not stop the others: it is skipped,
+			// kept for the operator to see, and said once per distinct fault.
+			if prev, _ := d.stagedBad.Swap(key, err.Error()); prev != err.Error() {
+				d.log.Warn("staged row is unreadable and skipped", "row", key, "err", err)
+			}
 			continue
+		}
+		d.stagedBad.Delete(key)
+		if base, ok := bases[key]; ok && d.node.Mesh() != "" {
+			cur, err := d.committedDigest(o.Kind, o.Metadata.Name)
+			if err != nil {
+				return nil, nil, fmt.Errorf("staged object %s/%s: %w", o.Kind, o.Metadata.Name, err)
+			}
+			if base != cur {
+				// Something newer was committed since: flushStaged drops the row.
+				stale = append(stale, o)
+				continue
+			}
 		}
 		o.Metadata.Scope = d.node.Self()
 		out = append(out, o)
 	}
 	sortObjects(out)
-	return out, nil
+	return out, stale, nil
 }
 
+// stage records o as the staged row of its identity. The caller holds
+// changeMu.
 func (d *Daemon) stage(o object.Object, deleted bool) error {
 	value, base := "", ""
 	if !deleted {
@@ -144,7 +174,10 @@ func (d *Daemon) stage(o object.Object, deleted bool) error {
 		if err != nil {
 			return err
 		}
-		value, base = string(b), d.committedDigest(o.Kind, o.Metadata.Name)
+		value = string(b)
+		if base, err = d.committedDigest(o.Kind, o.Metadata.Name); err != nil {
+			return err
+		}
 	}
 	_, err := d.node.Store().Commit(&store.Mutation{Meta: map[string]string{
 		stagedKey(o.Kind, o.Metadata.Name): value, stagedBaseKey(o.Kind, o.Metadata.Name): base}})
@@ -159,17 +192,27 @@ const stagedBasePrefix = "stagedbase:"
 
 func stagedBaseKey(kind, name string) string { return stagedBasePrefix + kind + "/" + name }
 
-func (d *Daemon) committedDigest(kind, name string) string {
+// committedDigest is "none" only when the store says nothing is committed;
+// any other store error is returned, never read as "none".
+func (d *Daemon) committedDigest(kind, name string) (string, error) {
 	id := object.Identity{Kind: kind, Scope: d.node.Self(), Name: name}
-	if row, err := d.node.Store().Committed(id.Key()); err == nil {
-		return row.Digest
+	read := d.node.Store().Committed
+	if f := d.committedRow.Load(); f != nil {
+		read = *f
 	}
-	return "none"
+	row, err := read(id.Key())
+	if errors.Is(err, store.ErrNotFound) {
+		return "none", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return row.Digest, nil
 }
 
 // unstage drops the staged row of an identity this node just committed or
 // deleted in a mesh, so a leftover cannot shadow the committed version or
-// come back at the next flush.
+// come back at the next flush. The caller holds changeMu.
 func (d *Daemon) unstage(kind, name string) error {
 	rows, err := d.node.Store().MetaByPrefix(stagedKey(kind, name))
 	if err != nil {
@@ -182,6 +225,32 @@ func (d *Daemon) unstage(kind, name string) error {
 	return err
 }
 
+// isUnreadableStaged reports whether the identity has a staged row that
+// cannot be read, which no other command can see: it only waits to be dropped
+// by the operator (`warren delete Kind/name`, see dropStaged).
+func (d *Daemon) isUnreadableStaged(kind, name string) (bool, error) {
+	rows, err := d.node.Store().MetaByPrefix(stagedKey(kind, name))
+	if err != nil {
+		return false, err
+	}
+	raw, ok := rows[""]
+	if !ok || strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	var o object.Object
+	return json.Unmarshal([]byte(raw), &o) != nil, nil
+}
+
+// dropStaged removes an identity's staged row. The caller holds changeMu.
+func (d *Daemon) dropStaged(kind, name string) error {
+	if err := d.unstage(kind, name); err != nil {
+		return err
+	}
+	d.stagedBad.Delete(kind + "/" + name)
+	d.log.Info("dropped an unreadable staged row", "object", kind+"/"+name)
+	return nil
+}
+
 // flushStaged commits the staged objects once this node is a member. Each is
 // removed from the staging area only after its commit, so a crash in between
 // repeats a commit and loses nothing.
@@ -191,9 +260,15 @@ func (d *Daemon) flushStaged() error {
 	if d.node.Mesh() == "" {
 		return nil
 	}
-	objs, err := d.staged()
+	objs, stale, err := d.stagedRows()
 	if err != nil {
 		return err
+	}
+	for _, o := range stale {
+		if err := d.unstage(o.Kind, o.Metadata.Name); err != nil {
+			return err
+		}
+		d.log.Info("dropped a staged row that is already committed or superseded by a newer commit", "object", o.Kind+"/"+o.Metadata.Name)
 	}
 	for _, o := range objs {
 		id := o.Kind + "/" + o.Metadata.Name

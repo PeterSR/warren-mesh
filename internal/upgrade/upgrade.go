@@ -19,6 +19,13 @@ import (
 // Accept answers r with 101 for protocol proto, with extra headers, and
 // returns the raw connection. Bytes the server already buffered are not lost.
 func Accept(w http.ResponseWriter, r *http.Request, proto string, extra http.Header) (net.Conn, error) {
+	return AcceptWith(w, r, proto, func(net.Conn, *bufio.Reader) http.Header { return extra })
+}
+
+// AcceptWith is Accept with the extra headers chosen once the connection is
+// taken over: extra gets the raw connection and the reader holding what the
+// server buffered past the request, before anything is written.
+func AcceptWith(w http.ResponseWriter, r *http.Request, proto string, extra func(c net.Conn, buffered *bufio.Reader) http.Header) (net.Conn, error) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), proto) {
 		return nil, fmt.Errorf("upgrade: want Upgrade: %s", proto)
 	}
@@ -29,7 +36,7 @@ func Accept(w http.ResponseWriter, r *http.Request, proto string, extra http.Hea
 	}
 	var b bytes.Buffer
 	b.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + proto + "\r\n")
-	_ = extra.Write(&b)
+	_ = extra(c, rw.Reader).Write(&b)
 	b.WriteString("\r\n")
 	if _, err := c.Write(b.Bytes()); err != nil {
 		c.Close()

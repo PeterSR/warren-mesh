@@ -11,8 +11,15 @@
 //
 // It also keeps production code on the file system primitives of
 // internal/fsutil (see prod.go): no raw Unix listener, flock or LockFileEx,
+// no os.Chtimes (it moves a file's change time, which every hash cache keys on),
 // and no stat followed by a read of the same path, outside internal/fsutil,
 // unless the line carries `// fsutil:ok <reason>`.
+//
+// No Go file may hold a "/tmp" string literal (or one starting with "/tmp/"):
+// /tmp is tmpfs on many hosts and counts against memory caps, and a test or
+// tool must use os.TempDir or t.TempDir so TMPDIR can move it. Where /tmp is
+// the point (data, or a fallback directory) the line carries
+// `// tmp:ok <reason>`.
 //
 // Run it from the repository root: go run ./scripts/testlint
 package main
@@ -26,11 +33,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 // annotation is the marker that allows a flagged call; a reason must follow.
 const annotation = "testwait:ok"
+
+// tmpAnnotation allows a "/tmp" string literal.
+const tmpAnnotation = "tmp:ok"
 
 // skipDirs are directories whose Go files are never checked.
 var skipDirs = []string{"internal/testwait"}
@@ -77,6 +88,13 @@ func lint(root string) ([]string, error) {
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if strings.HasSuffix(path, ".go") {
+			found, err := checkTmp(path)
+			if err != nil {
+				return err
+			}
+			problems = append(problems, found...)
 		}
 		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
 			found, err := checkProdFile(path, rel)
@@ -173,4 +191,30 @@ func allowedLines(fset *token.FileSet, f *ast.File, marker string) map[int]bool 
 		}
 	}
 	return allowed
+}
+
+// checkTmp returns the unannotated "/tmp" string literals of a Go file.
+func checkTmp(path string) ([]string, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+	allowed := allowedLines(fset, f, tmpAnnotation)
+	var out []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		lit, ok := n.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return true
+		}
+		v, err := strconv.Unquote(lit.Value)
+		if err != nil || (v != "/tmp" && !strings.HasPrefix(v, "/tmp/")) { // tmp:ok the rule's own pattern
+			return true
+		}
+		if p := fset.Position(lit.Pos()); !allowed[p.Line] {
+			out = append(out, fmt.Sprintf("%s:%d: %q: use os.TempDir or t.TempDir, or annotate `// %s <reason>`", p.Filename, p.Line, v, tmpAnnotation))
+		}
+		return true
+	})
+	return out, nil
 }

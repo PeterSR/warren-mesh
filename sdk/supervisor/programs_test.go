@@ -45,7 +45,7 @@ func (b *runningBackend) Stop(context.Context, Launch, time.Duration) error { re
 // Warren refusing the registration of one program's instance must not stop
 // the supervision of the others.
 func TestRegisterRefusalKeepsOthers(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supreg")
+	dir, err := os.MkdirTemp("", "supreg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestRegisterRefusalKeepsOthers(t *testing.T) {
 // A refused registration of the new instance as current must not move
 // s.Current or retire the old instance.
 func TestRefusedRegistrationKeepsRollout(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supreg")
+	dir, err := os.MkdirTemp("", "supreg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func (b *mismatchBackend) Stop(_ context.Context, l Launch, _ time.Duration) err
 // A launch whose process runs another image than its binary is stopped and
 // counted as a failed start; it must not stop the supervision of the others.
 func TestImageMismatchKeepsOthers(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supimg")
+	dir, err := os.MkdirTemp("", "supimg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ func TestImageMismatchKeepsOthers(t *testing.T) {
 // instance directory: that is Warren's, on ended. Stopping every program
 // (the supervisor shutting down) ends their instances the same way.
 func TestInstanceEndedReportedUntilAccepted(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supend")
+	dir, err := os.MkdirTemp("", "supend")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func (b *brokenBackend) Stop(_ context.Context, l Launch, _ time.Duration) error
 // and the error is that program's status, logged once. A first pass that
 // fails reports the program as failed.
 func TestBackendErrorKeepsOthers(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supbad")
+	dir, err := os.MkdirTemp("", "supbad")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -653,7 +653,7 @@ func (b *slowBackend) Stop(_ context.Context, l Launch, grace time.Duration) err
 // program's processes stay in the report until they have stopped, a serial
 // program's replacement starts only then, and stopTimeout is capped.
 func TestSlowStopKeepsOthers(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "supslow")
+	dir, err := os.MkdirTemp("", "supslow")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -815,7 +815,8 @@ func TestBackoffResetsAfterStableRun(t *testing.T) {
 	seed.StateDir = t.TempDir()
 	one := 1
 	backend := &runningBackend{started: map[string]bool{}, exit: &Exit{Code: &one}}
-	p, err := openPrograms(ProgramConfig{Seed: seed, Backend: backend, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	clock := newTestClock()
+	p, err := openPrograms(ProgramConfig{Seed: seed, Backend: backend, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: clock.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -831,7 +832,7 @@ func TestBackoffResetsAfterStableRun(t *testing.T) {
 		{stableRun, 150 * time.Millisecond},   // after a stable run
 		{time.Second, 300 * time.Millisecond}, // the next quick exit doubles again
 	} {
-		now := time.Now()
+		now := clock.Now()
 		// An instance that was seen running for ran, and has exited.
 		p.states["app"] = &programState{Digest: digest, Current: "i1", Restarts: 9, Failures: failures,
 			Processes: map[string]*instance{"i1": {Launch: Launch{Program: "app", Instance: "i1", Nonce: Nonce()}, Digest: digest,
@@ -840,7 +841,7 @@ func TestBackoffResetsAfterStableRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := p.states["app"]
-		if delay := s.RetryAt.Sub(now); delay < c.want || delay >= 2*c.want {
+		if delay := s.RetryAt.Sub(now); delay != c.want {
 			t.Fatalf("after a run of %v: restart in %v, want %v", c.ran, delay, c.want)
 		}
 		if s.Restarts != 10 {
@@ -912,7 +913,7 @@ func TestEndedPastTheCapIsLogged(t *testing.T) {
 // every instance or refusing every one, and returns a client to it.
 func registrar(t *testing.T, refuse bool) *Client {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "supreg")
+	dir, err := os.MkdirTemp("", "supreg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -952,6 +953,35 @@ func (b neverRunsBackend) Stop(context.Context, Launch, time.Duration) error { r
 // refused the registration and Start was skipped) is a failed start: it
 // counts toward the backoff and says why, instead of restarting on every
 // pass as an exit nobody watched.
+// testClock is a clock the test moves by hand: nothing in a test that uses
+// it depends on how long a pass really takes.
+type testClock struct {
+	mu    sync.Mutex
+	now   time.Time
+	calls int
+}
+
+func newTestClock() *testClock { return &testClock{now: time.Unix(1_800_000_000, 0)} }
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	return c.now
+}
+
+func (c *testClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+func (c *testClock) Calls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
 func TestLaunchThatNeverStartedBacksOff(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -966,7 +996,8 @@ func TestLaunchThatNeverStartedBacksOff(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			seed := testSeed(t)
 			seed.StateDir = t.TempDir()
-			p, err := openPrograms(ProgramConfig{Seed: seed, Backend: neverRunsBackend{c.startErr}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+			clock := newTestClock()
+			p, err := openPrograms(ProgramConfig{Seed: seed, Backend: neverRunsBackend{c.startErr}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: clock.Now})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1001,6 +1032,14 @@ func TestLaunchThatNeverStartedBacksOff(t *testing.T) {
 			}
 			if s.Next != 1 || s.Restarts != 1 {
 				t.Fatalf("next %d, restarts %d: a launch that never ran restarted inside its backoff", s.Next, s.Restarts)
+			}
+			// Past the backoff, by the clock, it starts again.
+			clock.Advance(restartDelay(1))
+			if _, err := p.reconcile(ctx, client, desired); err != nil {
+				t.Fatal(err)
+			}
+			if s.Next != 2 {
+				t.Fatalf("next %d: the launch was not retried once the backoff had passed", s.Next)
 			}
 		})
 	}

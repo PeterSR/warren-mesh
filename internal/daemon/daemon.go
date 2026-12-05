@@ -70,6 +70,10 @@ type Daemon struct {
 	stop      context.CancelFunc // ends the daemon (after leaving)
 	heartbeat atomic.Int64
 
+	// committedRow replaces the store's committed-row read when set (a test
+	// seam for injecting store faults).
+	committedRow atomic.Pointer[func(key string) (*store.Committed, error)]
+
 	// follows counts the open remote log follows per caller.
 	followMu sync.Mutex
 	follows  map[string]int
@@ -82,6 +86,8 @@ type Daemon struct {
 	afterCheck func()
 	// flushFailed is the last failure of each staged object (changeMu).
 	flushFailed map[string]string
+	// stagedBad is the last parse failure of each unreadable staged row.
+	stagedBad sync.Map
 	// afterCommit, for tests, runs after Apply's commits.
 	afterCommit func()
 
@@ -363,7 +369,8 @@ func (d *Daemon) loop(ctx context.Context) {
 		if d.node.Mesh() != "" {
 			// Staged objects a flush could not commit (a refusal, a full
 			// store) are retried while any remain.
-			if staged, err := d.staged(); err == nil && len(staged) > 0 {
+			// Stale rows count too: only a flush drops them.
+			if has, err := d.hasStagedRows(); err == nil && has {
 				if err := d.flushStaged(); err != nil && ctx.Err() == nil {
 					d.log.Warn("commit staged objects", "err", err)
 				}

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/peer"
@@ -490,7 +491,7 @@ func (r *Registry) deliver(ctx context.Context, l *local, spec Spec, from, key, 
 	if l.child != nil {
 		c, err = l.child.dial(ctx, spec.ID, l.childSpec)
 	} else {
-		c, err = d.DialContext(ctx, "unix", path)
+		c, err = fsutil.DialUnix(ctx, &d, path)
 	}
 	if err != nil {
 		r.setNoIn(l, true)

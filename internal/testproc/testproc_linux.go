@@ -69,9 +69,14 @@ func watch(dir string) func() {
 }
 
 func alive(owner string) bool {
-	pid, _, _ := strings.Cut(owner, " ")
+	pid, start, ok := strings.Cut(owner, " ")
 	n, err := strconv.Atoi(pid)
-	return err == nil && owner != "" && identity(n) == owner
+	if !ok || err != nil || n <= 0 || start == "" || strings.ContainsAny(start, " \n") {
+		// Not "pid starttime": half written or unknown, never proof of a
+		// dead owner.
+		return true
+	}
+	return identity(n) == owner
 }
 
 // KillUnder kills every process, other than this one, that runs from a path

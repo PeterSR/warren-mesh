@@ -152,6 +152,9 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := cleanPins(seed); err != nil {
 		return err
 	}
+	if cfg.ProgramConfig.Now == nil {
+		cfg.ProgramConfig.Now = cfg.Now
+	}
 	p, err := openPrograms(cfg.ProgramConfig)
 	if err != nil {
 		return err

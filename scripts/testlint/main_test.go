@@ -219,3 +219,135 @@ func f(x fake) {
 		}
 	}
 }
+
+// os.Chtimes is refused in production code outside internal/fsutil, unless
+// the line says why.
+func TestProdLintChtimes(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "c/bad.go", "package c\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{})\n}\n")
+	write(t, root, "c/ok.go", "package c\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{}) // fsutil:ok a reason\n}\n")
+	write(t, root, "internal/fsutil/ok.go", "package fsutil\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{})\n}\n")
+	write(t, root, "c/bad_test.go", "package c\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{})\n}\n")
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !strings.HasPrefix(strings.TrimPrefix(got[0], root+"/"), "c/bad.go:9:") {
+		t.Fatalf("got %v, want only c/bad.go:9", got)
+	}
+}
+
+// A descriptor is taken off a socket only inside internal/handover: ReadMsgUnix
+// and the control message parsers are refused anywhere else in production
+// code, test files aside.
+func TestProdLintDescriptorTaking(t *testing.T) {
+	root := t.TempDir()
+	body := "package c\n\nimport (\n\t\"net\"\n\t\"syscall\"\n)\n\nfunc f(u *net.UnixConn, b []byte) {\n\tu.ReadMsgUnix(b, b)\n\tsyscall.ParseSocketControlMessage(b)\n\tsyscall.ParseUnixRights(nil)\n\tsyscall.Recvmsg(0, b, b, 0)\n}\n"
+	write(t, root, "c/bad.go", body)
+	write(t, root, "c/bad_test.go", body)
+	write(t, root, "internal/handover/ok.go", body)
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("got %v, want the 4 calls of c/bad.go only", got)
+	}
+	for i, line := range []int{10, 11, 12, 9} { // sorted as text
+		if !strings.HasPrefix(strings.TrimPrefix(got[i], root+"/"), fmt.Sprintf("c/bad.go:%d:", line)) {
+			t.Errorf("problem %d: %s, want line %d", i, got[i], line)
+		}
+	}
+}
+
+// RecvmsgBuffers takes descriptors too, and no fsutil:ok annotation lets any
+// code outside internal/handover take one.
+func TestProdLintDescriptorTakingIsNotSuppressible(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "c/bad.go", "package c\n\nimport \"golang.org/x/sys/unix\"\n\nfunc f(b []byte) {\n\tunix.RecvmsgBuffers(0, nil, nil, 0) // fsutil:ok a reason\n\tunix.Recvmsg(0, b, b, 0)            // fsutil:ok a reason\n}\n")
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !strings.Contains(got[0], "c/bad.go:6:") || !strings.Contains(got[1], "c/bad.go:7:") {
+		t.Fatalf("got %v, want lines 6 and 7 of c/bad.go", got)
+	}
+}
+
+// Warren's own code dials a unix socket through fsutil.DialUnix, so the
+// connection is read through the descriptor-closing reader.
+func TestProdLintUnixDial(t *testing.T) {
+	root := t.TempDir()
+	body := "package c\n\nimport (\n\t\"context\"\n\t\"net\"\n)\n\nfunc f(ctx context.Context) {\n\tnet.Dial(\"unix\", \"p\")\n\t(&net.Dialer{}).DialContext(ctx, \"unix\", \"p\")\n\tnet.Dial(\"tcp\", \"p\")\n\tnet.Dial(\"unix\", \"p\") // fsutil:ok a reason\n\tnet.DialUnix(\"unix\", nil, nil)\n\t(&net.Dialer{}).Dial(\"unix\", \"p\")\n\tnet.FileConn(nil)\n}\n"
+	write(t, root, "internal/c/bad.go", body)
+	write(t, root, "sdk/c/bad.go", body)
+	write(t, root, "cmd/warren-x/bad.go", body)
+	write(t, root, "internal/fsutil/ok.go", body)
+	write(t, root, "internal/handover/ok.go", strings.ReplaceAll(body, "net.FileConn(nil)", "_ = 0")+"\nfunc g() { net.FileConn(nil) }\n")
+	write(t, root, "scripts/ok.go", body)
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Five flagged calls in each of internal/c, sdk/c and cmd/warren-x, and
+	// in internal/handover the dials but not FileConn.
+	if len(got) != 15+4 {
+		t.Fatalf("got %v, want 5 calls in each of internal/c, sdk/c and cmd/warren-x, 4 in internal/handover", got)
+	}
+}
+
+// In cmd/warren, JSON indented for the terminal and every direct print to
+// stdout or stderr carry text another host may have chosen: each must go
+// through the output helpers, be cleaned with internal/termsafe, or say why not.
+func TestProdLintTerminalText(t *testing.T) {
+	root := t.TempDir()
+	body := "package main\n\nimport (\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"io\"\n\t\"os\"\n)\n\nfunc f(v any, b []byte, r io.Reader) {\n" +
+		"\tjson.MarshalIndent(v, \"\", \" \")%[1]s\n" +
+		"\tos.Stdout.Write(b)%[1]s\n" +
+		"\tfmt.Println(\"x\")%[1]s\n" +
+		"\tfmt.Printf(\"x\")%[1]s\n" +
+		"\tfmt.Fprintln(os.Stderr, \"x\")%[1]s\n" +
+		"\tio.Copy(os.Stdout, r)%[1]s\n" +
+		"\tfmt.Fprintf(io.Discard, \"fine\")\n}\n"
+	write(t, root, "cmd/warren/bad.go", fmt.Sprintf(body, ""))
+	write(t, root, "cmd/warren/ok.go", fmt.Sprintf(body, " // termsafe:ok by design"))
+	write(t, root, "cmd/other/ok.go", fmt.Sprintf(body, ""))
+	write(t, root, "cmd/warren/bad_test.go", fmt.Sprintf(body, ""))
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, g := range got {
+		if strings.Contains(g, "ok.go") || strings.Contains(g, "_test.go") || !strings.Contains(g, "cmd/warren/bad.go:") {
+			t.Fatalf("unexpected finding %s in %v", g, got)
+		}
+		lines = append(lines, g[strings.Index(g, "bad.go:"):strings.Index(g, "bad.go:")+10])
+	}
+	// MarshalIndent, os.Stdout.Write, Println, Printf, os.Stderr, os.Stdout in io.Copy.
+	for _, want := range []string{"bad.go:11:", "bad.go:12:", "bad.go:13:", "bad.go:14:", "bad.go:15:", "bad.go:16:"} {
+		found := false
+		for _, l := range lines {
+			found = found || strings.HasPrefix(l, want)
+		}
+		if !found {
+			t.Errorf("no finding at %s in %v", want, got)
+		}
+	}
+	if len(got) != 6 {
+		t.Errorf("got %d findings %v, want 6", len(got), got)
+	}
+}
+
+func TestTmpLiteral(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a/bad.go", "package a\n\nvar a = \"/tmp\"\nvar b = \"/tmp/x\"\nvar c = \"/tmpfs\"\nvar d = \"x/tmp\"\n")
+	write(t, root, "a/ok_test.go", "package a\n\nvar a = \"/tmp\" // tmp:ok a path as data\nvar b = \"/tmp\" // tmp:ok\n")
+	got, err := lint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || !strings.Contains(got[0], "bad.go:3") || !strings.Contains(got[1], "bad.go:4") || !strings.Contains(got[2], "ok_test.go:4") {
+		t.Fatalf("problems: %v", got)
+	}
+}

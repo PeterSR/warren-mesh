@@ -354,11 +354,13 @@ func TestRetireRemovalHalfCore(t *testing.T) {
 	}
 	// Removal repeats the setup's work (a stat and an unlink per file where
 	// the setup made a create and a close) and is paced to half a core, so
-	// on this machine it needs about twice what the setup took: on a loaded
-	// runner under -race that alone can pass 15s. Allow twice that again. A
-	// stall is caught directly instead: the remover backs off (attempts) only
+	// it needs about twice the setup's time on an idle machine here. On a
+	// loaded runner the filesystem can unlink several times slower than it
+	// creates (one run needed over 4x the setup of 5s), so the limit is a
+	// generous ceiling and not a speed check: pacing is checked below, and a
+	// stall is caught directly, since the remover backs off (attempts) only
 	// when it judges a tree not to be going away, which these never are.
-	limit := max(15*time.Second, 4*start.Sub(setup))
+	limit := max(60*time.Second, 12*start.Sub(setup))
 	testwait.ForUpTo(t, limit, "all trees removed", func() bool {
 		n.reg.retireMu.Lock()
 		for _, it := range n.reg.retireQ {

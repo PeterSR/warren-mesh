@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/platform"
 )
 
@@ -39,7 +40,7 @@ func NewClient(socket string) *Client {
 	var dial net.Dialer
 	return &Client{http: &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			conn, err := dial.DialContext(ctx, "unix", socket)
+			conn, err := fsutil.DialUnix(ctx, &dial, socket)
 			if err != nil {
 				return nil, err
 			}

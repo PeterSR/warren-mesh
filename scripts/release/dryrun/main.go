@@ -13,7 +13,8 @@
 //     that a signing index outside the trusted ones is refused;
 //  3. builds the release with goreleaser --snapshot (no signing, no SBOMs,
 //     no publishing) and checks that warren has exactly keys 1 and 2 built
-//     in;
+//     in. Snapshot builds report a development version (X.Y.Z-dev...), never
+//     the release's;
 //  4. signs the presets and bundles with key 1 (scripts/release/sign), which
 //     verifies each with the built warren and no --trust-key;
 //  5. checks that signing with key 3 fails that verification.

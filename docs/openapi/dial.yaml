@@ -14,7 +14,10 @@ info:
     Warren gives it, also one it did not list.
 
     The request has no body. After `200` the connection is raw bytes to the
-    remote end in both directions. Warren bounds the whole exchange with a
+    remote end in both directions, unless the plugin handed the connection
+    over (`X-Warren-Hand-Over`, docs/link-api.md): then the plugin
+    writes nothing more until Warren asks, and answers the ask with one
+    byte that carries the socket. Warren bounds the whole exchange with a
     30 second deadline; the plugin should give up on its own dial sooner (10
     seconds by default in sdk/link, which the plugins that ship use).
 
@@ -36,9 +39,17 @@ paths:
           required: true
           description: Opaque to Warren; 1 to 512 bytes, without spaces or control characters (Warren refuses such an address before it connects).
           schema: {type: string, minLength: 1, maxLength: 512}
+        - name: X-Warren-Hand-Over
+          in: header
+          description: Warren asks for the dialed connection itself, to be handed over after the answer in the byte exchange of docs/link-api.md. A plugin that cannot ignores it.
+          schema: {type: string, const: fd}
       responses:
         '200':
-          description: The plugin reached the address. The connection is now raw bytes both ways.
+          description: The plugin reached the address. The connection is now raw bytes both ways, or, with X-Warren-Hand-Over, Warren asks with one byte, the plugin answers with one byte that carries the dialed socket, and Warren acknowledges with one byte.
+          headers:
+            X-Warren-Hand-Over:
+              description: The plugin will hand the dialed socket over when asked, and keeps its own copy until Warren acknowledges.
+              schema: {type: string, const: fd}
         '400':
           description: "`bad-request`: the request is not a CONNECT (or a bootstrap request, when the plugin serves bootstrap)."
           headers:
@@ -96,11 +107,7 @@ paths:
                   platform: {type: string, pattern: '^[a-z0-9_]+/[a-z0-9_]+$'}
               example: {platform: linux/amd64}
         '400':
-          $ref: '#/components/responses/BadRequest'
-        '413':
-          $ref: '#/components/responses/TooLarge'
-        '502':
-          description: "`probe-failed`: the platform could not be determined."
+          description: "`bad-request`: the body is not valid. `bad-target`: the link will not reach a target in this form; the detail says why."
           headers:
             X-Warren-Error:
               $ref: '#/components/headers/XWarrenError'
@@ -108,7 +115,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-              example: {error: probe-failed, detail: bootstrap platform probe failed}
+              example: {error: bad-target, detail: 'the SSH link needs the target as user@host, for example alice@server'}
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '502':
+          description: "`probe-failed`: the platform could not be determined; the link logs the cause."
+          headers:
+            X-Warren-Error:
+              $ref: '#/components/headers/XWarrenError'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: probe-failed, detail: "bootstrap platform probe failed; see the link's log"}
   /v1/bootstrap/run:
     post:
       operationId: bootstrapRun

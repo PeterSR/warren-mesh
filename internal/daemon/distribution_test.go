@@ -104,7 +104,10 @@ func TestDistributionRefusals(t *testing.T) {
 	// An object that exists but is not the Distribution's is a conflict,
 	// unless adopt names its exact committed digest.
 	apply(t, b.d, man(object.KindExternalProgram, "mine", map[string]any{}))
-	base := b.d.committedDigest(object.KindExternalProgram, "mine")
+	base, err := b.d.committedDigest(object.KindExternalProgram, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
 	apply(t, a.d, inlineDist("adopt", keys(b), dobj(object.KindExternalProgram, "mine", map[string]any{})))
 	uid := a.distUID(t, "adopt")
 	b.wantDist(t, "adopt", uid, "", receive.DistConflict)

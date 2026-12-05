@@ -49,8 +49,7 @@ func New(dir string) (*Client, error) {
 	sock := filepath.Join(dir, "service.sock")
 	c := &Client{dir: dir, instance: instance}
 	c.hc = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", sock)
+		return fsutil.DialUnix(ctx, nil, sock)
 	}}}
 	return c, nil
 }
@@ -223,8 +222,7 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 // protocol ("" for the target's first). Cancelling ctx, or its deadline,
 // abandons the open and closes the connection.
 func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", filepath.Join(c.dir, "service.sock"))
+	conn, err := fsutil.DialUnix(ctx, nil, filepath.Join(c.dir, "service.sock"))
 	if err != nil {
 		return nil, err
 	}

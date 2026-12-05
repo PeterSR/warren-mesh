@@ -28,7 +28,7 @@ type addNode struct {
 
 func startAddNode(t *testing.T, ctx context.Context) *addNode {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "wadd")
+	root, err := os.MkdirTemp("", "wadd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +194,6 @@ func TestReaddReadsTargetRoles(t *testing.T) {
 	go la.Run(ctx)
 	go lb.Run(ctx)
 	alpha.call("POST", "/v1/control/init", map[string]string{"node": "alpha"}, nil)
-	var invite struct{ Code string }
-	alpha.call("POST", "/v1/control/invites", map[string]string{"node": "beta"}, &invite)
 	waitUp := func(n *addNode) {
 		testwait.For(t, "the tcp link up", func() bool {
 			var st struct {
@@ -204,6 +202,11 @@ func TestReaddReadsTargetRoles(t *testing.T) {
 			return n.c.call(ctx, "GET", "/v1/control/status", nil, &st) == nil && st.Links["tcp"].Up
 		})
 	}
+	// An invite needs an address to invite through, so alpha's link must
+	// be up first; on one CPU it is not always up by the time init returns.
+	waitUp(alpha)
+	var invite struct{ Code string }
+	alpha.call("POST", "/v1/control/invites", map[string]string{"node": "beta"}, &invite)
 	waitUp(beta)
 	beta.call("POST", "/v1/control/join", map[string]string{"code": invite.Code}, nil)
 	// beta lets alpha change it; alpha requests a Program and a Link there.

@@ -34,7 +34,7 @@ func TestDialSocketMatchesOpenAPI(t *testing.T) {
 		t.Fatal("dial.yaml lacks x-connect")
 	}
 
-	dir, _ := os.MkdirTemp("/tmp", "dl")
+	dir, _ := os.MkdirTemp("", "dl")
 	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

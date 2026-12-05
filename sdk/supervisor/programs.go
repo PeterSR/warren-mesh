@@ -29,6 +29,9 @@ type ProgramConfig struct {
 	Log                        *slog.Logger
 	// Unmanaged serves a manually started Warren outside an installed seed.
 	Unmanaged bool
+	// Now is the clock of the restart backoff and the replace grace. It
+	// defaults to time.Now; tests set it to drive time by hand.
+	Now func() time.Time
 }
 
 type instance struct {
@@ -118,6 +121,9 @@ type stopping struct {
 func openPrograms(cfg ProgramConfig) (*programs, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
 	p := &programs{cfg: cfg, path: filepath.Join(cfg.Seed.StateDir, "supervisor-programs.json"), states: map[string]*programState{}}
 	if raw, err := os.ReadFile(p.path); err == nil {
@@ -590,7 +596,7 @@ func (p *programs) program(ctx context.Context, c *Client, want Program, s *prog
 		}
 		return []Status{{ID: want.Name, Spec: want.Digest, State: StateStopped}}, err
 	}
-	now := time.Now()
+	now := p.cfg.Now()
 	if current := s.Processes[s.Current]; current != nil && p.stops[current.Launch.Nonce] == nil {
 		// An error here is the instance loop's below to handle.
 		proc, err := p.cfg.Backend.Inspect(ctx, current.Launch)

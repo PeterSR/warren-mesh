@@ -447,3 +447,20 @@ func TestCheckProgramScripts(t *testing.T) {
 		t.Fatalf("no manifest: %v", err)
 	}
 }
+
+// A development build (a pre-release of the release it works towards) can be
+// moved to that release, and a development build is below it.
+func TestCoreVersionWithDevBuild(t *testing.T) {
+	dev := "0.1.1-dev.20261205170804.g0123456"
+	for _, v := range []string{"0.1.1", "0.1.2", dev} {
+		if err := CheckCoreVersion(v, dev); err != nil {
+			t.Fatalf("%s over %s: %v", v, dev, err)
+		}
+	}
+	if err := CheckCoreVersion("0.1.0", dev); !errors.Is(err, ErrDowngrade) {
+		t.Fatalf("0.1.0 over %s: %v", dev, err)
+	}
+	if err := CheckCoreVersion(dev, "0.1.1"); !errors.Is(err, ErrDowngrade) {
+		t.Fatalf("a dev build over its release: %v", err)
+	}
+}

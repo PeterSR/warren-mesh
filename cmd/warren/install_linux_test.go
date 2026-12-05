@@ -48,10 +48,10 @@ func newBurrowRig(t *testing.T) *burrowRig {
 	// Their cleanups run last and kill every process started under them:
 	// the exec supervisor leaves its programs running when it stops. A run
 	// that was killed is cleaned up by the next one.
-	root := testproc.Dir(t, "", "install-")
+	root := testproc.Dir(t, "", "wi-")
 	// The long GOTMPDIR stays on disk. A short alias keeps only the
 	// kernel's socket path strings within the Unix socket limit.
-	short := testproc.Dir(t, "/tmp", "install-")
+	short := testproc.Dir(t, "", "wi-")
 	alias := filepath.Join(short, "r")
 	if err := os.Symlink(root, alias); err != nil {
 		t.Fatal(err)
@@ -93,7 +93,7 @@ func newBurrowRig(t *testing.T) *burrowRig {
 	}
 	buildPreset := func(name string, port int) string {
 		t.Helper()
-		raw, err := preset.Build("linux-exec", arch, version.Version, bins)
+		raw, err := preset.Build("linux-exec", arch, version.Release, bins)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,6 +227,11 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 	}
 	if beta.Node != "beta" || beta.Mesh != alpha.Mesh || beta.Staged != 0 {
 		t.Fatalf("unexpected joined target: %+v", beta)
+	}
+	// The burrowed target ran warren from a staging directory that is gone
+	// now; the install left it a warren command.
+	if out, err := exec.Command(filepath.Join(b, ".local", "bin", "warren"), "version").CombinedOutput(); err != nil {
+		t.Fatalf("the target's warren command: %v %s", err, out)
 	}
 	testwait.For(t, "alpha to list beta's key in beta's status", func() bool {
 		raw, err := run(a, "status", "--node", "beta")

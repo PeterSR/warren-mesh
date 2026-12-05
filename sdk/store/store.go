@@ -19,6 +19,8 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+
+	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 )
 
 // MaxArtifactSize bounds one artifact: Warren refuses larger uploads.
@@ -44,8 +46,7 @@ func New(dir string) (*Client, error) {
 // NewSocket uses an explicit socket path.
 func NewSocket(path string) *Client {
 	return &Client{hc: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", path)
+		return fsutil.DialUnix(ctx, nil, path)
 	}}}}
 }
 

@@ -16,7 +16,7 @@ import (
 
 func TestReadConfigIfServed(t *testing.T) {
 	var cfg struct{ Port int }
-	dir, err := os.MkdirTemp("/tmp", "lc-")
+	dir, err := os.MkdirTemp("", "lc-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestListenRetryWaitsForRelease(t *testing.T) {
 }
 
 func serveConfig(t *testing.T, body string) string {
-	dir, err := os.MkdirTemp("/tmp", "lc-")
+	dir, err := os.MkdirTemp("", "lc-")
 	if err != nil {
 		t.Fatal(err)
 	}

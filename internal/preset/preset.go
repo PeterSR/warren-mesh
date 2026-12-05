@@ -153,17 +153,22 @@ func Load(ctx context.Context, source, platform, pin string, trust *bundle.Trust
 	if source == "" {
 		return p, errors.New("no default preset for the platform")
 	}
+	named := false
 	if _, ok := variants[source]; ok {
-		want.Name, want.Version = source, version.Version
+		named = true
+		want.Name, want.Version = source, version.Published
 		file := Filename(source, platform)
 		if dir := os.Getenv("WARREN_PRESET_DIR"); dir != "" {
 			source = filepath.Join(dir, file)
 		} else {
-			source = release + version.Version + "/" + file
+			source = release + version.Published + "/" + file
 		}
 	}
 	doc, err := read(ctx, source, bundle.MaxManifest)
 	if err != nil {
+		if named && version.Version != version.Published {
+			return p, fmt.Errorf("%w (this is a development build, %s, so the named preset is looked up in release %s, which may not be published; set WARREN_PRESET_DIR or pass a preset file)", err, version.Version, version.Published)
+		}
 		return p, err
 	}
 	sig, err := read(ctx, source+".minisig", 16<<10)

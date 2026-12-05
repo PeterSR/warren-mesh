@@ -72,7 +72,9 @@ paths:
       summary: Hand Warren a channel someone else opened to this machine. Upgrades to raw bytes.
       description: |
         No body. After the 101 the connection carries raw bytes in both
-        directions, which the plugin copies to and from the network unchanged.
+        directions, which the plugin copies to and from the network unchanged,
+        unless Warren took the socket the plugin handed over
+        (docs/link-api.md, "Handing over the connection").
       parameters:
         - name: Connection
           in: header
@@ -87,14 +89,21 @@ paths:
           in: header
           description: "Where the channel came from on the network, shown to admission plugins. It also counts the channel against the per-address limit of channels in handshake, by IP without the port (IPv6 grouped by /64) or, for any other address, the address without its port. A loopback address or none counts only against the link's limit."
           schema: {type: string, maxLength: 512}
+        - name: X-Warren-Hand-Over
+          in: header
+          description: The plugin offers its socket to the remote end, to be handed over after the 101 in the byte exchange of docs/link-api.md, for Warren to take instead of having the plugin copy the bytes. An older Warren ignores it.
+          schema: {type: string, const: fd}
       responses:
         '101':
-          description: The connection is now the channel.
+          description: The connection is now the channel, or, with X-Warren-Hand-Over, Warren asks for the socket with one byte, the plugin answers with one byte that carries it, Warren acknowledges with one byte, and the socket is the channel; the plugin then closes its own copy and this connection.
           headers:
             Connection:
               schema: {type: string, const: Upgrade}
             Upgrade:
               schema: {type: string, const: warren-channel}
+            X-Warren-Hand-Over:
+              description: Warren will take the offered socket in the byte exchange that follows. Without it the plugin copies the bytes as before.
+              schema: {type: string, const: fd}
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':

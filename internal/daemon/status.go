@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
+	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/peer"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 )
@@ -107,6 +109,10 @@ type Status struct {
 	Generation uint64                `json:"generation"`
 	// Staged counts the objects waiting for init or join to be committed.
 	Staged int `json:"staged"`
+	// StagedUnreadable names the staged rows (Kind/name) that cannot be
+	// read. They are not counted in Staged, so nothing waits on them;
+	// `warren delete Kind/name` drops one.
+	StagedUnreadable []string `json:"stagedUnreadable,omitempty"`
 	// StaleBy lists committed objects whose deploying key the committed
 	// NodePolicy no longer accepts (`warren delete --by <key>` removes them).
 	StaleBy []receive.Deployment `json:"staleBy"`
@@ -185,11 +191,18 @@ func (d *Daemon) Status() Status {
 	}
 	s.Generation, _ = d.node.Store().LastGen()
 	if staged, err := d.node.Store().MetaByPrefix(stagedPrefix); err == nil {
-		for _, v := range staged {
-			if strings.TrimSpace(v) != "" {
-				s.Staged++
+		for key, v := range staged {
+			if strings.TrimSpace(v) == "" {
+				continue
 			}
+			var o object.Object
+			if json.Unmarshal([]byte(v), &o) != nil {
+				s.StagedUnreadable = append(s.StagedUnreadable, key)
+				continue
+			}
+			s.Staged++
 		}
+		slices.Sort(s.StagedUnreadable)
 	}
 	if st.Mesh != "" && st.Err == nil {
 		if stale, err := e.StaleBy(); err == nil && stale != nil {

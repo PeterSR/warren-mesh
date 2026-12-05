@@ -48,7 +48,7 @@ func revokeMember(t *testing.T, sponsor, member *tnode) {
 // of like.
 func sameKeyNode(t *testing.T, ctx context.Context, name string, like *tnode) *tnode {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "wm")
+	root, err := os.MkdirTemp("", "wm")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func spent(list []invite.Pending) bool {
 func TestCrashAfterSigningKeepsInviteSpent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	root, err := os.MkdirTemp("/tmp", "wm")
+	root, err := os.MkdirTemp("", "wm")
 	if err != nil {
 		t.Fatal(err)
 	}

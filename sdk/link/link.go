@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/internal/handover"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 )
 
@@ -54,6 +55,8 @@ type Client struct {
 	DialTimeout time.Duration // default 10 s
 	BackoffMin  time.Duration // default 1 s
 	BackoffMax  time.Duration // default 30 s
+
+	handoverWait time.Duration // default 10 s; tests shorten it
 
 	mu     sync.Mutex
 	self   Self
@@ -167,7 +170,7 @@ type held struct {
 func (c *Client) hold(ctx context.Context) error {
 	hc := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", c.Socket)
+			return fsutil.DialUnix(ctx, nil, c.Socket)
 		},
 		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: 10 * time.Second,
@@ -271,6 +274,18 @@ func (c *Client) connect(ctx context.Context, wc net.Conn) {
 		reply(wc, status, "not-sent", err.Error())
 		return
 	}
+	// Warren asked for the connection itself: confirm, and hand it over
+	// once Warren asks. Warren sends nothing before the answer, so nothing
+	// read here is left behind.
+	if req.Header.Get(handover.Header) == handover.Value && br.Buffered() == 0 && handover.Possible(wc, nc) {
+		if _, err := io.WriteString(wc, "HTTP/1.1 200 OK\r\n"+handover.Header+": "+handover.Value+"\r\n\r\n"); err != nil {
+			wc.Close()
+			nc.Close()
+			return
+		}
+		c.handOver(wc, br, nc)
+		return
+	}
 	if _, err := io.WriteString(wc, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
 		wc.Close()
 		nc.Close()
@@ -301,14 +316,21 @@ func (c *Client) Incoming(ctx context.Context, nc net.Conn, remote string, past 
 	}
 	past = sync.OnceFunc(past)
 	defer past()
-	wc, err := (&net.Dialer{}).DialContext(ctx, "unix", c.Socket)
+	wc, err := fsutil.DialUnix(ctx, nil, c.Socket)
 	if err != nil {
 		nc.Close()
 		return
 	}
 	req, _ := http.NewRequest("POST", "http://warren/v1/link/channels", nil)
 	req.Header.Set("X-Warren-Link-Address", remote)
-	ch, _, err := upgrade.Dial(wc, req, "warren-channel")
+	offer := handover.Possible(wc, nc)
+	if offer {
+		// Offer the connection itself with the request. Warren confirms in
+		// its answer once it will take it; an older Warren does not, and the
+		// copy here carries the channel as before.
+		req.Header.Set(handover.Header, handover.Value)
+	}
+	ch, resp, err := upgrade.Dial(wc, req, "warren-channel")
 	if err != nil {
 		c.log().Debug("channel refused", "err", err)
 		wc.Close()
@@ -316,7 +338,38 @@ func (c *Client) Incoming(ctx context.Context, nc net.Conn, remote string, past 
 		return
 	}
 	past()
+	if offer && resp.Header.Get(handover.Header) == handover.Value {
+		c.handOver(wc, ch, nc)
+		return
+	}
 	upgrade.Pipe(ch, nc)
+}
+
+// handOver is the plugin's side of the exchange in internal/handover, after
+// an HTTP message that confirmed it: wait for the ask on r (which holds any
+// bytes read past the message), send nc's socket, and keep nc until Warren
+// acknowledges or the connection ends, then close everything. A failure
+// ends the channel; the stream is no longer plain HTTP.
+func (c *Client) handOver(wc net.Conn, r io.Reader, nc net.Conn) {
+	defer wc.Close()
+	defer nc.Close()
+	wait := c.handoverWait
+	if wait <= 0 {
+		wait = 10 * time.Second
+	}
+	_ = wc.SetDeadline(time.Now().Add(wait))
+	if err := handover.ReadAsk(r); err != nil {
+		c.log().Debug("no ask for the socket", "err", err)
+		return
+	}
+	if err := handover.Send(wc, nc); err != nil {
+		c.log().Debug("socket not handed over", "err", err)
+		return
+	}
+	// Whatever ends this read (the acknowledgement, the end of the
+	// connection, the timeout) lets nc go: Warren either holds its own copy
+	// by now or has given up.
+	_ = handover.ReadAck(r)
 }
 
 // Up reports whether Warren has accepted the routes request, so incoming
@@ -334,7 +387,7 @@ func ReadConfig(ctx context.Context, socket string, config any) error {
 // server leaves out reads as empty.
 func ReadSections(ctx context.Context, socket string, config, shared any) error {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		return fsutil.DialUnix(ctx, nil, socket)
 	}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}

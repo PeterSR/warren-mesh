@@ -35,11 +35,20 @@ func accessKeys(name string, kinds, keys []string) object.AcceptRule {
 func outcome(t *testing.T, operator, target *testNode, v *object.Version, want string) RequestResult {
 	t.Helper()
 	var got RequestResult
-	ctx, cancel := context.WithTimeout(operator.ctx, 5*time.Second)
-	defer cancel()
+	var lastErr error
+	defer func() {
+		if t.Failed() {
+			t.Logf("request %s: last outcome %q, last error %v", v.Object.Metadata.Name, got.Outcome, lastErr)
+		}
+	}()
 	testwait.For(t, fmt.Sprintf("request %s: %s", v.Object.Metadata.Name, want), func() bool {
+		// Each attempt has its own bound. One bound for all of them meant a
+		// single slow attempt (a pipe that was not up yet) expired it for
+		// good, and every later attempt failed at once for the rest of the wait.
+		ctx, cancel := context.WithTimeout(operator.ctx, 5*time.Second)
+		defer cancel()
 		result, err := operator.n.RequestOutcome(ctx, target.fp(), v.Digest.String())
-		got = result
+		got, lastErr = result, err
 		return err == nil && got.Outcome == want
 	})
 	return got
@@ -490,7 +499,22 @@ func TestRequestEvaluationRateAcrossRestart(t *testing.T) {
 	assertPending()
 	advance(target, time.Minute+time.Second)
 	must(t, target.e.Sweep())
-	outcome(t, op, target, queued, store.OutcomeCommitted)
+	// The sweep evaluates what its clock released before it returns, so the
+	// decision is in the target's store now. Check it there first: a failure
+	// is then the engine's, not a pipe's, and no wait hides it.
+	row, err := target.db.Request(queued.Digest.String())
+	must(t, err)
+	if row.Outcome != store.OutcomeCommitted {
+		t.Fatalf("the queued request is %q after the budget window passed and the sweep ran", row.Outcome)
+	}
+	// One direct call, no retry: assertPending just made a round trip over
+	// this session, so a failure here is a real transport fault.
+	ctx, cancel := context.WithTimeout(op.ctx, 5*time.Second)
+	defer cancel()
+	got, err := op.n.RequestOutcome(ctx, target.fp(), queued.Digest.String())
+	if err != nil || got.Outcome != store.OutcomeCommitted {
+		t.Fatalf("the committed decision over the session: %q, %v", got.Outcome, err)
+	}
 }
 
 func TestPreRevocationRequestRefusedAfterReadmission(t *testing.T) {

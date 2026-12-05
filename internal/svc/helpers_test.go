@@ -42,7 +42,7 @@ func quietLog() *slog.Logger {
 // startNode starts a node named name with a TCP link and the service layer.
 func startNode(t testing.TB, name string) *tnode {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "wv")
+	root, err := os.MkdirTemp("", "wv")
 	if err != nil {
 		t.Fatal(err)
 	}

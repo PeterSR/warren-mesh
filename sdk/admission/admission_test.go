@@ -17,7 +17,7 @@ import (
 // A plugin built on the SDK gets its config at the handshake, sees the
 // checks of Warren's admission hub and its verdicts reach the hub.
 func TestPluginAgainstWarren(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "adm")
+	dir, err := os.MkdirTemp("", "adm")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestPluginAgainstWarren(t *testing.T) {
 // Serve reports false, so Run keeps backing off instead of retrying at
 // once.
 func TestMalformedConfigNoSession(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "adm")
+	dir, err := os.MkdirTemp("", "adm")
 	if err != nil {
 		t.Fatal(err)
 	}

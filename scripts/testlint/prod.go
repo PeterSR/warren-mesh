@@ -15,9 +15,18 @@ import (
 // follow.
 const fsutilAnnotation = "fsutil:ok"
 
+// termsafeAnnotation allows a flagged print in cmd/warren; a reason must
+// follow.
+const termsafeAnnotation = "termsafe:ok"
+
 // prodSkipDirs are the directories that may make the raw calls: the
 // primitives themselves and the repository's own tooling.
 var prodSkipDirs = []string{"internal/fsutil", "scripts"}
+
+// handoverDir is the one package that may take a descriptor off a socket: a
+// descriptor that arrives by recvmsg must be counted, limited and closed in
+// one place, whatever the system does with a message that does not fit.
+const handoverDir = "internal/handover"
 
 // inetNetworks are the network names that never make a Unix socket. A
 // listener whose network is anything else, or is not a string literal (or a
@@ -65,7 +74,9 @@ func stringConsts(f *ast.File) map[string]string {
 }
 
 // checkProdFile returns the unannotated raw file system calls of a
-// production (non-test) file at rel: a Unix listener not made by
+// production (non-test) file at rel: a descriptor taken off a socket
+// (ReadMsgUnix, Recvmsg, ParseSocketControlMessage or ParseUnixRights)
+// outside internal/handover, which owns it, a Unix listener not made by
 // fsutil.ListenUnix (a client that sees the path may be refused, a close may
 // unlink a newer socket), flock or LockFileEx not through fsutil.Lock (each
 // site grows its own wait loop; flock and fcntl locks are found through the
@@ -74,7 +85,9 @@ func stringConsts(f *ast.File) map[string]string {
 // opens with os.Open (the path may be replaced in between: use
 // fsutil.ReadSmall). A listener whose network is not a string literal (or a
 // constant of the file) naming tcp or udp is flagged: it may be a Unix
-// socket.
+// socket. os.Chtimes is flagged too: stamping a file moves its change time,
+// and fsutil.SHA256FileCached keys its sums by that, so one stamp makes every
+// process on the host hash the file again.
 func checkProdFile(path, rel string) ([]string, error) {
 	for _, dir := range prodSkipDirs {
 		if rel == dir || strings.HasPrefix(rel, dir+"/") {
@@ -86,8 +99,17 @@ func checkProdFile(path, rel string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	inHandover := rel == handoverDir || strings.HasPrefix(rel, handoverDir+"/")
 	allowed := allowedLines(fset, f, fsutilAnnotation)
+	termAllowed := allowedLines(fset, f, termsafeAnnotation)
+	inCLI := rel == "cmd/warren" || strings.HasPrefix(rel, "cmd/warren/")
 	var out []string
+	// flagHard is a finding no annotation silences: what the rule protects
+	// has one owner, and a reason written at the call site cannot change that.
+	flagHard := func(pos token.Pos, what string) {
+		p := fset.Position(pos)
+		out = append(out, fmt.Sprintf("%s:%d: %s (not suppressible: only internal/handover may do this)", p.Filename, p.Line, what))
+	}
 	flag := func(pos token.Pos, what string) {
 		p := fset.Position(pos)
 		if !allowed[p.Line] {
@@ -96,6 +118,37 @@ func checkProdFile(path, rel string) ([]string, error) {
 	}
 	imports := importPaths(f)
 	consts := stringConsts(f)
+	// inCore is Warren's own code, which reads sockets a plugin or a client
+	// can attach descriptors to. The plugin commands cannot import fsutil, so
+	// they annotate the call and say how the connection is guarded.
+	inCore := strings.HasPrefix(rel, "internal/") || strings.HasPrefix(rel, "sdk/") || strings.HasPrefix(rel, "cmd/")
+	// unixDial reports whether call dials a network that is literally unix:
+	// net.Dial and net.DialTimeout, a Dialer's Dial (network first) or its
+	// DialContext (network second), or is net.DialUnix, which is always one.
+	// net.FileConn makes a connection of whatever socket it is given, a unix
+	// one included, so it counts too.
+	unixDial := func(call *ast.CallExpr, pkg, name string) bool {
+		idx := -1
+		switch {
+		case pkg == "net" && (name == "DialUnix" || name == "FileConn"):
+			return true
+		case pkg == "net" && (name == "Dial" || name == "DialTimeout"), pkg == "" && name == "Dial":
+			idx = 0
+		case pkg == "" && name == "DialContext":
+			idx = 1
+		}
+		if idx < 0 || len(call.Args) <= idx {
+			return false
+		}
+		var v string
+		switch a := call.Args[idx].(type) {
+		case *ast.BasicLit:
+			v, _ = strconv.Unquote(a.Value)
+		case *ast.Ident:
+			v = consts[a.Name]
+		}
+		return v == "unix" || v == "unixpacket"
+	}
 	// pkgCall returns the import path of the package a call is made on
 	// ("" for a method or a function of this package) and the called name.
 	pkgCall := func(call *ast.CallExpr) (pkg, name string) {
@@ -129,6 +182,11 @@ func checkProdFile(path, rel string) ([]string, error) {
 		}
 		return inetNetworks[v]
 	}
+	termFlag := func(pos token.Pos, what string) {
+		if p := fset.Position(pos); !termAllowed[p.Line] {
+			out = append(out, fmt.Sprintf("%s:%d: %s: text that can come from another host may reach the terminal (print through the output helpers in cmd/warren/out.go, clean it with internal/termsafe, or annotate with // %s <reason>)", p.Filename, p.Line, what, termsafeAnnotation))
+		}
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
@@ -146,10 +204,29 @@ func checkProdFile(path, rel string) ([]string, error) {
 				if len(n.Args) > network && !inetNetwork(n.Args[network]) {
 					flag(n.Pos(), name+" with a network that is not a literal tcp or udp one: a raw Unix listener")
 				}
+			case !inHandover && (name == "ReadMsgUnix" || ((pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Recvmsg" || name == "RecvmsgBuffers" || name == "ParseSocketControlMessage" || name == "ParseUnixRights"))):
+				flagHard(n.Pos(), name+": a descriptor is taken off a socket only by internal/handover.Receive")
+			case inCore && !(inHandover && name == "FileConn") && unixDial(n, pkg, name):
+				flag(n.Pos(), name+" of a unix socket, or of a descriptor that may be one: a plain read on macOS keeps the descriptors the peer attaches, so Warren reads every unix connection through fsutil.DialUnix or fsutil.ListenUnix")
+			case inCLI && ((pkg == "encoding/json" && name == "MarshalIndent") || (pkg == "fmt" && (name == "Print" || name == "Printf" || name == "Println"))):
+				// JSON from a remote host, or text printed straight past
+				// the CLI's output helpers (outf, outln, termOut, termErr),
+				// is text another host chose: it goes through
+				// internal/termsafe before the terminal, or says why not.
+				termFlag(n.Pos(), types.ExprString(n.Fun))
+			case pkg == "os" && name == "Chtimes":
+				flag(n.Pos(), "os.Chtimes: it changes the file's change time, which invalidates every hash cache keyed by it (use of a content-addressed file belongs in an index, not its timestamps)")
 			case (pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Flock" || name == "FcntlFlock"):
 				flag(n.Pos(), name+": a raw file lock")
 			case (pkg == "golang.org/x/sys/windows" || pkg == "syscall") && name == "LockFileEx":
 				flag(n.Pos(), name+": a raw file lock")
+			}
+		case *ast.SelectorExpr:
+			// os.Stdout and os.Stderr, however used (written to, passed to
+			// fmt.Fprint*, io.Copy or a logger): the CLI prints through
+			// termOut, termErr, outf and outln, which clean what they write.
+			if id, ok := n.X.(*ast.Ident); ok && inCLI && id.Obj == nil && imports[id.Name] == "os" && (n.Sel.Name == "Stdout" || n.Sel.Name == "Stderr") {
+				termFlag(n.Pos(), "os."+n.Sel.Name)
 			}
 		case *ast.FuncDecl:
 			if n.Body == nil {

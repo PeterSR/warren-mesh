@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func TestKilledOwnerLeavesNoChildren(t *testing.T) {
 	}
 	pidsFile := ""
 	testwait.For(t, "helper started its processes", func() bool {
-		m, _ := filepath.Glob(filepath.Join(parent, "run-*", "pids"))
+		m, _ := filepath.Glob(filepath.Join(parent, "wrun-*", "pids"))
 		if len(m) == 1 {
 			pidsFile = m[0]
 			raw, _ := os.ReadFile(pidsFile)
@@ -49,7 +50,7 @@ func TestKilledOwnerLeavesNoChildren(t *testing.T) {
 	testwait.For(t, "attached child gone", func() bool { return gone(child) })
 	testwait.For(t, "grandchild gone", func() bool { return gone(grandchild) })
 	testwait.For(t, "directory removed", func() bool {
-		m, _ := filepath.Glob(filepath.Join(parent, "run-*"))
+		m, _ := filepath.Glob(filepath.Join(parent, "wrun-*"))
 		return len(m) == 0
 	})
 }
@@ -59,8 +60,8 @@ func TestKilledOwnerLeavesNoChildren(t *testing.T) {
 // and leaves a live owner's directory alone.
 func TestSweepTakesDeadOwnersProcesses(t *testing.T) {
 	parent := t.TempDir()
-	dead := filepath.Join(parent, "run-dead")
-	live := filepath.Join(parent, "run-live")
+	dead := filepath.Join(parent, "wrun-dead")
+	live := filepath.Join(parent, "wrun-live")
 	for dir, owner := range map[string]string{dead: "1 1", live: selfIdentity()} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -80,7 +81,7 @@ func TestSweepTakesDeadOwnersProcesses(t *testing.T) {
 		return cmd
 	}
 	orphan, kept := start(dead), start(live)
-	Sweep(parent, "run-")
+	Sweep(parent, "wrun-")
 	testwait.For(t, "orphan swept", func() bool { return gone(orphan.Process.Pid) })
 	if gone(kept.Process.Pid) {
 		t.Fatal("a live owner's process was killed")
@@ -94,7 +95,7 @@ func TestSweepTakesDeadOwnersProcesses(t *testing.T) {
 }
 
 func helper(t *testing.T, parent string) {
-	dir, _, err := MkdirOwned(parent, "run-")
+	dir, _, err := MkdirOwned(parent, "wrun-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,4 +121,117 @@ func helper(t *testing.T, parent string) {
 func gone(pid int) bool {
 	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	return err != nil || strings.Contains(string(raw), ") Z ")
+}
+
+// A directory with no owner file is never ours: however old it is and
+// whatever process uses it, a sweep leaves it, and a prefix that is not
+// distinctive sweeps nothing at all.
+func TestSweepLeavesUnmarkedDirectories(t *testing.T) {
+	parent := t.TempDir()
+	unmarked := filepath.Join(parent, "wrun-unmarked")
+	other := filepath.Join(parent, "i-someone-elses")
+	for _, d := range []string{unmarked, other} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Unix(1_000_000_000, 0)
+		if err := os.Chtimes(d, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("sleep", "300")
+	cmd.Env = []string{"HOME=" + unmarked}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = cmd.Wait() }()
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	Sweep(parent, "wrun-")
+	Sweep(parent, "i")
+	Sweep(parent, "")
+	if gone(cmd.Process.Pid) {
+		t.Fatal("a process using an unmarked directory was killed")
+	}
+	for _, d := range []string{unmarked, other} {
+		if _, err := os.Stat(d); err != nil {
+			t.Fatalf("an unmarked directory was removed: %v", err)
+		}
+	}
+	if _, _, err := MkdirOwned(parent, "i"); err == nil {
+		t.Fatal("a prefix that is not distinctive was accepted")
+	}
+}
+
+// Sweep running against MkdirOwned never removes a live directory: the owner
+// file is complete when it appears, and one that does not parse is not
+// taken for a dead owner.
+func TestSweepNeverRemovesALiveDirectory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes a while")
+	}
+	parent := t.TempDir()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					Sweep(parent, "wlive-")
+				}
+			}
+		}()
+	}
+	lost := 0
+	for range 800 {
+		dir, release, err := MkdirOwned(parent, "wlive-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			lost++
+		}
+		release()
+	}
+	close(stop)
+	wg.Wait()
+	if lost != 0 {
+		t.Fatalf("%d live directories were removed by a concurrent sweep", lost)
+	}
+}
+
+func TestUnparsedOwnerIsNotDead(t *testing.T) {
+	for _, owner := range []string{"", "12", "x 1", "0 1", "-3 1", "12 a b"} {
+		if !alive(owner) {
+			t.Errorf("owner %q was taken for dead", owner)
+		}
+	}
+	if alive("999999999 1") {
+		t.Error("a parseable owner that is gone was taken for alive")
+	}
+}
+
+// The state a concurrent Sweep could see while an owner file is being
+// written, held still: an empty file, or half of the identity.
+func TestSweepLeavesAHalfWrittenOwner(t *testing.T) {
+	parent := t.TempDir()
+	for name, content := range map[string]string{"whalf-empty": "", "whalf-pid": "123"} {
+		dir := filepath.Join(parent, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ownerFile), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	Sweep(parent, "whalf-")
+	for _, name := range []string{"whalf-empty", "whalf-pid"} {
+		if _, err := os.Stat(filepath.Join(parent, name)); err != nil {
+			t.Errorf("%s was removed: %v", name, err)
+		}
+	}
 }

@@ -50,7 +50,7 @@ func TestMain(m *testing.M) {
 	}
 	// The test programs run from here. A run that was killed left its
 	// processes behind; making the directory sweeps them.
-	dir, release, err := testproc.MkdirOwned("/tmp", "wdbin-")
+	dir, release, err := testproc.MkdirOwned("", "wdbin-")
 	if err != nil {
 		panic(err)
 	}
@@ -113,7 +113,7 @@ func newNodeLib(t *testing.T, name, lib string) *enode {
 	}
 	// The supervisor's programs run in their own process groups and outlive
 	// it, so the node's directory kills whatever still runs under it.
-	n := &enode{t: t, name: name, root: testproc.Dir(t, "/tmp", "wdnode-"), libDir: lib}
+	n := &enode{t: t, name: name, root: testproc.Dir(t, "", "wdnode-"), libDir: lib}
 	n.rt = filepath.Join(n.root, "r")
 	n.start()
 	t.Cleanup(n.stop)
