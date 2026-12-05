@@ -94,3 +94,25 @@ func TestBundleBadKeyLeavesNothing(t *testing.T) {
 		t.Fatalf("an archive was stored: %v", ents)
 	}
 }
+
+// An unsigned rebuild does not leave the signature of the archive it
+// replaced next to the new one.
+func TestBundleRebuildDropsOldSignature(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "preset")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "warren.yaml"), []byte("kind: Bundle\nformat: 1\nname: bench\nversion: 1.2.0\nplatform: linux/amd64\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := offlineFlags{out: filepath.Join(t.TempDir(), "b.tar.gz"), store: &artifact.Store{Dir: lib(t)}}
+	if err := os.WriteFile(f.out+".minisig", []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := buildBundle(f, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(f.out + ".minisig"); !os.IsNotExist(err) {
+		t.Fatalf("a stale signature stayed beside the new archive: %v", err)
+	}
+}

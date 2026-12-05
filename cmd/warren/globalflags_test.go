@@ -21,7 +21,9 @@ func TestSplitGlobalFlags(t *testing.T) {
 		{[]string{"--help"}, []string{"--help"}, nil},
 		{[]string{"--debug", "--help"}, []string{"--help"}, nil},
 		{[]string{"--mesh", "x", "-h"}, []string{"-h"}, nil},
-		{[]string{"--mesh", "x"}, []string{"--mesh", "x"}, nil},
+		{[]string{"--mesh", "x"}, nil, []string{"--mesh", "x"}},
+		{[]string{"--bogus", "--help"}, []string{"--help"}, nil},
+		{[]string{"--mesh", "a", "run", "--", "--mesh", "b"}, []string{"run", "--", "--mesh", "b"}, []string{"--mesh", "a"}},
 		{[]string{"--mesh", "x", "--debug", "status"}, []string{"status"}, []string{"--mesh", "x", "--debug"}},
 		{[]string{"--mesh", "a", "status", "--mesh", "a"}, []string{"status", "--mesh", "a"}, []string{"--mesh", "a"}},
 		{[]string{"--mesh", "x", "apply", "-f"}, []string{"apply", "-f"}, []string{"--mesh", "x"}},
@@ -42,6 +44,8 @@ func TestSplitGlobalFlagsErrors(t *testing.T) {
 		{"--mesh", "a", "--mesh", "b", "status"},
 		{"--debug", "status", "--debug=false"},
 		{"--debug", "--debug=false", "status"},
+		{"--mesh", "-x", "status"},
+		{"--mesh", "-h"},
 	} {
 		if rest, lead, err := splitGlobalFlags(in); err == nil {
 			t.Errorf("%v: no error, got %v %v", in, rest, lead)

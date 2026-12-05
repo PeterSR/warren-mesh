@@ -242,16 +242,23 @@ func splitGlobalFlags(args []string) (rest, lead []string, err error) {
 		case globalBoolFlags[name], globalValueFlags[name] && hasValue:
 			lead = append(lead, arg)
 			i++
-		case globalValueFlags[name] && i+1 < len(args):
+		case globalValueFlags[name] && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-"):
 			lead = append(lead, arg, args[i+1])
 			i += 2
 		case globalValueFlags[name]:
 			return nil, nil, fmt.Errorf("flag %s needs a value", arg)
 		default:
+			if wantsHelp(args[i+1:]) {
+				return []string{"--help"}, nil, nil
+			}
 			return nil, nil, fmt.Errorf("flag %s comes before the command; only --mesh, --node, --runtime-dir, --state-dir and --debug may, put it after the command", arg)
 		}
 	}
-	if len(lead) == 0 || i >= len(args) {
+	if i >= len(args) {
+		// Only flags: no command, which is usage.
+		return nil, lead, nil
+	}
+	if len(lead) == 0 {
 		return args, nil, nil
 	}
 	rest = args[i:]
@@ -261,11 +268,28 @@ func splitGlobalFlags(args []string) (rest, lead []string, err error) {
 	return rest, lead, nil
 }
 
+// wantsHelp reports whether -h or --help comes up among the leading flags
+// (before the command word or a "--"): help wins over a flag that is wrong.
+func wantsHelp(args []string) bool {
+	for _, a := range args {
+		if a == "-h" || a == "--help" || a == "-help" {
+			return true
+		}
+		if !strings.HasPrefix(a, "-") || a == "--" {
+			return false
+		}
+	}
+	return false
+}
+
 // globalValues reads the global flags out of args, as name to value (a
 // boolean without a value is "true").
 func globalValues(args []string) (vals map[string]string, conflict error) {
 	vals = map[string]string{}
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			break // what follows is arguments, not flags
+		}
 		name := strings.TrimLeft(args[i], "-")
 		if len(name) == len(args[i]) || len(args[i])-len(name) > 2 {
 			continue

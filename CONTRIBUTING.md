@@ -47,8 +47,10 @@ and a flake is fixed, not rerun.
   literal `/tmp` (`go run ./scripts/testlint` refuses it; `// tmp:ok <reason>` allows a
   path that is only data). On a host where `/tmp` is tmpfs (Fedora), tmpfs counts
   against memory caps and is often full: run the whole suite with a short disk
-  `TMPDIR` (for example `TMPDIR=/var/tmp/wt`; keep it short, unix socket paths are
-  limited to 108 bytes on Linux and 104 on macOS). The packages that use
+  `TMPDIR` (for example `TMPDIR=/var/tmp/wt`). Keep it short: unix socket paths are limited to
+  108 bytes on Linux and 104 on macOS, and the tests that start meshes need the
+  directory to be at most 34 bytes on Linux (30 on macOS) until a shared short
+  socket directory lands. The packages that use
   `warrentest.Main` point `TMPDIR` at a disk directory themselves; the others do not
   yet.
 - The timeout of a wait is a safety net, 60 seconds by default, scaled by
