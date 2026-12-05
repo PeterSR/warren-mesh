@@ -14,12 +14,17 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )
 
+// zeros64k is what the suites write when the content does not matter: one
+// buffer for all of them, as a Write only reads it. (A suite of thousands of
+// trials that made its own would run the garbage collector, which the leak
+// check of the package must not see run.)
+var zeros64k = make([]byte, 1<<16)
+
 // fillOnce writes to c until the kernel takes no more, and returns what it took.
 func fillOnce(c *Conn) (written int) {
 	_ = c.s.rc.Write(func(fd uintptr) bool {
-		buf := make([]byte, 1<<16)
 		for {
-			n, err := syscall.Write(int(fd), buf)
+			n, err := syscall.Write(int(fd), zeros64k)
 			written += max(n, 0)
 			if err != nil {
 				return true

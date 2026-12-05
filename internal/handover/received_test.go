@@ -235,6 +235,8 @@ func TestReceivedIOCopy(t *testing.T) {
 
 // BenchmarkReceivedThroughput moves 64 MiB one way through a handed-over
 // socket, against the same socket read and written as a plain *net.TCPConn.
+// (Leaks leaves the collector alone while benchmarks run, so the timings pay
+// for it as before.)
 func BenchmarkReceivedThroughput(b *testing.B) {
 	for _, plain := range []bool{false, true} {
 		name := "received"

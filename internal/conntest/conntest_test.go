@@ -267,7 +267,7 @@ func TestLeaksReportsADescriptorAndAGoroutine(t *testing.T) {
 		}
 		go func() { <-stop }()
 		return 0
-	}, &out, 200*time.Millisecond)
+	}, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
 	if code != 1 {
 		t.Fatalf("a run that leaked a descriptor and a goroutine returned %d", code)
 	}
@@ -298,11 +298,75 @@ func TestLeaksFindsADroppedConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 		return 0
-	}, &out, 200*time.Millisecond)
+	}, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
 	if runtime.GOOS == "linux" && code == 0 {
 		t.Fatal("a connection that was dropped without a close went unreported")
 	}
-	runtime.GC() // the finalizer closes it now, so the package's own check finds nothing
+	collect() // the finalizer closes it now, so the package's own check finds nothing
+}
+
+// excuse runs f, a test of the leak check that collects on purpose, and tells
+// the package's own check that those collections were not a defeat of it.
+func excuse(f func()) {
+	before := cycles()
+	f()
+	forced.Add(cycles() - before)
+}
+
+// What a package that allocates past the limit has to be told: a collection
+// ran the finalizers, so a connection dropped without a close may have gone
+// unseen, and the run fails instead of passing on a weakened check. (The
+// auditor's probe: a dropped connection, then a test that allocates a lot.)
+func TestLeaksFailsWhenACollectionDefeatedIt(t *testing.T) {
+	var out bytes.Buffer
+	var sink []byte
+	var code int
+	excuse(func() {
+		code = leaks(func() int {
+			if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+				defer ln.Close()
+				net.Dial("tcp", ln.Addr().String()) // dropped
+			}
+			for range 64 { // 64 MiB of garbage under a 16 MiB limit
+				sink = make([]byte, 1<<20)
+			}
+			_ = sink
+			return 0
+		}, &out, 200*time.Millisecond, leaksOptions{memLimit: 16 << 20})
+	})
+	collect() // the finalizer closes the dropped connection
+	if code != 1 || !strings.Contains(out.String(), "defeated") {
+		t.Fatalf("a run whose collector ran returned %d:\n%s", code, out.String())
+	}
+}
+
+// A package that says why it needs the collector is allowed it, and told.
+func TestLeaksAllowingGCSaysWhatItGaveUp(t *testing.T) {
+	var out bytes.Buffer
+	var code int
+	excuse(func() {
+		code = leaks(func() int {
+			runtime.GC()
+			return 0
+		}, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30, allowGC: "a test of ours allocates gigabytes"})
+	})
+	if code != 0 || !strings.Contains(out.String(), "best effort") || !strings.Contains(out.String(), "gigabytes") {
+		t.Fatalf("code %d:\n%s", code, out.String())
+	}
+}
+
+// A developer's GOGC is respected: the run is not tuned, and a collection is
+// reported, not failed.
+func TestLeaksRespectsGOGC(t *testing.T) {
+	t.Setenv("GOGC", "100")
+	var out bytes.Buffer
+	var code int
+	excuse(func() {
+		code = leaks(func() int { runtime.GC(); return 0 }, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
+	})
+	if code != 0 || !strings.Contains(out.String(), "GOGC is set") {
+		t.Fatalf("code %d:\n%s", code, out.String())
+	}
 }
 
 func TestLeaksAcceptsWhatSettles(t *testing.T) {
@@ -314,7 +378,7 @@ func TestLeaksAcceptsWhatSettles(t *testing.T) {
 			f.Close()
 		}()
 		return 0
-	}, &out, 3*time.Second)
+	}, &out, 3*time.Second, leaksOptions{memLimit: 2 << 30})
 	if code != 0 {
 		t.Fatalf("a close that is merely late was reported:\n%s", out.String())
 	}
@@ -332,7 +396,7 @@ func TestLeaksFindsASwappedDescriptor(t *testing.T) {
 		a.Close()
 		b, _ = os.Open("/dev/zero")
 		return 0
-	}, &out, 200*time.Millisecond)
+	}, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
 	if runtime.GOOS == "linux" && code == 0 {
 		t.Fatal("a leaked descriptor went unreported because another one was closed")
 	}
@@ -340,7 +404,7 @@ func TestLeaksFindsASwappedDescriptor(t *testing.T) {
 }
 
 func TestLeaksKeepsAFailingRunsCode(t *testing.T) {
-	if got := leaks(func() int { return 3 }, io.Discard, 0); got != 3 {
+	if got := leaks(func() int { return 3 }, io.Discard, 0, leaksOptions{memLimit: 2 << 30}); got != 3 {
 		t.Fatalf("got %d, want the run's own code", got)
 	}
 }

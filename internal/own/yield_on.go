@@ -3,6 +3,7 @@
 package own
 
 import (
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,14 +19,17 @@ var (
 	timers     sync.Map // *state -> func(d time.Duration, f func()) stopper
 )
 
-// Hook, if set, is called at every yield point of every connection, for a
-// test in another package that has no handle on a connection's state (the
-// SDK's, whose connection is made inside the call it tests).
-var Hook atomic.Pointer[func(point string)]
+// Hook, if set, is called at every yield point of every connection, with the
+// address of the far end of the connection it is for, for a test in another
+// package that has no handle on a connection's state (the SDK's, whose
+// connection is made inside the call it tests). A test acts only for the
+// address of the connection under test, so that a straggler from an earlier
+// test, which has other addresses, cannot trigger it.
+var Hook atomic.Pointer[func(point string, remote net.Addr)]
 
 func yield(s *state, point string) {
 	if h := Hook.Load(); h != nil {
-		(*h)(point)
+		(*h)(point, s.raw.RemoteAddr())
 	}
 	if h, ok := schedulers.Load(s); ok {
 		h.(func(string))(point)
