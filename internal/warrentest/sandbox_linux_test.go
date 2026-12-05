@@ -75,6 +75,36 @@ func init() {
 	})
 }
 
+// churnFile makes the file the churn reads and says how many MiB it may hold.
+// The file must not live on tmpfs or ramfs: those pages are charged to the
+// cgroup as shared memory and cannot be reclaimed with swap off, so a file
+// bigger than what the cap has left is an OOM, not pressure (/tmp is tmpfs on
+// Fedora). It looks for a disk-backed directory. With none, the file is
+// limited to a third of what the cap has left, so it can never be fatal.
+func churnFile(cgroupDir string, capBytes int64) (*os.File, int, error) {
+	dirs := []string{os.TempDir(), "/var/tmp"}
+	if d, err := os.UserCacheDir(); err == nil {
+		dirs = append(dirs, d)
+	}
+	if d, err := os.Getwd(); err == nil {
+		dirs = append(dirs, d)
+	}
+	for _, d := range dirs {
+		var st syscall.Statfs_t
+		if syscall.Statfs(d, &st) != nil || st.Type == 0x01021994 || st.Type == 0x858458f6 {
+			continue // tmpfs or ramfs
+		}
+		if f, err := os.CreateTemp(d, "warrentest-churn"); err == nil {
+			return f, churnBlocks, nil
+		}
+	}
+	cur, _ := strconv.ParseInt(strings.TrimSpace(readFile(cgroupDir+"/memory.current")), 10, 64)
+	blocks := int((capBytes - cur) / 3 >> 20)
+	blocks = min(max(blocks, 1), churnBlocks)
+	f, err := os.CreateTemp("", "warrentest-churn")
+	return f, blocks, err
+}
+
 func touched(n int) []byte {
 	b := make([]byte, n)
 	for i := 0; i < n; i += 4096 {
@@ -107,7 +137,7 @@ func leak() int {
 		}
 		time.Sleep(rampTime / time.Duration(steps)) // testwait:ok the leak is slow on purpose
 	}
-	f, err := os.CreateTemp("", "warrentest-churn")
+	f, blocks, err := churnFile(dir, max)
 	if err != nil {
 		fmt.Println("leak:", err)
 		return 1
@@ -118,7 +148,7 @@ func leak() int {
 	// reclaimable; the churn only reads it. Dirty pages would be an OOM on a
 	// slow disk, not pressure.
 	block := make([]byte, 1<<20)
-	for i := 0; i < churnBlocks; i++ {
+	for i := 0; i < blocks; i++ {
 		if _, err := f.WriteAt(block, int64(i)<<20); err != nil {
 			fmt.Println("leak:", err)
 			return 1
@@ -128,7 +158,7 @@ func leak() int {
 		}
 	}
 	for i := 0; time.Since(start) < leakTime; i++ {
-		if _, err := f.ReadAt(block, int64((i*7+3)%churnBlocks)<<20); err != nil && err != io.EOF {
+		if _, err := f.ReadAt(block, int64((i*7+3)%blocks)<<20); err != nil && err != io.EOF {
 			fmt.Println("leak:", err)
 			return 1
 		}
