@@ -214,14 +214,21 @@ func TestStoreErrorKeepsStagedChange(t *testing.T) {
 	}
 	d.joined()
 	apply(t, d, prog("p", "/bin/committed"))
-	// Staged over a committed version, so the row carries a real base digest.
-	if err := d.stage(object.Object{APIVersion: object.GroupWarren, Kind: object.KindProgram, Spec: []byte(`{"path":"/bin/staged"}`),
-		Metadata: object.Metadata{Name: "p"}}, false); err != nil {
-		t.Fatal(err)
-	}
 	boom := errors.New("injected store fault")
 	fault := func(string) (*store.Committed, error) { return nil, boom }
+	// The daemon's loop commits a live staged row as soon as it sees one, which
+	// is right but would take the row out from under this test. It flushes
+	// under changeMu, so holding that from the staging until the fault is in
+	// place means the loop meets the row only with the fault, which keeps it.
+	d.changeMu.Lock()
+	// Staged over a committed version, so the row carries a real base digest.
+	err := d.stage(object.Object{APIVersion: object.GroupWarren, Kind: object.KindProgram, Spec: []byte(`{"path":"/bin/staged"}`),
+		Metadata: object.Metadata{Name: "p"}}, false)
 	d.committedRow.Store(&fault)
+	d.changeMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.staged(); !errors.Is(err, boom) {
 		t.Fatalf("staged hid the store error: %v", err)
 	}
@@ -232,6 +239,9 @@ func TestStoreErrorKeepsStagedChange(t *testing.T) {
 		Metadata: object.Metadata{Name: "q"}}, false); !errors.Is(err, boom) {
 		t.Fatalf("stage hid the store error: %v", err)
 	}
+	// With the fault gone the loop may commit the row, so look before it can.
+	d.changeMu.Lock()
+	defer d.changeMu.Unlock()
 	d.committedRow.Store(nil)
 	staged, err := d.staged()
 	if err != nil || len(staged) != 1 || !strings.Contains(string(staged[0].Spec), "/bin/staged") {
