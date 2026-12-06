@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/handover"
 	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 )
 
 // These tests pin the ownership lines of link.go: each deferred close, each
@@ -162,7 +164,8 @@ func TestConnectClosesTheDialedConnectionWhenTheAnswerFails(t *testing.T) {
 func TestConnectTakesAConnectionThatIsOwnedAlready(t *testing.T) {
 	nc, far := tcpPair(t)
 	go func() { _, _ = io.Copy(far, far); far.Close() }()
-	cl := &Client{Net: networkFunc(func(context.Context, string) (net.Conn, error) { return own.Wrap(nc), nil })}
+	owned := own.Wrap(nc)
+	cl := &Client{Net: networkFunc(func(context.Context, string) (net.Conn, error) { return owned, nil })}
 	warren, done := connectOn(context.Background(), t, cl)
 	if _, err := io.WriteString(warren, connectHead("x:1", true)+"ping"); err != nil {
 		t.Fatal(err)
@@ -173,6 +176,9 @@ func TestConnectTakesAConnectionThatIsOwnedAlready(t *testing.T) {
 		t.Fatalf("answered %q, %v: want a plain 200 and the echo", got, err)
 	}
 	testwait.Closed(t, done, "connect to return")
+	if err := owned.Close(); !errors.Is(err, own.ErrMoved) {
+		t.Fatalf("the network's handle can still close the connection: %v", err)
+	}
 }
 
 // Cancelling the context ends a connect at each of its stages, and a cancel
@@ -425,4 +431,182 @@ func TestIncomingEndsWhenItsContextDoes(t *testing.T) {
 		wantClosed(t, w, "Incoming's connection to Warren")
 		wantClosed(t, far, "the connection Incoming was given")
 	})
+}
+
+// A stream the plugin got from a Warren client (an *own.Conn) is taken over
+// by Incoming like any other connection, and the handle the plugin kept can
+// no longer close it.
+func TestIncomingTakesAConnectionThatIsOwnedAlready(t *testing.T) {
+	nc, far := tcpPair(t)
+	owned := own.Wrap(nc)
+	sock := channelServer(t, func(c net.Conn, _ *http.Request) {
+		_, _ = io.WriteString(c, answer101+"\r\nhi")
+		c.Close()
+	})
+	done := incoming(context.Background(), &Client{Socket: sock}, owned, nil)
+	got, err := io.ReadAll(far)
+	if err != nil || string(got) != "hi" {
+		t.Fatalf("the far end got %q, %v", got, err)
+	}
+	far.Close()
+	testwait.Closed(t, done, "Incoming to return")
+	if err := owned.Close(); !errors.Is(err, own.ErrMoved) {
+		t.Fatalf("the plugin's handle can still close the connection: %v", err)
+	}
+}
+
+// A cancel is answered with nothing, at whatever stage it lands.
+func TestConnectAnswersNothingToACancel(t *testing.T) {
+	t.Run("before the request", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var dials atomic.Int32
+		cl := &Client{Net: networkFunc(func(context.Context, string) (net.Conn, error) {
+			dials.Add(1)
+			return nil, errors.New("dial")
+		})}
+		warren, done := connectOn(ctx, t, cl)
+		if _, err := io.WriteString(warren, connectHead("x:1", false)); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Closed(t, done, "connect to return")
+		if dials.Load() != 0 {
+			t.Fatal("a request that was read after the cancel was dialed")
+		}
+		if got := wantClosed(t, warren, "after the cancel"); len(got) != 0 {
+			t.Fatalf("a cancelled connect answered %q", got)
+		}
+	})
+	for _, tc := range []struct {
+		name    string
+		handing bool
+		dialed  bool // the dial returns a connection although the context ended
+	}{
+		{"during a dial that fails", false, false},
+		{"during a dial that works", false, true},
+		{"during a dial that works, hand over asked", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nc, far := tcpPair(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			cl := &Client{Net: networkFunc(func(context.Context, string) (net.Conn, error) {
+				cancel()
+				if tc.dialed {
+					return nc, nil
+				}
+				return nil, context.Canceled
+			})}
+			warren, done := connectOn(ctx, t, cl)
+			if _, err := io.WriteString(warren, connectHead("x:1", tc.handing)); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Closed(t, done, "connect to return")
+			if got := wantClosed(t, warren, "after the cancel"); len(got) != 0 {
+				t.Fatalf("a cancel during the dial was answered with %q", got)
+			}
+			if tc.dialed {
+				wantClosed(t, far, "the dialed connection")
+			}
+		})
+	}
+}
+
+// A request that does not arrive within the wait ends the connection without
+// an answer (the step that ran out of time interrupted it, and the peer sent
+// nothing to answer), where one that arrived and does not parse gets its 400.
+func TestConnectGivesUpOnARequestThatNeverArrives(t *testing.T) {
+	cl := &Client{requestWait: 50 * time.Millisecond} // testwait:ok the wait under test, shortened
+	warren, done := connectOn(context.Background(), t, cl)
+	testwait.Closed(t, done, "connect to give up")
+	if got := wantClosed(t, warren, "after the wait"); len(got) != 0 {
+		t.Fatalf("answered %q", got)
+	}
+}
+
+// A cancel that lands before Warren answers is logged as one, and the answer
+// that comes after it is not taken.
+func TestIncomingLogsACancelAsACancel(t *testing.T) {
+	nc, far := tcpPair(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sock := channelServer(t, func(c net.Conn, _ *http.Request) {
+		cancel()
+		_, _ = io.WriteString(c, answer101+"\r\n")
+	})
+	msgs := make(chan string, 16)
+	cl := &Client{Socket: sock, Log: slog.New(recordHandler{msgs})}
+	testwait.Closed(t, incoming(ctx, cl, nc, nil), "Incoming to return")
+	wantClosed(t, far, "the connection Incoming was given")
+	select {
+	case m := <-msgs:
+		if m != "channel cancelled" {
+			t.Fatalf("logged %q", m)
+		}
+	default:
+		t.Fatal("an answer that came after the cancel was taken")
+	}
+}
+
+type recordHandler struct{ msgs chan string }
+
+func (h recordHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h recordHandler) Handle(_ context.Context, r slog.Record) error {
+	select {
+	case h.msgs <- r.Message:
+	default:
+	}
+	return nil
+}
+func (h recordHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h recordHandler) WithGroup(string) slog.Handler      { return h }
+
+// A cancel while the plugin waits for the acknowledgement does not cut the
+// wait short: Warren, which has not yet taken the socket off the unix
+// connection, still finds the plugin's copy open, and the acknowledgement
+// still ends the exchange.
+func TestConnectKeepsItsCopyThroughACancelUntilTheAck(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	nc, far := tcpPair(t)
+	cl := &Client{handoverWait: time.Hour, Net: networkFunc(func(context.Context, string) (net.Conn, error) { return nc, nil })} // testwait:ok the wait the cancel must not cut, lengthened
+	warren, done := connectOn(ctx, t, cl)
+	if _, err := io.WriteString(warren, connectHead("x:1", true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := upgradeResponse(warren); err != nil {
+		t.Fatal(err)
+	}
+	if err := handover.WriteAsk(warren); err != nil {
+		t.Fatal(err)
+	}
+	testwait.For(t, "the plugin to wait for the acknowledgement", func() bool { return conntest.Parked("handover.ReadAck(") || closed(nc) })
+	cancel()
+	got, err := handover.Receive(warren, time.Now().Add(testwait.Timeout())) // testwait:ok the receive's own deadline, as a safety net
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Close()
+	if closed(nc) {
+		t.Fatal("the plugin closed its copy on a cancel while the socket was in flight")
+	}
+	if err := handover.WriteAck(warren); err != nil {
+		t.Fatalf("the acknowledgement was refused after a cancel: %v", err)
+	}
+	testwait.Closed(t, done, "connect to return")
+	if !closed(nc) {
+		t.Fatal("the plugin kept its copy after the acknowledgement")
+	}
+	if _, err := got.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 4)
+	if _, err := io.ReadFull(far, b); err != nil || string(b) != "ping" {
+		t.Fatalf("far end read %q, %v", b, err)
+	}
+}
+
+// upgradeResponse reads the plugin's answer to a CONNECT.
+func upgradeResponse(c net.Conn) (*http.Response, *bufio.Reader, error) {
+	return upgrade.ReadResponse(c, &http.Request{Method: http.MethodConnect})
 }

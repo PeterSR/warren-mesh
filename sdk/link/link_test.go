@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/conntest"
 	"github.com/warren-mesh/warren-mesh/internal/handover"
 	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testfd"
@@ -291,7 +292,7 @@ func TestIncomingHandsOverAndKeepsItsCopyUntilAcknowledged(t *testing.T) {
 	got, _ := testwait.Recv(t, haveSocket, "Warren to hold the socket")
 	defer got.Close()
 	// Warren holds the socket, has not acknowledged: the plugin's copy is open.
-	time.Sleep(50 * time.Millisecond) // testwait:ok a check that something does not happen: the plugin closing early
+	testwait.For(t, "the plugin to wait for the acknowledgement", func() bool { return conntest.Parked("handover.ReadAck(") || closed(mine) })
 	if closed(mine) {
 		t.Fatal("the plugin closed its copy before the acknowledgement")
 	}
@@ -455,7 +456,7 @@ func TestConnectHandsOverAndKeepsItsCopyUntilAcknowledged(t *testing.T) {
 		t.Fatal("the plugin wrote past its answer before it was asked")
 	}
 	mine, _ := testwait.Recv(t, dialed, "the plugin's dialed connection")
-	time.Sleep(50 * time.Millisecond) // testwait:ok a check that something does not happen: the plugin handing over before it is asked
+	testwait.For(t, "the plugin to wait for the ask", func() bool { return conntest.Parked("handover.ReadAsk(") || closed(mine) })
 	if closed(mine) {
 		t.Fatal("the plugin closed the connection before it was asked")
 	}
@@ -467,7 +468,7 @@ func TestConnectHandsOverAndKeepsItsCopyUntilAcknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer got.Close()
-	time.Sleep(50 * time.Millisecond) // testwait:ok a check that something does not happen: the plugin closing early
+	testwait.For(t, "the plugin to wait for the acknowledgement", func() bool { return conntest.Parked("handover.ReadAck(") || closed(mine) })
 	if closed(mine) {
 		t.Fatal("the plugin closed its copy before the acknowledgement")
 	}
