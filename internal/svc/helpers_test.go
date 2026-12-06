@@ -195,9 +195,15 @@ func serveInRaw(t testing.TB, n *tnode, id string, h func(in inbound, raw, c net
 					return
 				}
 				fmt.Fprint(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n")
-				oc := own.Wrap(c) // own:ok a test server hands the connection to its handler
-				oc.Unread(br)
-				h(inbound{req.Header.Get(HeaderFrom), req.Header.Get(HeaderTo), req.Header.Get(HeaderProtocol), req.Header.Get(HeaderStream), req.Header.Get(HeaderCallerKey), req.Header.Get(HeaderVerified)}, c, oc)
+				// The handler gets the bare connection unless bytes are buffered behind
+				// the request, as before step 14: the benchmarks compare like with like.
+				var hc net.Conn = c
+				if br.Buffered() > 0 {
+					oc := own.Wrap(c) // own:ok a test server hands the connection to its handler
+					oc.Unread(br)
+					hc = oc
+				}
+				h(inbound{req.Header.Get(HeaderFrom), req.Header.Get(HeaderTo), req.Header.Get(HeaderProtocol), req.Header.Get(HeaderStream), req.Header.Get(HeaderCallerKey), req.Header.Get(HeaderVerified)}, c, hc)
 			}()
 		}
 	}()
