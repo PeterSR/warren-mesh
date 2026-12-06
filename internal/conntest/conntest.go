@@ -306,6 +306,12 @@ func socketOf(t testing.TB, c net.Conn) syscall.Conn {
 // A test uses it to wait until the code under test is blocked at a known
 // call (marker "handover.ReadAck(" for the one function), so that what it
 // then asserts about the state it is blocked in is the state it will stay in.
+//
+// It matches any goroutine of the test binary, not only the test's own, so a
+// goroutine that an earlier test left parked at the same call satisfies it at
+// once and makes the check vacuous (never wrong). Use it for "does not happen"
+// checks, with the closing event as the other way out, in a package whose
+// tests wait for every goroutine they start.
 func Parked(marker string) bool {
 	for _, g := range goroutines() {
 		head, _, _ := strings.Cut(g.text, "\n")

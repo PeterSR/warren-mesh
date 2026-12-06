@@ -22,8 +22,10 @@
 //     socket if it is not exactly one connected TCP socket, and writes
 //     one byte, the acknowledgement (WriteAck).
 //  4. The sender keeps its own copy of the socket until it reads the
-//     acknowledgement (ReadAck) or the connection ends, then closes it. Both
-//     close the unix connection.
+//     acknowledgement (ReadAck) or the connection ends, then closes the unix
+//     connection and after it its copy: once the copy is gone (on macOS that
+//     can lose the data of a socket in flight), no acknowledgement can arrive
+//     for it any more. The receiver closes the unix connection too.
 //
 // Every other read on the unix connection is a plain read, and a plain read
 // must never keep a descriptor. Linux's kernel closes a descriptor attached

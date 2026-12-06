@@ -413,9 +413,9 @@ func (c *Client) Incoming(ctx context.Context, nc net.Conn, remote string, past 
 // w, so that once the plugin lets go, Warren's acknowledgement can no longer
 // succeed while the socket in flight has no other reference: on macOS such a
 // socket can lose its pending data. For the same reason a cancel does not cut
-// the wait for the acknowledgement short: the wait ends with the
-// acknowledgement, the end of the connection or the hand over wait, as it did
-// before contexts reached it.
+// the exchange short once the ask is read: it ends with the acknowledgement,
+// the end of the connection or the hand over wait, as it did before contexts
+// reached it.
 func (c *Client) handOver(ctx context.Context, w *own.Conn, nc net.Conn) {
 	defer nc.Close()
 	defer w.CloseUnlessKept()
@@ -424,30 +424,37 @@ func (c *Client) handOver(ctx context.Context, w *own.Conn, nc net.Conn) {
 		wait = 10 * time.Second
 	}
 	until := time.Now().Add(wait)
-	stage := ""
-	err := w.Step(ctx, wait, func() error {
-		if err := handover.ReadAsk(w); err != nil {
-			stage = "no ask for the socket"
-			return err
+	stage := "no ask for the socket"
+	err := w.Step(ctx, wait, func() error { return handover.ReadAsk(w) })
+	if err == nil {
+		// The ask is read: from here a cancel does not interrupt. Once the
+		// socket is sent it is Warren's to keep, and the copy of it stays open
+		// until the acknowledgement, the end of the connection or the hand over
+		// wait (which is what is left of the one that started with the ask).
+		// Send refuses a connection that holds more than the ask (Unix sees
+		// buffered bytes), before a descriptor leaves.
+		stage = "socket not handed over"
+		left := time.Until(until)
+		if left <= 0 {
+			err = os.ErrDeadlineExceeded
+		} else {
+			err = w.Step(context.WithoutCancel(ctx), left, func() error {
+				if err := handover.Send(w, nc); err != nil {
+					return err
+				}
+				// Whatever ends this read (the acknowledgement, the end of the
+				// connection, the timeout) lets nc go: Warren either holds its
+				// own copy by now or has given up.
+				_ = handover.ReadAck(w)
+				return nil
+			})
 		}
-		if err := handover.Send(w.NetConn(), nc); err != nil {
-			stage = "socket not handed over"
-			return err
-		}
-		return nil
-	})
+	}
 	if err != nil {
-		if stage == "" {
+		if ctx.Err() != nil {
 			stage = "hand over cancelled"
 		}
 		c.log().Debug(stage, "err", err)
-		return
-	}
-	// Whatever ends this read (the acknowledgement, the end of the
-	// connection, the timeout) lets nc go: Warren either holds its own copy
-	// by now or has given up.
-	if left := time.Until(until); left > 0 {
-		_ = w.Step(context.WithoutCancel(ctx), left, func() error { return handover.ReadAck(w) })
 	}
 }
 
