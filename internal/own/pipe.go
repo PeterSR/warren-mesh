@@ -11,7 +11,8 @@ import (
 // cleanly becomes a half close of the other side. A direction that ends with
 // an error, a half close the other side cannot take, or an interrupt of
 // either end aborts both: Pipe interrupts a and b, so the other copy wakes.
-// Cancelling ctx interrupts both, as an error does. What a direction that ended
+// Cancelling ctx interrupts both, as an error does; a ctx that has ended
+// at entry does so before the first byte is copied. What a direction that ended
 // cleanly delivered survives that abort only if the far side does not send on:
 // data that arrives after the abort on a half closed socket with a queue makes
 // the kernel reset it (see Conn.CloseWrite and Conn.Interrupt). It copies between the
@@ -25,6 +26,13 @@ import (
 func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
 	if a.moved.Load() || b.moved.Load() {
 		panic("own: Pipe of a connection that was moved to another owner")
+	}
+	if ctx.Err() != nil {
+		// Ended before the copies start: interrupt here, as Step does, so
+		// that no copy moves a byte first. (The AfterFunc below runs on a
+		// goroutine of its own.)
+		a.Interrupt()
+		b.Interrupt()
 	}
 	if ctx.Done() != nil {
 		stop := context.AfterFunc(ctx, func() { a.Interrupt(); b.Interrupt() })

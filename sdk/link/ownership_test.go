@@ -44,6 +44,21 @@ func wantClosed(t *testing.T, c net.Conn, what string) []byte {
 	return all
 }
 
+// endOrData waits until the far side of c has either received a byte or seen
+// the connection end, and returns what it got. For a check that nothing was
+// delivered which must fail at once when something was, where wantClosed
+// would wait on a connection that stays open.
+func endOrData(t *testing.T, c net.Conn, what string) []byte {
+	t.Helper()
+	var all []byte
+	testwait.For(t, what+": data or the end", func() bool {
+		b, err := conntest.DrainNow(c)
+		all = append(all, b...)
+		return len(all) > 0 || errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+	})
+	return all
+}
+
 func closeWrite(t *testing.T, c net.Conn) {
 	t.Helper()
 	cw, ok := c.(interface{ CloseWrite() error })
@@ -783,4 +798,62 @@ func TestIncomingSendsNothingWhenMoreThanTheAskArrives(t *testing.T) {
 	}
 	testwait.Closed(t, done, "Incoming to return")
 	wantClosed(t, far, "the connection Incoming was given")
+}
+
+// cancelAfterWrite is a connection that cancels a context once a write that
+// starts with prefix went through, so a test can end the context at a point
+// no hook reaches otherwise.
+type cancelAfterWrite struct {
+	net.Conn
+	prefix string
+	cancel context.CancelFunc
+}
+
+func (c *cancelAfterWrite) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err == nil && strings.HasPrefix(string(p), c.prefix) {
+		c.cancel()
+	}
+	return n, err
+}
+
+// A context that ended when the copying starts moves no byte: what Warren
+// sent behind the request or the answer is not forwarded, and the far side
+// of the dialed connection learns of a reset.
+func TestACancelBeforeTheCopyMovesNothing(t *testing.T) {
+	t.Run("connect", func(t *testing.T) {
+		nc, far := tcpPair(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cl := &Client{Net: networkFunc(func(context.Context, string) (net.Conn, error) { return nc, nil })}
+		plugin, warren := conntest.SocketPair(t)
+		// The ping is queued behind the request, so it is held back as read
+		// ahead when the copying starts.
+		if _, err := io.WriteString(warren, connectHead("x:1", false)+"ping"); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			cl.connect(ctx, own.Wrap(&cancelAfterWrite{Conn: plugin, prefix: "HTTP/1.1 200", cancel: cancel}))
+		}()
+		if got := endOrData(t, far, "the dialed connection"); len(got) != 0 {
+			t.Fatalf("the dialed connection was sent %q after the cancel", got)
+		}
+		testwait.Closed(t, done, "connect to return")
+	})
+	t.Run("incoming", func(t *testing.T) {
+		nc, far := tcpPair(t)
+		sock := channelServer(t, func(c net.Conn, _ *http.Request) {
+			_, _ = io.WriteString(c, answer101+"\r\nping")
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// past runs right after the answer, before the copying starts.
+		done := incoming(ctx, &Client{Socket: sock}, nc, cancel)
+		if got := endOrData(t, far, "the connection Incoming was given"); len(got) != 0 {
+			t.Fatalf("the connection was sent %q after the cancel", got)
+		}
+		testwait.Closed(t, done, "Incoming to return")
+	})
 }

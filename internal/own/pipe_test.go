@@ -287,3 +287,29 @@ func TestPipeAbortAfterAFinishedDirectionStillDeliversIt(t *testing.T) {
 		t.Fatalf("the client read %d of %d bytes, %v", len(got), len(want), err)
 	}
 }
+
+// A ctx that has ended at entry interrupts both ends before any byte is
+// copied, whatever was waiting to be read: nothing is delivered, and the far
+// sides see the connections end.
+func TestPipeWithAnEndedContextMovesNothing(t *testing.T) {
+	a, farA := conntest.SocketPair(t)
+	b, farB := conntest.SocketPair(t)
+	if _, err := farA.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := farB.Write([]byte("pong")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ab, ba := Pipe(ctx, Wrap(a), Wrap(b))
+	if ab != 0 || ba != 0 {
+		t.Fatalf("Pipe copied %d and %d bytes with an ended context", ab, ba)
+	}
+	for _, far := range []net.Conn{farA, farB} {
+		got, _ := conntest.DrainNow(far)
+		if len(got) != 0 {
+			t.Fatalf("a far side was sent %q", got)
+		}
+	}
+}
