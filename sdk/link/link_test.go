@@ -50,7 +50,7 @@ func TestConnectKeepsOpaqueSSHAddress(t *testing.T) {
 	})}
 	local, plugin := net.Pipe()
 	defer local.Close()
-	go c.connect(context.Background(), plugin)
+	go c.connect(context.Background(), own.Wrap(plugin))
 	if _, err := fmt.Fprintf(local, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", address, address); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestConnectCopiesWhenWarrenDoesNotAsk(t *testing.T) {
 	go func() {
 		wc, err := ln.Accept()
 		if err == nil {
-			cl.connect(context.Background(), wc)
+			cl.connect(context.Background(), own.Wrap(wc))
 		}
 	}()
 	c, err := net.Dial("unix", ln.Addr().String())
@@ -365,31 +365,42 @@ func TestIncomingEndsWhenWarrenBreaksTheExchange(t *testing.T) {
 func TestIncomingDiscardsADescriptorOnTheAnswer(t *testing.T) {
 	ln := unixListener(t)
 	sent := testfd.NewSentinel(t)
+	asked := make(chan net.Conn, 1)
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		defer c.Close()
 		if _, err := http.ReadRequest(bufio.NewReader(c)); err != nil {
+			c.Close()
 			return
 		}
-		testfd.Attach(t, c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-channel\r\n\r\n", sent.File)
-		_, _ = io.Copy(io.Discard, c)
+		asked <- c
 	}()
-	_, mine := tcpPair(t)
+	far, mine := tcpPair(t)
 	past := make(chan struct{})
 	cl := &Client{Socket: ln.Addr().String()}
-	go cl.Incoming(context.Background(), mine, "peer:1", func() {
-		select {
-		case <-past:
-		default:
-			close(past)
-		}
-	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cl.Incoming(context.Background(), mine, "peer:1", func() {
+			select {
+			case <-past:
+			default:
+				close(past)
+			}
+		})
+	}()
+	c, _ := testwait.Recv(t, asked, "the channel request")
+	defer c.Close()
+	testfd.Attach(t, c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-channel\r\n\r\n", sent.File)
 	testwait.Closed(t, past, "the 101 to be read")
 	sent.Release()
 	sent.WantGone(t)
+	// Warren and the far end both end the channel, and the copy with it.
+	c.Close()
+	far.Close()
+	testwait.Closed(t, done, "Incoming to return")
 }
 
 // Warren dials through the plugin and asks for the connection: the plugin
@@ -418,10 +429,12 @@ func TestConnectHandsOverAndKeepsItsCopyUntilAcknowledged(t *testing.T) {
 		}
 		return c, err
 	})}
+	ended := make(chan struct{})
 	go func() {
+		defer close(ended)
 		wc, err := ln.Accept()
 		if err == nil {
-			cl.connect(context.Background(), wc)
+			cl.connect(context.Background(), own.Wrap(wc))
 		}
 	}()
 	c, err := net.Dial("unix", ln.Addr().String())
@@ -461,7 +474,11 @@ func TestConnectHandsOverAndKeepsItsCopyUntilAcknowledged(t *testing.T) {
 	if err := handover.WriteAck(c); err != nil {
 		t.Fatal(err)
 	}
-	testwait.For(t, "the plugin to close its copy", func() bool { return closed(mine) })
+	testwait.Closed(t, ended, "connect to return")
+	if !closed(mine) {
+		t.Fatal("the plugin kept its copy after the acknowledgement")
+	}
+	wantClosed(t, c, "the plugin's connection to Warren")
 	if _, err := got.Write([]byte("ping")); err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +500,7 @@ func TestConnectCopiesWhenItCannotHandOver(t *testing.T) {
 	go func() {
 		wc, err := ln.Accept()
 		if err == nil {
-			cl.connect(context.Background(), wc)
+			cl.connect(context.Background(), own.Wrap(wc))
 		}
 	}()
 	c, err := net.Dial("unix", ln.Addr().String())
@@ -531,7 +548,7 @@ func TestConnectEndsWhenWarrenNeverAsks(t *testing.T) {
 	go func() {
 		wc, err := ln.Accept()
 		if err == nil {
-			cl.connect(context.Background(), wc)
+			cl.connect(context.Background(), own.Wrap(wc))
 		}
 		close(ended)
 	}()
