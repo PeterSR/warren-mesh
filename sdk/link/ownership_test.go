@@ -566,8 +566,8 @@ func (h recordHandler) WithGroup(string) slog.Handler      { return h }
 // connection, still finds the plugin's copy open, and the acknowledgement
 // still ends the exchange.
 func TestConnectKeepsItsCopyThroughACancelUntilTheAck(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := newSyncCancelCtx()
+	defer ctx.cancel()
 	nc, far := tcpPair(t)
 	cl := &Client{handoverWait: time.Hour, Net: networkFunc(func(context.Context, string) (net.Conn, error) { return nc, nil })} // testwait:ok the wait the cancel must not cut, lengthened
 	warren, done := connectOn(ctx, t, cl)
@@ -581,12 +581,16 @@ func TestConnectKeepsItsCopyThroughACancelUntilTheAck(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.For(t, "the plugin to wait for the acknowledgement", func() bool { return conntest.Parked("handover.ReadAck(") || closed(nc) })
-	cancel()
+	ctx.cancel()                                                             // whatever the cancel interrupts is interrupted when it returns
 	got, err := handover.Receive(warren, time.Now().Add(testwait.Timeout())) // testwait:ok the receive's own deadline, as a safety net
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer got.Close()
+	// An interrupted connection would show as its end, here and now.
+	if rest, err := conntest.DrainNow(warren); !errors.Is(err, syscall.EAGAIN) {
+		t.Fatalf("the plugin's connection to Warren was cut by the cancel (%v, after %q)", err, rest)
+	}
 	if closed(nc) {
 		t.Fatal("the plugin closed its copy on a cancel while the socket was in flight")
 	}
@@ -609,4 +613,60 @@ func TestConnectKeepsItsCopyThroughACancelUntilTheAck(t *testing.T) {
 // upgradeResponse reads the plugin's answer to a CONNECT.
 func upgradeResponse(c net.Conn) (*http.Response, *bufio.Reader, error) {
 	return upgrade.ReadResponse(c, &http.Request{Method: http.MethodConnect})
+}
+
+// syncCancelCtx is a context whose cancel runs the functions registered with
+// context.AfterFunc before it returns, so a test knows that whatever a
+// cancel interrupts is interrupted by then, instead of some time after. It
+// hides its parent's channel, so that the standard library asks it, and
+// not the parent, to run them.
+type syncCancelCtx struct {
+	context.Context
+	stop context.CancelFunc
+	done chan struct{}
+	mu   sync.Mutex
+	fns  map[*func()]struct{}
+	off  bool
+}
+
+func newSyncCancelCtx() *syncCancelCtx {
+	parent, stop := context.WithCancel(context.Background())
+	return &syncCancelCtx{Context: parent, stop: stop, done: make(chan struct{}), fns: map[*func()]struct{}{}}
+}
+
+func (c *syncCancelCtx) Done() <-chan struct{} { return c.done }
+
+func (c *syncCancelCtx) AfterFunc(f func()) (stop func() bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.off {
+		go f()
+		return func() bool { return false }
+	}
+	k := &f
+	c.fns[k] = struct{}{}
+	return func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, ok := c.fns[k]
+		delete(c.fns, k)
+		return ok
+	}
+}
+
+func (c *syncCancelCtx) cancel() {
+	c.stop()
+	c.mu.Lock()
+	if c.off {
+		c.mu.Unlock()
+		return
+	}
+	c.off = true
+	close(c.done)
+	fns := c.fns
+	c.fns = nil
+	c.mu.Unlock()
+	for f := range fns {
+		(*f)()
+	}
 }
