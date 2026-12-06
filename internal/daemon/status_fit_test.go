@@ -161,3 +161,19 @@ func TestPublishedInstancesAreBoundedLiveFirst(t *testing.T) {
 		t.Fatalf("a short list was changed: %d, %d", len(few), none)
 	}
 }
+
+// The representative (the current instance) is always listed, live or not.
+func TestPublishedInstancesAlwaysListTheCurrentOne(t *testing.T) {
+	var all []supervisor.Status
+	for i := 1; i <= 50; i++ {
+		all = append(all, supervisor.Status{ID: "web", Instance: fmt.Sprintf("i%d", i), State: supervisor.StateRunning})
+	}
+	all = append(all, supervisor.Status{ID: "web", Instance: "i99", State: supervisor.StateFailed, Current: true})
+	got, _ := publishedInstances(all)
+	for _, st := range got {
+		if st.Instance == "i99" {
+			return
+		}
+	}
+	t.Fatal("the current instance is not listed")
+}

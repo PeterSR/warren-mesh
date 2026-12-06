@@ -635,8 +635,21 @@ func (e *Engine) SetShrunkNote(f func(name string, was int)) {
 	e.onShrunk = f
 }
 
+// warrenStatus says whether o is a Status of Warren's own, by its name: the
+// reserved prefixes are the names Warren builds itself (program, node,
+// rollout, distribution, guard, refused and the like). A program's Status
+// (x.<program>...) is never one, whoever signs it again, so it is published
+// as written or refused, never rewritten.
+func warrenStatus(o object.Object) bool {
+	if o.Kind != object.KindStatus {
+		return false
+	}
+	name, err := object.ParseStatusName(o.Metadata.Name)
+	return err == nil && name.Warren()
+}
+
 func (e *Engine) publishAs(o object.Object, deleted bool, principal string) (*object.Version, error) {
-	if o.Kind == object.KindStatus && !deleted && o.Metadata.Scope == e.Self() && principal == e.Self() {
+	if !deleted && warrenStatus(o) {
 		if fitted, was := object.FitStatus(o); was > 0 {
 			o = fitted
 			if e.onShrunk != nil {

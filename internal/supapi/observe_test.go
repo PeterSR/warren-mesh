@@ -3,6 +3,7 @@ package supapi
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -434,3 +435,35 @@ const (
 	specD1 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	specD2 = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 )
+
+// The current instance represents the program even when a live one is not
+// current: Current is the supervisor's own routing choice.
+func TestCurrentRepresentsOverALiveInstance(t *testing.T) {
+	base := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	cur := supervisor.Status{ID: "web", Instance: "i1", State: supervisor.StateFailed, Current: true, Since: base}
+	live := supervisor.Status{ID: "web", Instance: "i2", State: supervisor.StateRunning, Since: base.Add(time.Hour)}
+	for _, order := range [][]supervisor.Status{{cur, live}, {live, cur}} {
+		if rep := Representatives(order)["web"]; rep.Instance != "i1" {
+			t.Fatalf("%s represents the program, not its current instance", rep.Instance)
+		}
+	}
+}
+
+// A refused report is logged at warning level, once a minute.
+func TestRefusedReportIsLogged(t *testing.T) {
+	var logs strings.Builder
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	s := New(Config{Mesh: "m", Log: slog.New(slog.NewTextHandler(&logs, nil)), Now: func() time.Time { return now }})
+	for range 20 {
+		s.logRefused(5000)
+		now = now.Add(time.Second)
+	}
+	if n := strings.Count(logs.String(), "refused a supervisor status report"); n != 1 || !strings.Contains(logs.String(), "WARN") {
+		t.Fatalf("%d lines: %s", n, logs.String())
+	}
+	now = now.Add(time.Minute)
+	s.logRefused(5000)
+	if n := strings.Count(logs.String(), "refused a supervisor status report"); n != 2 {
+		t.Fatalf("%d lines after the interval", n)
+	}
+}

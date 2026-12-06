@@ -1067,3 +1067,92 @@ func TestStoppingInstanceShowsOnlyItsOwnStopError(t *testing.T) {
 		t.Fatalf("the stopping instance lost its own stop error: %+v", st)
 	}
 }
+
+// Seventy crash looping programs, each with a full list of ended instances,
+// make a report over Warren's limit. It goes in batches that carry all the
+// live entries, and accepting a batch forgets only what it carried, so the
+// ended ones drain over a few reports.
+func TestReportOverTheLimitDrainsInBatches(t *testing.T) {
+	seed := testSeed(t)
+	seed.StateDir = t.TempDir()
+	p, err := openPrograms(ProgramConfig{Seed: seed, Backend: &runningBackend{started: map[string]bool{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const programs = 70
+	for i := 0; i < programs; i++ {
+		s := &programState{Processes: map[string]*instance{}}
+		for j := 1; j <= maxEnded; j++ {
+			s.Ended = append(s.Ended, endedInstance{Instance: "i" + strconv.Itoa(j), Launch: Nonce()})
+		}
+		p.states["p"+strconv.Itoa(i)] = s
+	}
+	full := func() StatusReport {
+		var r StatusReport
+		for i := 0; i < programs; i++ {
+			name := "p" + strconv.Itoa(i)
+			r.Instances = append(r.Instances, Status{ID: name, Instance: "i100", Launch: "live", State: StateRunning})
+			r.Instances = append(r.Instances, p.endedStatus(name, p.states[name])...)
+		}
+		return r
+	}
+	if n := len(full().Instances); n <= MaxReportEntries {
+		t.Fatalf("the probe has %d entries, not over the limit", n)
+	}
+	for round := 1; ; round++ {
+		report := full()
+		ended := 0
+		for _, st := range report.Instances {
+			if st.State == StateEnded {
+				ended++
+			}
+		}
+		if ended == 0 {
+			if round > 3 {
+				t.Fatalf("drained in %d reports, want at most 2", round-1)
+			}
+			return
+		}
+		batch := batchReport(report)
+		live := 0
+		for _, st := range batch.Instances {
+			if st.State == StateRunning {
+				live++
+			}
+		}
+		if len(batch.Instances) > MaxReportEntries || live != programs {
+			t.Fatalf("round %d: %d entries, %d of %d live", round, len(batch.Instances), live, programs)
+		}
+		if err := p.accepted(batch); err != nil {
+			t.Fatal(err)
+		}
+		if round > 5 {
+			t.Fatal("not draining")
+		}
+	}
+}
+
+// A refused report is logged, but once per interval, not on every attempt.
+func TestRefusedReportIsLoggedOncePerInterval(t *testing.T) {
+	seed := testSeed(t)
+	seed.StateDir = t.TempDir()
+	var logs strings.Builder
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	p, err := openPrograms(ProgramConfig{Seed: seed, Backend: &runningBackend{started: map[string]bool{}},
+		Log: slog.New(slog.NewTextHandler(&logs, nil)), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		p.warnRefusedReport(errors.New("400 refused"))
+		now = now.Add(150 * time.Millisecond)
+	}
+	if n := strings.Count(logs.String(), "report status"); n != 1 {
+		t.Fatalf("logged %d times in one interval", n)
+	}
+	now = now.Add(putWarnEvery)
+	p.warnRefusedReport(errors.New("400 refused"))
+	if n := strings.Count(logs.String(), "report status"); n != 2 {
+		t.Fatalf("logged %d times after the interval", n)
+	}
+}

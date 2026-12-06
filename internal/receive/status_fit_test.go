@@ -49,6 +49,20 @@ func TestOnlyWarrensOwnStatusIsShrunk(t *testing.T) {
 	if blob, _ := e.db.Blob(v.Digest); len(blob.Object.Body) != len(fits) {
 		t.Fatalf("a program's Status was rewritten: %d bytes became %d", len(fits), len(blob.Object.Body))
 	}
+	// The refresh that signs old Statuses again keeps a program's Status as it
+	// was, byte for byte, and never says it was shrunk.
+	shrunk := 0
+	e.SetShrunkNote(func(string, int) { shrunk++ })
+	if err := e.cleanStatus(e.now().Add(statusRefresh + time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	v, err = e.db.Version(object.Identity{Kind: object.KindStatus, Scope: e.Self(), Name: "x.prog.fits"}.Key(), e.Self())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blob, _ := e.db.Blob(v.Digest); len(blob.Object.Body) != len(fits) || shrunk != 0 {
+		t.Fatalf("the refresh changed a program's Status: %d bytes became %d, %d shrunk notes", len(fits), len(blob.Object.Body), shrunk)
+	}
 	// Warren's own is shrunk and keeps its state.
 	if _, err := e.Publish(status("node.big"), false); err != nil {
 		t.Fatalf("Warren's own Status was not published: %v", err)

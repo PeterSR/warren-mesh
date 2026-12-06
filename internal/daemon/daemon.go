@@ -213,7 +213,7 @@ func Start(ctx context.Context, cfg Config) (*Daemon, error) {
 	d.registerStatusOwners()
 	d.svc = svc.New(svc.Config{Node: n, RuntimeDir: cfg.RuntimeDir, Log: cfg.Log, ResolveListen: d.resolveListen, ChildCurrent: d.childCurrent, Secrets: secretSource{d}})
 	d.spawn(func() { d.svc.Run(ctx) })
-	supConfig := supapi.Config{Mesh: cfg.Mesh, Launch: cfg.Launch, Instance: d.registerInstance, OnStatus: d.instanceStatus, Independent: d.independentSupervisor, Wrap: d.tracked}
+	supConfig := supapi.Config{Mesh: cfg.Mesh, Launch: cfg.Launch, Instance: d.registerInstance, OnStatus: d.instanceStatus, Independent: d.independentSupervisor, Wrap: d.tracked, Log: d.log}
 	if m != nil {
 		supConfig.Token = m.seed.Token
 		supConfig.Action = func(ctx context.Context, action string, ev supervisor.Event) error {

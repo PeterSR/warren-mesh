@@ -412,6 +412,11 @@ type Status struct {
 // the supervisor launched that has not ended, the ended ones Warren has not
 // yet accepted, and an entry without an instance for a program that has
 // none.
+// MaxReportEntries is the most entries Warren accepts in one report; it
+// refuses a longer one. The SDK sends the live entries and as many ended ones
+// as fit, and the rest in later reports.
+const MaxReportEntries = 4096
+
 type StatusReport struct {
 	Instances []Status `json:"instances"`
 }

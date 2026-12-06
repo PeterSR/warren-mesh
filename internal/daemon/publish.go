@@ -78,25 +78,23 @@ type ProgramStatus struct {
 const maxPublishedInstances = 32
 
 // publishedInstances is the instances a program's Status lists, at most
-// maxPublishedInstances, in name order, and how many it left out. The ones
-// that are live (starting, running, stopping) come first, then the current
-// one, then the newest, so what is dropped never depends on Current or Since
-// being set.
+// maxPublishedInstances, in name order, and how many it left out. The current
+// instance comes first (it represents the program), then the other live ones
+// (starting, running, stopping), then the newest, so what is dropped never
+// depends on Current or Since being set and the representative is always
+// listed.
 func publishedInstances(all []supervisor.Status) ([]supervisor.Status, int) {
-	live := func(st supervisor.Status) bool {
-		return st.State == supervisor.StateStarting || st.State == supervisor.StateRunning || st.State == supervisor.StateStopping
-	}
 	omitted := 0
 	if len(all) > maxPublishedInstances {
 		slices.SortStableFunc(all, func(a, b supervisor.Status) int {
 			switch {
-			case live(a) != live(b):
-				if live(a) {
+			case a.Current != b.Current:
+				if a.Current {
 					return -1
 				}
 				return 1
-			case a.Current != b.Current:
-				if a.Current {
+			case supapi.IsLive(a) != supapi.IsLive(b):
+				if supapi.IsLive(a) {
 					return -1
 				}
 				return 1

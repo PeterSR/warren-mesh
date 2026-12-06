@@ -4,6 +4,7 @@ package supapi
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -30,14 +31,19 @@ type Config struct {
 	// Wrap, when set, wraps the handler of every request the server
 	// answers, so a caller can count them or refuse them while it shuts down.
 	Wrap func(http.Handler) http.Handler
+	// Log, when set, is told of a report that is refused, at most once a
+	// minute.
+	Log *slog.Logger
 }
 
 type Server struct {
-	cfg     Config
-	mu      sync.Mutex
-	desired []supervisor.Program
-	ready   bool
-	status  []supervisor.Status
+	cfg Config
+	mu  sync.Mutex
+	// refusedAt is when a refused report was last logged.
+	refusedAt time.Time
+	desired   []supervisor.Program
+	ready     bool
+	status    []supervisor.Status
 	// observed is what the server itself has seen of running instances,
 	// from the reports it received (see observe).
 	observed map[obsKey]*obs
@@ -144,6 +150,25 @@ func (o Observed) Seen(st supervisor.Status) (Seen, bool) {
 	return v, true
 }
 
+// logRefused logs a refused status report at warning level, at most once a
+// minute: the supervisor tries again at once, and a line each time would
+// bury the log.
+func (s *Server) logRefused(entries int) {
+	if s.cfg.Log == nil {
+		return
+	}
+	s.mu.Lock()
+	now := s.now()
+	skip := !s.refusedAt.IsZero() && now.Sub(s.refusedAt) < time.Minute
+	if !skip {
+		s.refusedAt = now
+	}
+	s.mu.Unlock()
+	if !skip {
+		s.cfg.Log.Warn("refused a supervisor status report", "entries", entries, "limit", MaxReportEntries)
+	}
+}
+
 func (s *Server) now() time.Time {
 	if s.cfg.Now != nil {
 		return s.cfg.Now()
@@ -213,13 +238,16 @@ func (s *Server) Report() ([]supervisor.Status, Observed) {
 }
 
 // Status is each program's representative entry of the last report: its
-// current instance, else its newest one, else its entry without an
-// instance. Ended instances are history and never represent a program.
+// current instance (the supervisor's own routing choice, even if it is not
+// live), else a live instance before one that is not, the newest first, else
+// its entry without an instance. Ended instances are history and never
+// represent a program.
 func (s *Server) Status() map[string]supervisor.Status {
 	return Representatives(s.Instances())
 }
 
-func isLive(st supervisor.Status) bool {
+// IsLive says whether an instance is starting, running or stopping.
+func IsLive(st supervisor.Status) bool {
 	return st.State == supervisor.StateStarting || st.State == supervisor.StateRunning || st.State == supervisor.StateStopping
 }
 
@@ -228,9 +256,9 @@ func Representatives(instances []supervisor.Status) map[string]supervisor.Status
 	out := map[string]supervisor.Status{}
 	for _, st := range instances {
 		old, exists := out[st.ID]
-		// A live instance represents the program over one that is not,
-		// whatever either says of Current or Since.
-		better := isLive(st) != isLive(old) && isLive(st) || isLive(st) == isLive(old) && st.Since.After(old.Since)
+		// The current instance always represents the program. Between
+		// others, a live one beats one that is not, whatever Since says.
+		better := IsLive(st) != IsLive(old) && IsLive(st) || IsLive(st) == IsLive(old) && st.Since.After(old.Since)
 		if !exists || st.Current || (!old.Current && better) {
 			out[st.ID] = st
 		}
@@ -344,6 +372,7 @@ func (s *Server) routes() *upgrade.Mux {
 			return
 		}
 		if req.Instances == nil || !validStatus(req.Instances) {
+			s.logRefused(len(req.Instances))
 			upgrade.WriteError(w, 400, "status", "invalid instance status")
 			return
 		}
@@ -442,11 +471,12 @@ const MaxStatusText = 512
 // MaxSignalText bounds an exit's signal, which is a name such as SIGKILL.
 const MaxSignalText = 32
 
-// MaxReportEntries bounds the entries of one report. A report over it is
-// refused (400), so the supervisor keeps what it holds and reports again:
-// nothing in a report that is accepted is ever dropped, because what Warren
-// tracks (live instances, ended ones to clean up) is judged from all of it.
-const MaxReportEntries = 4096
+// MaxReportEntries bounds the entries of one report (the SDK sends longer
+// ones in batches). A report over it is refused (400), and the refusal is
+// logged: nothing in a report that is accepted is ever dropped, because what
+// Warren tracks (live instances, ended ones to clean up) is judged from all
+// of it.
+const MaxReportEntries = supervisor.MaxReportEntries
 
 const cutMarker = "..."
 
