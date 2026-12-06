@@ -348,7 +348,7 @@ func TestIncomingTakesTheAskBehindTheAnswer(t *testing.T) {
 		}
 		result <- err
 	})
-	cl := &Client{Socket: sock, handoverWait: 100 * time.Millisecond} // testwait:ok the wait that would end a lost ask, shortened
+	cl := &Client{Socket: sock, handoverWait: time.Hour} // testwait:ok a hand over that works must not depend on how fast Warren answers; a lost ask ends by the receive deadline instead
 	done := incoming(context.Background(), cl, nc, nil)
 	if err, _ := testwait.Recv(t, result, "Warren's side"); err != nil {
 		t.Fatalf("the plugin did not answer the ask that came with the answer: %v", err)
@@ -465,10 +465,14 @@ func TestConnectAnswersNothingToACancel(t *testing.T) {
 			dials.Add(1)
 			return nil, errors.New("dial")
 		})}
-		warren, done := connectOn(ctx, t, cl)
+		// The request is queued before connect starts: it ends the connection
+		// at once, and a write after that would race the close.
+		plugin, warren := conntest.SocketPair(t)
 		if _, err := io.WriteString(warren, connectHead("x:1", false)); err != nil {
 			t.Fatal(err)
 		}
+		done := make(chan struct{})
+		go func() { defer close(done); cl.connect(ctx, own.Wrap(plugin)) }()
 		testwait.Closed(t, done, "connect to return")
 		if dials.Load() != 0 {
 			t.Fatal("a request that was read after the cancel was dialed")
@@ -669,4 +673,94 @@ func (c *syncCancelCtx) cancel() {
 	for f := range fns {
 		(*f)()
 	}
+}
+
+// The connection to Warren is closed before the plugin's copy of the socket,
+// so that once the plugin lets go, a late acknowledgement can no longer
+// succeed for a socket whose only other reference is gone (macOS drops its
+// pending data then). The OnClose hook runs inside w's Close, between it and
+// the copy's close.
+func TestConnectClosesWarrenBeforeItsCopy(t *testing.T) {
+	nc, far := tcpPair(t)
+	defer far.Close()
+	cl := &Client{handoverWait: time.Hour, Net: networkFunc(func(context.Context, string) (net.Conn, error) { return nc, nil })} // testwait:ok the wait is never reached, lengthened
+	plugin, warren := conntest.SocketPair(t)
+	w := own.Wrap(plugin)
+	var copyOpen atomic.Int32 // 1: open when w closed, 2: already closed
+	w.OnClose(func() {
+		if closed(nc) {
+			copyOpen.Store(2)
+		} else {
+			copyOpen.Store(1)
+		}
+	})
+	done := make(chan struct{})
+	go func() { defer close(done); cl.connect(context.Background(), w) }()
+	if _, err := io.WriteString(warren, connectHead("x:1", true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := upgradeResponse(warren); err != nil {
+		t.Fatal(err)
+	}
+	if err := handover.WriteAsk(warren); err != nil {
+		t.Fatal(err)
+	}
+	got, err := handover.Receive(warren, time.Now().Add(testwait.Timeout())) // testwait:ok the receive's own deadline, as a safety net
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Close()
+	if err := handover.WriteAck(warren); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Closed(t, done, "connect to return")
+	if copyOpen.Load() != 1 {
+		t.Fatalf("the plugin's copy was closed before its connection to Warren (%d)", copyOpen.Load())
+	}
+}
+
+// A failed answer leaves the handle the network kept moved, not closed through
+// it, when the network returned an *own.Conn.
+func TestConnectTakesAnOwnedConnectionWhenTheAnswerFails(t *testing.T) {
+	nc, far := tcpPair(t)
+	owned := own.Wrap(nc)
+	var warren net.Conn
+	cl := &Client{Net: networkFunc(func(context.Context, string) (net.Conn, error) {
+		warren.Close() // Warren goes away while the plugin dials
+		return owned, nil
+	})}
+	var done chan struct{}
+	warren, done = connectOn(context.Background(), t, cl)
+	if _, err := io.WriteString(warren, connectHead("x:1", false)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Closed(t, done, "connect to return")
+	wantClosed(t, far, "the dialed connection")
+	if err := owned.Close(); !errors.Is(err, own.ErrMoved) {
+		t.Fatalf("the network's handle was not taken over: %v", err)
+	}
+}
+
+// Warren that writes more than the ask in one go does not get the socket:
+// the descriptor never leaves, the exchange ends, and both ends are closed.
+func TestIncomingSendsNothingWhenMoreThanTheAskArrives(t *testing.T) {
+	nc, far := tcpPair(t)
+	got := make(chan error, 1)
+	sock := channelServer(t, func(c net.Conn, _ *http.Request) {
+		_, err := io.WriteString(c, answer101+handover.Header+": "+handover.Value+"\r\n\r\n"+"AK")
+		if err == nil {
+			var s net.Conn
+			if s, err = handover.Receive(c, time.Now().Add(testwait.Timeout())); err == nil { // testwait:ok the receive's own deadline, as a safety net
+				s.Close()
+			}
+		}
+		got <- err
+	})
+	cl := &Client{Socket: sock, handoverWait: time.Hour} // testwait:ok the wait is never reached, lengthened
+	done := incoming(context.Background(), cl, nc, nil)
+	if err, _ := testwait.Recv(t, got, "Warren's receive"); err == nil {
+		t.Fatal("the socket was handed over although more than the ask had arrived")
+	}
+	testwait.Closed(t, done, "Incoming to return")
+	wantClosed(t, far, "the connection Incoming was given")
 }

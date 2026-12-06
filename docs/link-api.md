@@ -266,10 +266,12 @@ exactly this, and nothing else:
    a socketpair lets its owner send descriptors to Warren). Otherwise it writes one byte, the
    acknowledgement (`K`).
 4. The plugin keeps its own copy of the socket until it reads the
-   acknowledgement or the connection ends, under a timeout, and only then
-   closes it. Then both close the unix connection. (On macOS a socket in
-   flight whose only reference is the sender's can be dropped with its
-   pending data, so the sender's copy must outlive the transfer.)
+   acknowledgement or the connection ends, under a timeout. It then closes
+   the unix connection to Warren first, and its copy of the socket after it.
+   (On macOS a socket in flight whose only reference is the sender's can be
+   dropped with its pending data, so the sender's copy must outlive the
+   transfer. Closing the unix connection first means that once the copy is
+   gone, an acknowledgement can no longer arrive for it.)
 
 Every other read on these connections is a plain read, and a plain read
 keeps no descriptor: a plugin that attaches a descriptor to its HTTP
@@ -321,7 +323,8 @@ the plugin closes both when both directions have ended.
   socket of the channel it was asked for. Once it has confirmed or been
   confirmed a hand over, it writes nothing on the unix connection until it
   reads the ask, answers it with one byte and one descriptor, keeps its own
-  copy of the socket until it reads the acknowledgement, then closes it and
+  copy of the socket until it reads the acknowledgement, then closes the unix
+  connection and after it its copy, and
   never changes it, or Warren's timeouts on that channel stop applying.
 - It only lists routes it can actually try to reach.
 - It accepts a `CONNECT` for any address, also one it did not list.
