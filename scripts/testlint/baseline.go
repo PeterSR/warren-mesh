@@ -21,8 +21,8 @@ const baselineFile = "scripts/testlint/baseline.txt"
 // (the time waits, the file system primitives) have none and never will: a
 // site is fixed, or annotated with a reason.
 var baselinedRules = map[string]bool{
-	"testgo":   true,
-	"embed":    true,
+	"testgo": true,
+	"embed":  true,
 }
 
 // finding is one use of something a rule refuses.
