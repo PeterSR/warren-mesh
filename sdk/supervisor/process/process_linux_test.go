@@ -164,8 +164,8 @@ const (
 // forkLoop is the program: it starts generation 1, which, once the file
 // FORK_DIR/start exists, starts a leaf every forkEvery and appends the time
 // of each start, in nanoseconds, to FORK_DIR/forks. Generation 1 takes up
-// SIGTERM: it appends a "term" line and keeps forking, so the lines after it
-// are forks the stop did not prevent.
+// SIGTERM: it appends a "term" line (informational, no test reads it) and
+// keeps forking.
 func forkLoop() int {
 	signal.Ignore(syscall.SIGTERM, syscall.SIGPIPE)
 	if os.Getenv("FORK_GEN") == "" {
