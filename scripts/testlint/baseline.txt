@@ -19,11 +19,6 @@ testgo internal/linkapi/linkapi_test.go TestDialCancelledWhileWaitingForTheSocke
 testgo internal/store/limits_test.go TestConcurrentCommitsAndSeqs 1
 testgo internal/svc/svc_test.go TestQuerySelectorsAndWatch 2
 
-# deadline: a connection's deadline is set outside own.Conn.Step (and
-# internal/handover, which owns the one exempt read deadline). Goes away as
-# each package moves to own; a deliberate exception is annotated in the code
-# with // own:ok <reason>, not listed here.
-
 # embed: a wrapper type that embeds a connection. Each becomes own.Wrap with
 # OnClose, or goes away with the thing it wrapped.
 embed internal/h2c/h2c.go goneConn 1
