@@ -318,8 +318,8 @@ func TestServeInRawReplaysBytesBehindTheRequest(t *testing.T) {
 	serveInRaw(t, n, "b", func(_ inbound, _, c net.Conn) {
 		defer c.Close()
 		buf := make([]byte, len("behind the request"))
-		_, _ = io.ReadFull(c, buf)
-		got <- string(buf)
+		n, _ := io.ReadFull(c, buf)
+		got <- string(buf[:n])
 	})
 	c, err := net.Dial("unix", filepath.Join(n.dir("b"), Instance, "in.sock"))
 	if err != nil {
@@ -327,6 +327,11 @@ func TestServeInRawReplaysBytesBehindTheRequest(t *testing.T) {
 	}
 	t.Cleanup(func() { c.Close() })
 	if _, err := io.WriteString(c, "POST /v1/stream HTTP/1.1\r\nHost: w\r\n\r\nbehind the request"); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing more comes: a handler that was not given the bytes reads the
+	// end at once and fails here, instead of waiting for them.
+	if err := c.(*net.UnixConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	if s, ok := testwait.Recv(t, got, "the handler to read the bytes behind the request"); !ok || s != "behind the request" {

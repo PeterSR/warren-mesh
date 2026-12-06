@@ -32,12 +32,13 @@ func TestPipeEntryInterruptAloneStopsTheCopy(t *testing.T) {
 			<-release
 		}
 	}
-	schedulers.Store(ca.s, hook)
-	schedulers.Store(cb.s, hook)
 	t.Cleanup(func() { schedulers.Delete(ca.s); schedulers.Delete(cb.s) })
-	// Pipe frees both ends on the caller's goroutine, and Close alone is
-	// graceful: each end must have been aborted by the entry interrupt before
-	// its Close begins (the hook runs ahead of the interrupt that Close does).
+	// Pipe frees both ends on the caller's goroutine. The check below pins the
+	// order of the explicit interrupts before the closes. At entry the one
+	// observable difference is for an end that was half closed before Pipe: an
+	// abort resets it, a graceful close does not. Each end must have been
+	// aborted by the entry interrupt before its Close begins (the hook runs
+	// ahead of the interrupt that Close does).
 	var closedUnaborted atomic.Int32
 	closeHook := func(c *Conn) func(string) {
 		return func(point string) {

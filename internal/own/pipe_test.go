@@ -303,7 +303,12 @@ func TestPipeWithAnEndedContextMovesNothing(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	ab, ba := Pipe(ctx, Wrap(a), Wrap(b))
+	ca, cb := Wrap(a), Wrap(b)
+	closed := hooksRan(ca, cb)
+	ab, ba := Pipe(ctx, ca, cb)
+	if n := closed(); n != [2]int32{1, 1} {
+		t.Fatalf("close hooks ran %v times, want once each: Pipe must close both ends, not only interrupt them", n)
+	}
 	if ab != 0 || ba != 0 {
 		t.Fatalf("Pipe copied %d and %d bytes with an ended context", ab, ba)
 	}
@@ -313,6 +318,15 @@ func TestPipeWithAnEndedContextMovesNothing(t *testing.T) {
 			t.Fatalf("a far side was sent %q", got)
 		}
 	}
+}
+
+// hooksRan counts how often each end's close hooks have run; they run on
+// Close only, where Done is closed by an Interrupt as well.
+func hooksRan(a, b *Conn) func() [2]int32 {
+	var n [2]atomic.Int32
+	a.OnClose(func() { n[0].Add(1) })
+	b.OnClose(func() { n[1].Add(1) })
+	return func() [2]int32 { return [2]int32{n[0].Load(), n[1].Load()} }
 }
 
 // noDeadlines is a connection that is not a socket and takes no deadline, as
@@ -343,6 +357,7 @@ func TestPipeWithAnEndedContextAndAnEndThatCannotBeInterrupted(t *testing.T) {
 	opaque, farB := net.Pipe()
 	t.Cleanup(func() { farB.Close() })
 	cb := Wrap(noDeadlines{opaque})
+	closed := hooksRan(ca, cb)
 
 	farBGot := make(chan []byte, 1)
 	go func() { b, _ := io.ReadAll(farB); farBGot <- b }()
@@ -366,15 +381,10 @@ func TestPipeWithAnEndedContextAndAnEndThatCannotBeInterrupted(t *testing.T) {
 	if got, _ := conntest.DrainNow(farA); len(got) != 0 {
 		t.Fatalf("the socket end's peer was sent %q", got)
 	}
-	select {
-	case <-ca.Done():
-	default:
-		t.Fatal("Pipe left the socket end open")
-	}
-	select {
-	case <-cb.Done():
-	default:
-		t.Fatal("Pipe left the opaque end open")
+	// Done also closes on an interrupt, which cannot free the opaque end:
+	// only the close hooks show that Pipe closed both ends.
+	if n := closed(); n != [2]int32{1, 1} {
+		t.Fatalf("close hooks ran %v times, want once each: Pipe left an end open", n)
 	}
 }
 
