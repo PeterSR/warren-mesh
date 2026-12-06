@@ -197,8 +197,8 @@ func warm() {
 // with a reason.
 //
 // The developer's own settings win and weaken the check: GOGC, GOMEMLIMIT,
-// and a run of benchmarks (-bench), whose timings should pay for the
-// collector. That prints a note on stderr (which go test shows only with -v or
+// a run of benchmarks (-bench), whose timings should pay for the collector,
+// and -memprofile, whose profile testing writes after a collection of its own. That prints a note on stderr (which go test shows only with -v or
 // for a failing package) and fails when the CI environment variable is set, so
 // that a runner that sets one of them cannot weaken the check unseen.
 //
@@ -283,6 +283,9 @@ func developerChoice() (why string) {
 	if f := flag.Lookup("test.bench"); f != nil && f.Value.String() != "" {
 		return "benchmarks are running"
 	}
+	if f := flag.Lookup("test.memprofile"); f != nil && f.Value.String() != "" {
+		return "a memory profile is written" // testing collects before it writes one
+	}
 	return ""
 }
 
@@ -308,13 +311,13 @@ func leaks(run func() int, stderr io.Writer, limit time.Duration, opt leaksOptio
 	failed := false
 	switch {
 	case ran == 0:
-	case weak != "" && os.Getenv("CI") != "":
+	case weak != "" && os.Getenv("CI") != "" && opt.allowGC == "":
 		fmt.Fprintf(stderr, "conntest: %d collections ran (%s) on a CI run, where the leak check must not be weakened: a connection dropped without a close may have been finalized before the check. Unset it, or let the package declare LeaksAllowingGC with a reason.\n", ran, weak)
 		failed = true
-	case weak != "":
-		fmt.Fprintf(stderr, "conntest: %d collections ran (%s): a connection dropped without a close may have been finalized before the check, so the descriptor check is best effort\n", ran, weak)
 	case opt.allowGC != "":
 		fmt.Fprintf(stderr, "conntest: %d collections ran, allowed because %s: the descriptor check is best effort\n", ran, opt.allowGC)
+	case weak != "":
+		fmt.Fprintf(stderr, "conntest: %d collections ran (%s): a connection dropped without a close may have been finalized before the check, so the descriptor check is best effort\n", ran, weak)
 	default:
 		fmt.Fprintf(stderr, "conntest: the leak check was defeated: %d collections ran during the tests that the check did not force (the heap reached its %d MiB limit, or a test called runtime.GC). A collection runs the finalizers, which close the sockets of connections that were dropped without a close, so a leak of that kind could have gone unseen. Most likely the tests make too much garbage for this run: it grows with -count (here %s), so a long -count needs GOGC set (a developer's choice, best effort) or fewer repeats. Otherwise allocate less in the tests (share big buffers), or use LeaksAllowingGC with a reason.\n", ran, opt.memLimit>>20, countFlag())
 		failed = true
