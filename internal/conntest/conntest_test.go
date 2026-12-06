@@ -342,7 +342,9 @@ func selfTest(t *testing.T, body func(t *testing.T)) {
 	}
 	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.count=1"}
 	if d, ok := t.Deadline(); ok {
-		args = append(args, "-test.timeout="+time.Until(d).String())
+		// A little less than the parent has left, so that the child's own
+		// alarm, with the stacks of what hung, goes off first.
+		args = append(args, "-test.timeout="+max(time.Until(d)-2*time.Second, time.Millisecond).String())
 	}
 	// The child is its own process with its own settings: the developer's
 	// GOGC and GOMEMLIMIT are for the parent (the self-tests set what they
@@ -350,12 +352,16 @@ func selfTest(t *testing.T, body func(t *testing.T)) {
 	// the child runs is not collected.
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GOGC=") && !strings.HasPrefix(kv, "GOMEMLIMIT=") {
+		if !strings.HasPrefix(kv, "GOGC=") && !strings.HasPrefix(kv, "GOMEMLIMIT=") && !strings.HasPrefix(kv, "GORACE=") {
 			env = append(env, kv)
 		}
 	}
 	cmd := exec.Command(os.Args[0], args...)
-	cmd.Env = append(env, "CONNTEST_SELFTEST="+t.Name(), "GORACE=atexit_sleep_ms=0")
+	race := "atexit_sleep_ms=0"
+	if g := os.Getenv("GORACE"); g != "" {
+		race = g + " " + race // the developer's options stay
+	}
+	cmd.Env = append(env, "CONNTEST_SELFTEST="+t.Name(), "GORACE="+race)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -510,7 +516,10 @@ func TestLeaksSaysItWasDefeatedBeforeWhatItFound(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer ln.Close()
-				survivor, _ = net.Dial("tcp", ln.Addr().String())
+				var err2 error
+				if survivor, err2 = net.Dial("tcp", ln.Addr().String()); err2 != nil {
+					t.Fatal(err2)
+				}
 				runtime.GC() // a collection the check did not force
 				return 0
 			}, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
@@ -533,12 +542,28 @@ func TestDeveloperChoiceIncludesAMemoryProfile(t *testing.T) {
 	}
 	t.Setenv("GOGC", "") // the earlier choices come first
 	t.Setenv("GOMEMLIMIT", "")
+	if b := flag.Lookup("test.bench"); b != nil { // -bench comes first too
+		oldBench := b.Value.String()
+		defer b.Value.Set(oldBench)
+		b.Value.Set("")
+	}
 	old := f.Value.String()
 	defer f.Value.Set(old)
 	f.Value.Set("x")
 	if why := developerChoice(); !strings.Contains(why, "memory profile") {
 		t.Fatalf("developerChoice = %q", why)
 	}
+}
+
+// A test that skips in the subprocess skips in the parent, instead of
+// passing there. (This one is always reported as skipped, on purpose.)
+func TestSelfTestSkipIsASkipInTheParent(t *testing.T) {
+	t.Cleanup(func() {
+		if !t.Skipped() {
+			t.Error("a child that skipped made a passing parent")
+		}
+	})
+	selfTest(t, func(t *testing.T) { t.Skip("skipping on purpose, to see the parent skip") })
 }
 
 func TestLeaksAcceptsWhatSettles(t *testing.T) {

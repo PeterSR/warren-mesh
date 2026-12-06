@@ -192,15 +192,17 @@ func warm() {
 // collection ran that Leaks did not force itself (the limit was reached, or a
 // test called runtime.GC), the check was defeated, and Leaks fails the
 // package and says so. (Garbage grows with -count: past about -count=5 the
-// own package needs GOGC set, a developer's choice that weakens the check.) A package that
-// cannot stay under the limit has to allocate less, or use LeaksAllowingGC
-// with a reason.
+// own package needs GOGC set, a developer's choice that weakens the check.)
+// A package that cannot stay under the limit has to allocate less, or use
+// LeaksAllowingGC with a reason.
 //
 // The developer's own settings win and weaken the check: GOGC, GOMEMLIMIT,
 // a run of benchmarks (-bench), whose timings should pay for the collector,
-// and -memprofile, whose profile testing writes after a collection of its own. That prints a note on stderr (which go test shows only with -v or
-// for a failing package) and fails when the CI environment variable is set, so
-// that a runner that sets one of them cannot weaken the check unseen.
+// and -memprofile, whose profile testing writes after a collection of its own.
+// That prints a note on stderr (which go test shows only with -v or for a
+// failing package) and fails when the CI environment variable is set, so that
+// a runner that sets one of them cannot weaken the check unseen. A package
+// that declared LeaksAllowingGC is exempt: it said why it allows collections.
 //
 // It runs the tests and, if they passed, fails the run when a descriptor is
 // open that was not before them, or a goroutine is running that was not and
@@ -216,7 +218,9 @@ func Leaks(m *testing.M) int {
 // LeaksAllowingGC is Leaks for a package whose tests cannot run without a
 // collection (reason says why, and is printed when one ran). Collections run
 // finalizers, so a connection dropped without a close may go unseen: the
-// descriptor check is best effort there. Goroutines are checked as before.
+// descriptor check is best effort there. Goroutines are checked as before. It
+// is not failed on a CI run that sets GOGC or the like, as Leaks is: the
+// declared reason already says the check is weaker.
 func LeaksAllowingGC(m *testing.M, reason string) int {
 	return leaks(m.Run, os.Stderr, testwait.Scale(settle), leaksOptions{memLimit: 2 << 30, allowGC: reason})
 }
@@ -312,7 +316,7 @@ func leaks(run func() int, stderr io.Writer, limit time.Duration, opt leaksOptio
 	switch {
 	case ran == 0:
 	case weak != "" && os.Getenv("CI") != "" && opt.allowGC == "":
-		fmt.Fprintf(stderr, "conntest: %d collections ran (%s) on a CI run, where the leak check must not be weakened: a connection dropped without a close may have been finalized before the check. Unset it, or let the package declare LeaksAllowingGC with a reason.\n", ran, weak)
+		fmt.Fprintf(stderr, "conntest: %d collections ran (%s) on a CI run, where the leak check must not be weakened: a connection dropped without a close may have been finalized before the check. Do not set GOGC or GOMEMLIMIT, and do not run benchmarks or write a memory profile, on this run; or let the package declare LeaksAllowingGC with a reason.\n", ran, weak)
 		failed = true
 	case opt.allowGC != "":
 		fmt.Fprintf(stderr, "conntest: %d collections ran, allowed because %s: the descriptor check is best effort\n", ran, opt.allowGC)
