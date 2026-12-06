@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -67,4 +68,37 @@ func conntestRead(t *testing.T, c net.Conn) string {
 	go func() { b, _ := io.ReadAll(c); done <- b }()
 	b, _ := testwait.Recv(t, done, "the far side to see the half close")
 	return string(b)
+}
+
+// failingHalfClose is a connection whose half close fails with err.
+type failingHalfClose struct {
+	net.Conn
+	err    error
+	closed bool
+}
+
+func (c *failingHalfClose) CloseWrite() error { return c.err }
+func (c *failingHalfClose) Close() error      { c.closed = true; return c.Conn.Close() }
+
+// A half close that fails for any reason but "unsupported" is the caller's to
+// see: the error comes back and the connection stays open.
+func TestCloseWriteReturnsAnotherErrorAndLeavesTheConnOpen(t *testing.T) {
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	boom := errors.New("boom")
+	c := &failingHalfClose{Conn: a, err: boom}
+	if err := client.CloseWrite(c); !errors.Is(err, boom) {
+		t.Fatalf("CloseWrite returned %v, want the half close's own error", err)
+	}
+	if c.closed {
+		t.Fatal("a failed half close closed the connection")
+	}
+	// An unsupported one is closed, as a connection with no half close is.
+	d := &failingHalfClose{Conn: a, err: errors.ErrUnsupported}
+	if err := client.CloseWrite(d); err != nil {
+		t.Fatalf("CloseWrite of an unsupported half close returned %v", err)
+	}
+	if !d.closed {
+		t.Fatal("an unsupported half close left the connection open")
+	}
 }
