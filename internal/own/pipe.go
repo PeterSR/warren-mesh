@@ -12,12 +12,13 @@ import (
 // an error, a half close the other side cannot take, or an interrupt of
 // either end aborts both: Pipe interrupts a and b, so the other copy wakes.
 // Cancelling ctx interrupts both, as an error does; a ctx that has ended
-// at entry does so before the first byte is copied. What a direction that ended
+// at entry copies nothing: both ends are interrupted and closed and Pipe
+// returns at once, whatever the ends are. What a direction that ended
 // cleanly delivered survives that abort only if the far side does not send on:
 // data that arrives after the abort on a half closed socket with a queue makes
 // the kernel reset it (see Conn.CloseWrite and Conn.Interrupt). It copies between the
 // views, so io.Copy still sees *net.TCPConn and *net.UnixConn and splices
-// where it does today. It returns the bytes
+// where it does today (between two TCP or unix stream sockets, one of them TCP). It returns the bytes
 // copied each way.
 //
 // Pipe panics if either handle was moved with Keep: a moved handle is not
@@ -28,11 +29,17 @@ func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
 		panic("own: Pipe of a connection that was moved to another owner")
 	}
 	if ctx.Err() != nil {
-		// Ended before the copies start: interrupt here, as Step does, so
-		// that no copy moves a byte first. (The AfterFunc below runs on a
-		// goroutine of its own.)
+		// Ended before the copies start: abort and free both ends here, on
+		// the caller's goroutine, and copy nothing. Interrupting alone would
+		// leave an end that cannot be woken (neither a socket nor a deadline
+		// taker) to forward whatever was read ahead, and Pipe would not
+		// return until the far side did. The far sides see an abort, as they
+		// do when a copy is interrupted.
 		a.Interrupt()
 		b.Interrupt()
+		_ = a.Close()
+		_ = b.Close()
+		return 0, 0
 	}
 	if ctx.Done() != nil {
 		stop := context.AfterFunc(ctx, func() { a.Interrupt(); b.Interrupt() })

@@ -313,3 +313,66 @@ func TestPipeWithAnEndedContextMovesNothing(t *testing.T) {
 		}
 	}
 }
+
+// noDeadlines is a connection that is not a socket and takes no deadline, as
+// a user-space channel (a forwarded ssh channel) is: an Interrupt cannot wake
+// it, and only a Close frees it.
+type noDeadlines struct{ net.Conn }
+
+func (noDeadlines) SetDeadline(time.Time) error      { return errors.ErrUnsupported }
+func (noDeadlines) SetReadDeadline(time.Time) error  { return errors.ErrUnsupported }
+func (noDeadlines) SetWriteDeadline(time.Time) error { return errors.ErrUnsupported }
+
+// With a ctx that ended before Pipe was called, an end that an interrupt
+// cannot wake forwards nothing either, and Pipe returns at once: it closes
+// both ends instead of copying. Read ahead bytes of the socket end (put back
+// with Unread) and bytes the opaque end's peer is trying to send are both
+// held back.
+func TestPipeWithAnEndedContextAndAnEndThatCannotBeInterrupted(t *testing.T) {
+	a, farA := conntest.SocketPair(t)
+	br := bufio.NewReader(a)
+	if _, err := farA.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := br.Peek(4); err != nil {
+		t.Fatal(err)
+	}
+	ca := Wrap(a)
+	ca.Unread(br)
+	opaque, farB := net.Pipe()
+	t.Cleanup(func() { farB.Close() })
+	cb := Wrap(noDeadlines{opaque})
+
+	farBGot := make(chan []byte, 1)
+	go func() { b, _ := io.ReadAll(farB); farBGot <- b }()
+	farBSent := make(chan error, 1)
+	go func() { _, err := farB.Write([]byte("pong")); farBSent <- err }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan [2]int64, 1)
+	go func() { ab, ba := Pipe(ctx, ca, cb); done <- [2]int64{ab, ba} }()
+	n, ok := testwait.Recv(t, done, "Pipe to return with an ended context")
+	if !ok || n != [2]int64{} {
+		t.Fatalf("Pipe copied %v with an ended context", n)
+	}
+	if got, _ := testwait.Recv(t, farBGot, "the opaque end's peer to see the end"); len(got) != 0 {
+		t.Fatalf("the opaque end's peer was sent %q", got)
+	}
+	if err, _ := testwait.Recv(t, farBSent, "the opaque end's peer to be refused"); err == nil {
+		t.Fatal("the opaque end's peer wrote into a connection that Pipe had closed")
+	}
+	if got, _ := conntest.DrainNow(farA); len(got) != 0 {
+		t.Fatalf("the socket end's peer was sent %q", got)
+	}
+	select {
+	case <-ca.Done():
+	default:
+		t.Fatal("Pipe left the socket end open")
+	}
+	select {
+	case <-cb.Done():
+	default:
+		t.Fatal("Pipe left the opaque end open")
+	}
+}
