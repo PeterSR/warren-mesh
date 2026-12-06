@@ -5,69 +5,143 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/supapi"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 )
 
-// reportedProgram runs a real supervisor API, has a supervisor report one
-// running program started at since, and returns the program as the daemon
-// shows it.
-func reportedProgram(t *testing.T, since time.Time) ProgramStatus {
+var t0 = time.Date(2026, 12, 5, 23, 12, 5, 0, time.UTC)
+
+func at(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+
+// supervisorRig is a real supervisor API on a fake clock with one supervisor
+// session, and a daemon showing what it reports.
+type supervisorRig struct {
+	t   *testing.T
+	d   *Daemon
+	c   *supervisor.Client
+	ctx context.Context
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newSupervisorRig(t *testing.T) *supervisorRig {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "s.sock")
-	ln, err := net.Listen("unix", socket)
+	r := &supervisorRig{t: t, now: t0}
+	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "s.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	token := supervisor.Nonce()
-	s := supapi.New(supapi.Config{Mesh: "mesh", Token: token, Launch: supervisor.Nonce()})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go s.Serve(ctx, ln)
-	c := supervisor.NewClient(socket)
-	defer c.Close()
-	if _, err := c.Handshake(ctx, supervisor.Handshake{Name: "exec", Backend: "exec", Contract: supervisor.Contract, Token: token}); err != nil {
+	s := supapi.New(supapi.Config{Mesh: "mesh", Token: token, Launch: supervisor.Nonce(), Now: func() time.Time {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.now
+	}})
+	s.SetDesired(nil)
+	var cancel context.CancelFunc
+	r.ctx, cancel = context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	go s.Serve(r.ctx, ln)
+	r.c = supervisor.NewClient(ln.Addr().String())
+	t.Cleanup(func() { r.c.Close() })
+	if _, err := r.c.Handshake(r.ctx, supervisor.Handshake{Name: "exec", Backend: "exec", Contract: supervisor.Contract, Token: token}); err != nil {
 		t.Fatal(err)
 	}
-	report := supervisor.StatusReport{Instances: []supervisor.Status{{ID: "web", State: supervisor.StateRunning, Since: since, Spec: "d1"}}}
-	if err := c.Do(ctx, http.MethodPut, "status", report, nil); err != nil {
-		t.Fatal(err)
-	}
-	d := &Daemon{sup: s, programs: map[string]program{"web": {Name: "web", Enabled: true, Digest: "d1"}}}
-	ps := d.Programs()
-	if len(ps) != 1 || ps[0].State != supervisor.StateRunning {
-		t.Fatalf("programs %+v", ps)
-	}
-	return ps[0]
+	r.d = &Daemon{sup: s, programs: map[string]program{"web": {Name: "web", Enabled: true, Digest: "d1"}}}
+	return r
 }
 
-// The status keeps the exact start the supervisor reported, and says when
-// it was reported. A start cut to whole seconds made a program that crashes
-// at once look to have run up to a second longer than it had.
-func TestProgramStatusKeepsTheExactStartAndReportTime(t *testing.T) {
-	since := time.Date(2026, 12, 5, 23, 12, 5, 900_000_000, time.UTC)
-	before := time.Now()
-	p := reportedProgram(t, since)
+// pass is a supervisor pass that begins at begin (it asks for what is
+// desired) and whose report arrives at end.
+func (r *supervisorRig) pass(begin, end int, st supervisor.Status) {
+	r.t.Helper()
+	r.set(begin)
+	if err := r.c.Do(r.ctx, http.MethodGet, "desired", nil, &supervisor.Desired{}); err != nil {
+		r.t.Fatal(err)
+	}
+	r.set(end)
+	if err := r.c.Do(r.ctx, http.MethodPut, "status", supervisor.StatusReport{Instances: []supervisor.Status{st}}, nil); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *supervisorRig) set(ms int) {
+	r.mu.Lock()
+	r.now = at(ms)
+	r.mu.Unlock()
+}
+
+func (r *supervisorRig) web() ProgramStatus {
+	r.t.Helper()
+	for _, p := range r.d.Programs() {
+		if p.Name == "web" {
+			return p
+		}
+	}
+	r.t.Fatal("no web program")
+	return ProgramStatus{}
+}
+
+func webRun(since time.Time, errText string) supervisor.Status {
+	return supervisor.Status{ID: "web", State: supervisor.StateRunning, PID: 7, Since: since, Spec: "d1", Error: errText}
+}
+
+// The status keeps the exact start the supervisor reported. A start cut to
+// whole seconds made a crashing program look older than it was.
+func TestProgramStatusKeepsTheExactStart(t *testing.T) {
+	r := newSupervisorRig(t)
+	since := at(900)
+	r.pass(0, 10, webRun(since, ""))
+	p := r.web()
 	if got, err := time.Parse(time.RFC3339Nano, p.Since); err != nil || !got.Equal(since) {
 		t.Fatalf("since %q (%v), want %v", p.Since, err, since)
 	}
-	if p.reported.Before(before) || p.reported.After(time.Now()) {
-		t.Fatalf("reported at %v, outside the test", p.reported)
+}
+
+// Health follows what Warren saw, not the start the supervisor reports: a
+// program whose start is long ago has been seen for nothing at first, then
+// for as long as passes found it running.
+func TestProgramHealthFollowsWhatWarrenSaw(t *testing.T) {
+	r := newSupervisorRig(t)
+	old := at(-60_000)
+	r.pass(0, 100, webRun(old, ""))
+	if p := r.web(); !p.observed || p.ran != 0 {
+		t.Fatalf("first sighting: %+v", p)
+	}
+	r.pass(2000, 2100, webRun(old, ""))
+	if p := r.web(); p.ran != 1900*time.Millisecond {
+		t.Fatalf("second sighting: ran %v, want 1.9s (first report to the start of the second pass)", p.ran)
+	}
+	// A report that re-sends the status with an error is not a sighting.
+	r.pass(9000, 9100, webRun(old, "inspect failed"))
+	if p := r.web(); p.ran != 1900*time.Millisecond {
+		t.Fatalf("an error report grew the run: %v", p.ran)
 	}
 }
 
-// ranHealthy and ownedProgramsRan are pinned with fixed times: the program
-// must have been seen running for the window, as of its report, and a
-// program the candidate changed must have started after its commit.
+// The SDK re-sends an instance's last running status with an error when its
+// backend cannot inspect it (a unit systemd has not finished with, a systemctl
+// that times out). Such a status is not a sighting, however old its start.
+func TestResentStatusWithErrorIsNotHealthy(t *testing.T) {
+	r := newSupervisorRig(t)
+	r.pass(0, 100, webRun(at(-10_000), "unit x.service: main pid 7 exited and systemd has not recorded its status yet"))
+	r.pass(20_000, 20_100, webRun(at(-10_000), "unit x.service: main pid 7 exited and systemd has not recorded its status yet"))
+	key := object.Identity{Kind: object.KindProgram, Scope: "node", Name: "web"}.Key()
+	progs := map[string]ProgramStatus{"web": r.web()}
+	if ownedProgramsRan(progs, map[string]string{key: "x"}, 5*time.Second, nil, time.Time{}) {
+		t.Fatalf("a status the backend could not confirm counted as healthy: %+v", progs["web"])
+	}
+}
+
 func TestProgramsRanForTheWindow(t *testing.T) {
-	t0 := time.Date(2026, 12, 5, 23, 12, 5, 0, time.UTC)
-	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
-	prog := func(state string, startMs, reportMs int) ProgramStatus {
-		return ProgramStatus{Name: "web", Enabled: true, State: state, Since: formatSince(at(startMs)), reported: at(reportMs)}
+	prog := func(state string, startMs int, ran time.Duration, observed bool) ProgramStatus {
+		return ProgramStatus{Name: "web", Enabled: true, State: state, Since: formatSince(at(startMs)), ran: ran, observed: observed}
 	}
 	const window = time.Second
 	key := object.Identity{Kind: object.KindProgram, Scope: "node", Name: "web"}.Key()
@@ -75,40 +149,46 @@ func TestProgramsRanForTheWindow(t *testing.T) {
 	cases := []struct {
 		name      string
 		p         ProgramStatus
-		now       time.Time
 		changed   bool
 		committed time.Time
 		want      bool
 	}{
-		// Started at .9s: the window is not over at 1.1s whatever second it began in.
-		{"short run", prog("running", 900, 1100), at(1100), false, time.Time{}, false},
-		{"full window", prog("running", 900, 1900), at(1900), false, time.Time{}, true},
-		// The report is old: the program may have exited after it.
-		{"stale report", prog("running", 0, 400), at(5000), false, time.Time{}, false},
-		{"fresh report on a long run", prog("running", 0, 4900), at(5000), false, time.Time{}, true},
-		{"clock behind the report", prog("running", 0, 5000), at(900), false, time.Time{}, false},
-		{"not running", prog("starting", 0, 5000), at(5000), false, time.Time{}, false},
-		{"never reported", ProgramStatus{State: "running", Enabled: true, Since: formatSince(at(0))}, at(5000), false, time.Time{}, false},
-		// The old version's process, started before the candidate committed.
-		{"started before commit", prog("running", 100, 5000), at(5000), true, at(200), false},
-		{"started after commit", prog("running", 300, 5000), at(5000), true, at(200), true},
-		{"unchanged program may predate the commit", prog("running", 100, 5000), at(5000), false, at(200), true},
+		{"short run", prog("running", 0, 900*time.Millisecond, true), false, time.Time{}, false},
+		{"full window", prog("running", 0, time.Second, true), false, time.Time{}, true},
+		{"not running", prog("starting", 0, 5*time.Second, true), false, time.Time{}, false},
+		{"never seen", prog("running", 0, 5*time.Second, false), false, time.Time{}, false},
+		{"started before commit", prog("running", 100, 5*time.Second, true), true, at(200), false},
+		{"started after commit", prog("running", 300, 5*time.Second, true), true, at(200), true},
+		{"started a nanosecond before commit", prog("running", 200, 5*time.Second, true), true, at(200).Add(time.Nanosecond), false},
+		{"unchanged program may predate the commit", prog("running", 100, 5*time.Second, true), false, at(200), true},
+		{"changed program without a start", ProgramStatus{Name: "web", Enabled: true, State: "running", ran: 5 * time.Second, observed: true}, true, at(200), false},
 	}
 	for _, c := range cases {
 		changed := map[string]bool{}
 		if c.changed {
 			changed[key] = true
 		}
-		got := ownedProgramsRan(map[string]ProgramStatus{"web": c.p}, objects, c.now, window, changed, c.committed)
-		if got != c.want {
+		if got := ownedProgramsRan(map[string]ProgramStatus{"web": c.p}, objects, window, changed, c.committed); got != c.want {
 			t.Errorf("%s: healthy %v, want %v", c.name, got, c.want)
 		}
 	}
-	if ownedProgramsRan(map[string]ProgramStatus{}, objects, at(5000), window, nil, time.Time{}) {
+	if ownedProgramsRan(map[string]ProgramStatus{}, objects, window, nil, time.Time{}) {
 		t.Error("a program the supervisor does not know counted as healthy")
 	}
 	off := ProgramStatus{Name: "web", Enabled: false}
-	if !ownedProgramsRan(map[string]ProgramStatus{"web": off}, objects, at(5000), window, nil, time.Time{}) {
+	if !ownedProgramsRan(map[string]ProgramStatus{"web": off}, objects, window, nil, time.Time{}) {
 		t.Error("a disabled program blocked health")
+	}
+}
+
+// The commit time a candidate's Programs are compared with is exact.
+func TestCommitOfKeepsTheExactTimeAndKeys(t *testing.T) {
+	gen := &store.Generation{At: at(900).UnixNano() + 123, Changes: []store.Change{{Key: "Program/node/web"}}}
+	changed, committedAt := commitOf(gen)
+	if !changed["Program/node/web"] || len(changed) != 1 {
+		t.Fatalf("changed %v", changed)
+	}
+	if want := time.Unix(0, gen.At); !committedAt.Equal(want) || committedAt.Nanosecond()%1000 != 123 {
+		t.Fatalf("committed at %v, want %v", committedAt, want)
 	}
 }

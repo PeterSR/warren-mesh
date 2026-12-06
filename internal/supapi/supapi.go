@@ -20,25 +20,35 @@ type Config struct {
 	Instance            func(supervisor.InstanceRequest, string) (bool, error)
 	Action              func(context.Context, string, supervisor.Event) error
 	OnStatus            func([]supervisor.Status)
-	Independent         func(string) bool
+	// Now is the clock the server observes with; time.Now when nil. Its
+	// readings should carry a monotonic reading (time.Now does).
+	Now         func() time.Time
+	Independent func(string) bool
 	// Wrap, when set, wraps the handler of every request the server
 	// answers, so a caller can count them or refuse them while it shuts down.
 	Wrap func(http.Handler) http.Handler
 }
 
 type Server struct {
-	cfg      Config
-	mu       sync.Mutex
-	desired  []supervisor.Program
-	ready    bool
-	status   []supervisor.Status
-	reported time.Time // when status was received
+	cfg     Config
+	mu      sync.Mutex
+	desired []supervisor.Program
+	ready   bool
+	status  []supervisor.Status
+	// observed is what the server itself has seen of running instances,
+	// from the reports it received (see observe).
+	observed map[obsKey]*obs
+	// reported is when the last report arrived.
+	reported time.Time
 	sessions map[net.Conn]session
 }
 
 type session struct {
 	id, name string
 	primary  bool
+	// desiredAt is when the server last served this session its desired
+	// Programs: every pass of the supervisor starts with it.
+	desiredAt time.Time
 }
 type connKey struct{}
 
@@ -61,13 +71,84 @@ func (s *Server) Instances() []supervisor.Status {
 	return instances
 }
 
-// Report is Instances with when the supervisor sent them. A status says what
-// was true then, not now, so a health check measures a program's run up to
-// that time.
-func (s *Server) Report() ([]supervisor.Status, time.Time) {
+// obsKey identifies one run of one instance: a restart changes the PID and
+// the start, so a program that crashes and is started again is a new run.
+type obsKey struct {
+	id, instance, spec string
+	pid                int
+	since              int64
+}
+
+func keyOf(st supervisor.Status) obsKey {
+	return obsKey{id: st.ID, instance: st.Instance, spec: st.Spec, pid: st.PID, since: st.Since.UnixNano()}
+}
+
+// obs is what the server saw of one run: first is a time by which it had
+// seen it running, last a time at which it certainly saw it running again.
+type obs struct{ first, last time.Time }
+
+// Observed is how long the server has seen runs of instances going, as of
+// one report.
+type Observed map[obsKey]time.Duration
+
+// Ran is how long the server has seen the run st describes, and false when it
+// has not seen it running.
+func (o Observed) Ran(st supervisor.Status) (time.Duration, bool) {
+	d, ok := o[keyOf(st)]
+	return d, ok
+}
+
+func (s *Server) now() time.Time {
+	if s.cfg.Now != nil {
+		return s.cfg.Now()
+	}
+	return time.Now()
+}
+
+// observe takes a report received at recv, whose passes began at or after
+// lower (every inspection in it happened after that time). The program's
+// start and the supervisor's clock are not trusted: a run counts for as long
+// as the server's own clock says between the first report that had it
+// running and the start of the pass of a later report that had the same
+// run running again. Both ends err towards a shorter run: the first sighting
+// is stamped when its report arrived, the last when its pass began. A report
+// that carries an error for an instance only re-sends what was last known of
+// it, so it is no sighting; the run stays as it was. An instance that is
+// absent, or in another state, loses its record (s.mu held).
+func (s *Server) observe(instances []supervisor.Status, recv, lower time.Time) {
+	next := map[obsKey]*obs{}
+	for _, st := range instances {
+		if st.State != supervisor.StateRunning {
+			continue
+		}
+		k := keyOf(st)
+		o := s.observed[k]
+		switch {
+		case st.Error != "":
+			if o == nil {
+				continue
+			}
+		case o == nil:
+			o = &obs{first: recv, last: lower}
+		default:
+			o.last = lower
+		}
+		next[k] = o
+	}
+	s.observed = next
+}
+
+// Report is Instances with what the server has observed of them. A status
+// says what was true when it was sent, so health is judged from the
+// observations, never from the start time the supervisor reports.
+func (s *Server) Report() ([]supervisor.Status, Observed) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(s.status), func(st supervisor.Status) bool { return st.State == supervisor.StateEnded }), s.reported
+	ran := Observed{}
+	for k, o := range s.observed {
+		ran[k] = max(o.last.Sub(o.first), 0)
+	}
+	return slices.DeleteFunc(slices.Clone(s.status), func(st supervisor.Status) bool { return st.State == supervisor.StateEnded }), ran
 }
 
 // Status is each program's representative entry of the last report: its
@@ -174,8 +255,14 @@ func (s *Server) routes() *upgrade.Mux {
 		})
 	}
 	handle("GET "+supervisor.Prefix+"desired", func(w http.ResponseWriter, r *http.Request) {
+		at := s.now()
+		conn, _ := r.Context().Value(connKey{}).(net.Conn)
 		s.mu.Lock()
 		ready, desired := s.ready, s.desired
+		if sess, ok := s.sessions[conn]; ok {
+			sess.desiredAt = at
+			s.sessions[conn] = sess
+		}
 		s.mu.Unlock()
 		if !ready {
 			upgrade.WriteError(w, 503, "not-ready", "Warren is starting")
@@ -193,9 +280,20 @@ func (s *Server) routes() *upgrade.Mux {
 			upgrade.WriteError(w, 400, "status", "invalid instance status")
 			return
 		}
+		recv := s.now()
+		conn, _ := r.Context().Value(connKey{}).(net.Conn)
 		s.mu.Lock()
-		s.status = req.Instances
-		s.reported = time.Now()
+		// The pass that made this report began after the previous report
+		// was sent, and after its desired Programs were served.
+		lower := s.reported
+		if at := s.sessions[conn].desiredAt; at.After(lower) {
+			lower = at
+		}
+		if lower.After(recv) || lower.IsZero() {
+			lower = recv
+		}
+		s.status, s.reported = req.Instances, recv
+		s.observe(req.Instances, recv, lower)
 		s.mu.Unlock()
 		if s.cfg.OnStatus != nil {
 			s.cfg.OnStatus(req.Instances)

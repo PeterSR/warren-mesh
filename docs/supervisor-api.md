@@ -86,6 +86,21 @@ that has not ended, with its state:
 | `failed` | the supervisor cannot inspect it and has not reported it before (after a supervisor restart) |
 | `ended` | its process is gone and its stop, if one was started, has completed; `lastExit` says how, when known |
 
+A supervisor must report again every few seconds for as long as programs
+run, whether or not anything changed (the SDK asks for the desired Programs
+and reports every 150 ms). Warren judges a program healthy for a Rollout or
+a Distribution from what its own clock saw: a run counts for the time between
+the first report that had it `running` and the start of the pass of a later
+report that had the same run (instance, PID and start) `running` again. The
+start time in a status is shown, not trusted, and a supervisor that reports
+only on a change is never seen to have run for any time, so its Rollouts
+time out and run `onFailure`. A report whose entry carries an `error`
+repeats what was last known and is no sighting. Warren starts counting again
+when it restarts. A supervisor should begin each pass with `GET
+/v1/supervisor/desired`, which tells Warren that the report that follows
+was inspected after that time; without it, only the time of the previous
+report is known.
+
 An entry without an `instance` describes a program that has none:
 `starting`, `stopped` (disabled) or `failed` (it exited and is not
 restarted yet, or a backend error). `stopping` and `ended` need an

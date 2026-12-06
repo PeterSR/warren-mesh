@@ -643,7 +643,7 @@ func (d *Daemon) markHealthy() {
 		if a.State != store.AppliedCurrent || a.HealthyAt != 0 || underRollout[a.Digest] {
 			continue
 		}
-		healthy := ownedProgramsRan(progs, a.Objects, now, healthyAfter, nil, time.Time{})
+		healthy := ownedProgramsRan(progs, a.Objects, healthyAfter, nil, time.Time{})
 		if healthy {
 			if err := d.node.Engine().MarkDistributionHealthy(a.Digest, now.UnixNano()); err != nil {
 				d.log.Debug("mark distribution healthy", "err", err)

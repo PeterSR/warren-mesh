@@ -79,6 +79,15 @@ paths:
       x-warren-socket: supervisor.sock
       security: [{session: []}]
       summary: Report the complete status of managed program instances, including those that ended and were not yet accepted.
+      description: |
+        A supervisor reports again every few seconds while programs run (the
+        SDK every 150 ms, each pass beginning with `GET /v1/supervisor/desired`).
+        Warren judges a program healthy from its own clock: the time between
+        the first report that had a run (instance, PID and start) `running`
+        and the start of the pass of a later report that had it `running`
+        again. A supervisor that reports only on a change is never seen to
+        have run for any time. An entry with `error` repeats what was last
+        known and is no sighting.
       requestBody:
         required: true
         content:

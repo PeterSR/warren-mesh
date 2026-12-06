@@ -141,6 +141,17 @@ func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 	return true
 }
 
+// commitOf is the keys a generation changed and the exact time it committed.
+// A Program among the keys must have started after that time to count for
+// the attempt; a start rounded or cut to the second could not tell.
+func commitOf(gen *store.Generation) (map[string]bool, time.Time) {
+	changed := map[string]bool{}
+	for _, ch := range gen.Changes {
+		changed[ch.Key] = true
+	}
+	return changed, time.Unix(0, gen.At)
+}
+
 // checkRollouts evaluates the health of attempts applied here and fails
 // those past healthy.timeout.
 func (d *Daemon) checkRollouts() {
@@ -156,7 +167,6 @@ func (d *Daemon) checkRollouts() {
 	for _, p := range d.Programs() {
 		progs[p.Name] = p
 	}
-	now := time.Now()
 	for _, c := range checks {
 		if c.Core {
 			// healthy only after a core upgrade is promoted.
@@ -167,15 +177,12 @@ func (d *Daemon) checkRollouts() {
 		if d.recGen.Load() < c.Generation {
 			continue
 		}
-		changed := map[string]bool{}
+		var changed map[string]bool
 		var committedAt time.Time
 		if gen, err := d.node.Store().Generation(c.Generation); err == nil {
-			committedAt = time.Unix(0, gen.At)
-			for _, ch := range gen.Changes {
-				changed[ch.Key] = true
-			}
+			changed, committedAt = commitOf(gen)
 		}
-		healthy := ownedProgramsRan(progs, c.Objects, now, c.Running, changed, committedAt)
+		healthy := ownedProgramsRan(progs, c.Objects, c.Running, changed, committedAt)
 		for _, svcName := range c.Present {
 			if !healthy {
 				break

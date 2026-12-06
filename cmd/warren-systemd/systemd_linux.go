@@ -285,11 +285,11 @@ func (u unitState) exit() *supervisor.Exit {
 func show(ctx context.Context, l supervisor.Launch) (unitState, error) {
 	args := []string{"show", "--property=Id,LoadState,MainPID,ActiveState,ExecMainCode,ExecMainStatus,ExecMainStartTimestamp", unit(l)}
 	if !noMicroTimestamps.Load() {
-		args = slices.Insert(args, 1, "--timestamp=us")
+		args = slices.Insert(args, 1, "--timestamp=us+utc")
 	}
 	out, err := ctl(ctx, args...)
 	if err != nil && !noMicroTimestamps.Load() && strings.Contains(string(out), "--timestamp") {
-		// systemd before 248 has no microsecond timestamps: ask the old way
+		// systemd before 247 has no --timestamp: ask the old way
 		// from now on.
 		noMicroTimestamps.Store(true)
 		return show(ctx, l)
@@ -317,16 +317,17 @@ func show(ctx context.Context, l supervisor.Launch) (unitState, error) {
 }
 
 // noMicroTimestamps is set once systemctl turns out not to know
-// --timestamp=us (systemd before 248).
+// --timestamp=us+utc (systemd before 247).
 var noMicroTimestamps atomic.Bool
 
 // parseStart reads systemd's ExecMainStartTimestamp, such as
 // "Thu 2026-12-03 10:00:00.123456 UTC". A value without a fraction is a
 // start systemd cut to whole seconds (older systemd): the real start lies
-// up to a second after it, so it counts as the end of that second. A health
-// check may then see a program as younger than it is, never older, which is
-// the safe side for deciding that a program has run long enough. A value
-// that cannot be read is the zero time (no start).
+// up to a second after it, so it counts as the end of that second, never
+// earlier than it was. The start is shown in the status and tells Warren a
+// process of the old version from a new one; how long a program has run is
+// judged from Warren's own observations. A value that cannot be read is the
+// zero time (no start).
 func parseStart(v string) time.Time {
 	t, err := time.ParseInLocation("Mon 2006-01-02 15:04:05.999999 MST", v, time.Local)
 	if err != nil {

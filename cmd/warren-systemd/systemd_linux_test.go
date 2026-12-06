@@ -273,7 +273,7 @@ func TestParseStartKeepsMicrosecondsAndRoundsWholeSecondsUp(t *testing.T) {
 	}
 }
 
-// A systemctl that does not know --timestamp=us is asked again without it,
+// A systemctl that does not know --timestamp=us+utc is asked again without it,
 // and not with it again.
 func TestShowFallsBackWhenSystemctlLacksMicrosecondTimestamps(t *testing.T) {
 	old := ctl
@@ -281,8 +281,8 @@ func TestShowFallsBackWhenSystemctlLacksMicrosecondTimestamps(t *testing.T) {
 	var asked [][]string
 	ctl = func(ctx context.Context, args ...string) ([]byte, error) {
 		asked = append(asked, args)
-		if slices.Contains(args, "--timestamp=us") {
-			return []byte("systemctl: unrecognized option '--timestamp=us'\n"), errors.New("exit status 1")
+		if slices.Contains(args, "--timestamp=us+utc") {
+			return []byte("systemctl: unrecognized option '--timestamp=us+utc'\n"), errors.New("exit status 1")
 		}
 		return []byte("Id=warren-m-p-i1-n.service\nLoadState=loaded\nMainPID=7\nExecMainCode=0\nExecMainStatus=0\nExecMainStartTimestamp=Thu 2026-12-03 10:00:00 UTC\n"), nil
 	}
@@ -295,5 +295,22 @@ func TestShowFallsBackWhenSystemctlLacksMicrosecondTimestamps(t *testing.T) {
 	}
 	if len(asked) != 3 {
 		t.Fatalf("systemctl asked %d times, want 3 (with, without, without): %v", len(asked), asked)
+	}
+}
+
+// Any other systemctl error leaves microsecond timestamps on: only a
+// refusal of the option itself turns them off.
+func TestShowKeepsMicrosecondTimestampsAfterOtherErrors(t *testing.T) {
+	old := ctl
+	t.Cleanup(func() { ctl = old; noMicroTimestamps.Store(false) })
+	ctl = func(ctx context.Context, args ...string) ([]byte, error) {
+		return []byte("Failed to connect to bus: No such file or directory\n"), errors.New("exit status 1")
+	}
+	l := supervisor.Launch{Mesh: "m", Program: "p", Instance: "i1", Nonce: "n"}
+	if _, err := show(t.Context(), l); err == nil {
+		t.Fatal("show hid the error")
+	}
+	if noMicroTimestamps.Load() {
+		t.Fatal("an unrelated error turned microsecond timestamps off")
 	}
 }
