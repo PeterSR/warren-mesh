@@ -77,3 +77,26 @@ func TestOversizedOwnStatusIsPublishedWithItsState(t *testing.T) {
 		}
 	}
 }
+
+// A large committed policy is bounded by size in the node summary, which
+// stays signable and says how many rules it left out.
+func TestSummaryBoundsPolicyRulesBySize(t *testing.T) {
+	a := meshOf(t, "laptop")[0]
+	var rules []map[string]any
+	keys := make([]string, 200)
+	for i := range keys {
+		keys[i] = a.d.Node().Self()
+	}
+	for i := range 8 {
+		rules = append(rules, map[string]any{"name": fmt.Sprintf("r%d", i), "kinds": []string{"Program"}, "from": map[string]any{"keys": keys}})
+	}
+	a.grant(t, false, rules...)
+	got := a.d.Summary().Policy
+	size := 0
+	for _, r := range got.Accept {
+		size += len(r)
+	}
+	if size > maxSummaryPolicyBytes || len(got.Accept) == 0 || len(got.Accept) == len(rules) || got.AcceptMore != len(rules)-len(got.Accept) {
+		t.Fatalf("%d rules of %d bytes kept, %d omitted", len(got.Accept), size, got.AcceptMore)
+	}
+}
