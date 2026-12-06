@@ -38,8 +38,6 @@ type Server struct {
 	// observed is what the server itself has seen of running instances,
 	// from the reports it received (see observe).
 	observed map[obsKey]*obs
-	// reported is when the last report arrived.
-	reported time.Time
 	sessions map[net.Conn]session
 }
 
@@ -49,6 +47,9 @@ type session struct {
 	// desiredAt is when the server last served this session its desired
 	// Programs: every pass of the supervisor starts with it.
 	desiredAt time.Time
+	// reported is when this session's last report arrived: its next pass
+	// began after that.
+	reported time.Time
 }
 type connKey struct{}
 
@@ -67,8 +68,13 @@ func (s *Server) SetDesired(programs []supervisor.Program) {
 // are starting, running, stopping or failed, and the entries of programs
 // that have none.
 func (s *Server) Instances() []supervisor.Status {
-	instances, _ := s.Report()
-	return instances
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.instances()
+}
+
+func (s *Server) instances() []supervisor.Status {
+	return slices.DeleteFunc(slices.Clone(s.status), func(st supervisor.Status) bool { return st.State == supervisor.StateEnded })
 }
 
 // obsKey identifies one run of one instance: a restart changes the PID and
@@ -87,15 +93,21 @@ func keyOf(st supervisor.Status) obsKey {
 // seen it running, last a time at which it certainly saw it running again.
 type obs struct{ first, last time.Time }
 
-// Observed is how long the server has seen runs of instances going, as of
-// one report.
-type Observed map[obsKey]time.Duration
+// Observed is what the server has seen of runs of instances, as of one
+// report.
+type Observed map[obsKey]Seen
 
-// Ran is how long the server has seen the run st describes, and false when it
+// Seen is how long the server has seen a run going and when it first saw it.
+type Seen struct {
+	Ran   time.Duration
+	First time.Time
+}
+
+// Seen is what the server has seen of the run st describes, and false when it
 // has not seen it running.
-func (o Observed) Ran(st supervisor.Status) (time.Duration, bool) {
-	d, ok := o[keyOf(st)]
-	return d, ok
+func (o Observed) Seen(st supervisor.Status) (Seen, bool) {
+	v, ok := o[keyOf(st)]
+	return v, ok
 }
 
 func (s *Server) now() time.Time {
@@ -131,7 +143,9 @@ func (s *Server) observe(instances []supervisor.Status, recv, lower time.Time) {
 		case o == nil:
 			o = &obs{first: recv, last: lower}
 		default:
-			o.last = lower
+			if lower.After(o.last) {
+				o.last = lower
+			}
 		}
 		next[k] = o
 	}
@@ -144,11 +158,11 @@ func (s *Server) observe(instances []supervisor.Status, recv, lower time.Time) {
 func (s *Server) Report() ([]supervisor.Status, Observed) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ran := Observed{}
+	seen := Observed{}
 	for k, o := range s.observed {
-		ran[k] = max(o.last.Sub(o.first), 0)
+		seen[k] = Seen{Ran: max(o.last.Sub(o.first), 0), First: o.first}
 	}
-	return slices.DeleteFunc(slices.Clone(s.status), func(st supervisor.Status) bool { return st.State == supervisor.StateEnded }), ran
+	return s.instances(), seen
 }
 
 // Status is each program's representative entry of the last report: its
@@ -255,12 +269,11 @@ func (s *Server) routes() *upgrade.Mux {
 		})
 	}
 	handle("GET "+supervisor.Prefix+"desired", func(w http.ResponseWriter, r *http.Request) {
-		at := s.now()
 		conn, _ := r.Context().Value(connKey{}).(net.Conn)
 		s.mu.Lock()
 		ready, desired := s.ready, s.desired
 		if sess, ok := s.sessions[conn]; ok {
-			sess.desiredAt = at
+			sess.desiredAt = s.now()
 			s.sessions[conn] = sess
 		}
 		s.mu.Unlock()
@@ -280,19 +293,27 @@ func (s *Server) routes() *upgrade.Mux {
 			upgrade.WriteError(w, 400, "status", "invalid instance status")
 			return
 		}
-		recv := s.now()
 		conn, _ := r.Context().Value(connKey{}).(net.Conn)
 		s.mu.Lock()
+		// The clock is read under the lock so that reports are stamped in
+		// the order they are stored.
+		recv := s.now()
 		// The pass that made this report began after the previous report
-		// was sent, and after its desired Programs were served.
-		lower := s.reported
-		if at := s.sessions[conn].desiredAt; at.After(lower) {
-			lower = at
+		// of this session was sent, and after its desired Programs were
+		// served.
+		sess := s.sessions[conn]
+		lower := sess.reported
+		if sess.desiredAt.After(lower) {
+			lower = sess.desiredAt
 		}
 		if lower.After(recv) || lower.IsZero() {
 			lower = recv
 		}
-		s.status, s.reported = req.Instances, recv
+		sess.reported = recv
+		if _, ok := s.sessions[conn]; ok {
+			s.sessions[conn] = sess
+		}
+		s.status = req.Instances
 		s.observe(req.Instances, recv, lower)
 		s.mu.Unlock()
 		if s.cfg.OnStatus != nil {

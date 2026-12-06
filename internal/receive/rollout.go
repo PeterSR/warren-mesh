@@ -398,7 +398,10 @@ func (e *Engine) DecideRollout(uid, digest, decision, detail string) error {
 }
 
 // CheckRollouts fails attempts that missed healthy.timeout on this node.
-func (e *Engine) CheckRollouts() error {
+// explain, when set, gives the host's account of why an attempt (by Rollout
+// uid and Distribution digest) was not healthy in time; it is added to the
+// failure's detail.
+func (e *Engine) CheckRollouts(explain func(uid, digest string) string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.fault != nil || len(e.rollouts) == 0 {
@@ -425,7 +428,13 @@ func (e *Engine) CheckRollouts() error {
 			timeout = g.timeout()
 		}
 		if now-c.start >= timeout {
-			if err := e.commitRolloutDecision(key, store.RolloutFailed, "healthy.timeout passed"); err != nil {
+			detail := "healthy.timeout passed"
+			if explain != nil {
+				if why := explain(uid, digest); why != "" {
+					detail += ": " + why
+				}
+			}
+			if err := e.commitRolloutDecision(key, store.RolloutFailed, detail); err != nil {
 				return err
 			}
 		}

@@ -141,9 +141,9 @@ func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 	return true
 }
 
-// commitOf is the keys a generation changed and the exact time it committed.
-// A Program among the keys must have started after that time to count for
-// the attempt; a start rounded or cut to the second could not tell.
+// commitOf is the keys a generation changed and the time it committed. A
+// Program among the keys must be a run Warren first saw after that time to
+// count for the attempt (see ranHealthy).
 func commitOf(gen *store.Generation) (map[string]bool, time.Time) {
 	changed := map[string]bool{}
 	for _, ch := range gen.Changes {
@@ -156,7 +156,18 @@ func commitOf(gen *store.Generation) (map[string]bool, time.Time) {
 // those past healthy.timeout.
 func (d *Daemon) checkRollouts() {
 	e := d.node.Engine()
-	if err := e.CheckRollouts(); err != nil {
+	// What a failure by timeout says about the Programs of the attempt.
+	why := map[string]string{}
+	if before, err := e.RolloutChecks(); err == nil && len(before) > 0 {
+		progs := map[string]ProgramStatus{}
+		for _, p := range d.Programs() {
+			progs[p.Name] = p
+		}
+		for _, c := range before {
+			why[c.Rollout+":"+c.Digest] = unhealthyPrograms(progs, c.Objects, c.Running)
+		}
+	}
+	if err := e.CheckRollouts(func(uid, digest string) string { return why[uid+":"+digest] }); err != nil {
 		d.log.Warn("rollout", "err", err)
 	}
 	checks, err := e.RolloutChecks()

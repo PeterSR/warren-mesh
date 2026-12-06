@@ -140,8 +140,10 @@ func TestResentStatusWithErrorIsNotHealthy(t *testing.T) {
 }
 
 func TestProgramsRanForTheWindow(t *testing.T) {
-	prog := func(state string, startMs int, ran time.Duration, observed bool) ProgramStatus {
-		return ProgramStatus{Name: "web", Enabled: true, State: state, Since: formatSince(at(startMs)), ran: ran, observed: observed}
+	// seen is a run Warren first saw at firstMs (ms after t0) and has seen
+	// going for ran; the reported start does not matter to health.
+	seen := func(state string, firstMs int, ran time.Duration, observed bool) ProgramStatus {
+		return ProgramStatus{Name: "web", Enabled: true, State: state, ran: ran, firstSeen: at(firstMs), observed: observed}
 	}
 	const window = time.Second
 	key := object.Identity{Kind: object.KindProgram, Scope: "node", Name: "web"}.Key()
@@ -153,15 +155,19 @@ func TestProgramsRanForTheWindow(t *testing.T) {
 		committed time.Time
 		want      bool
 	}{
-		{"short run", prog("running", 0, 900*time.Millisecond, true), false, time.Time{}, false},
-		{"full window", prog("running", 0, time.Second, true), false, time.Time{}, true},
-		{"not running", prog("starting", 0, 5*time.Second, true), false, time.Time{}, false},
-		{"never seen", prog("running", 0, 5*time.Second, false), false, time.Time{}, false},
-		{"started before commit", prog("running", 100, 5*time.Second, true), true, at(200), false},
-		{"started after commit", prog("running", 300, 5*time.Second, true), true, at(200), true},
-		{"started a nanosecond before commit", prog("running", 200, 5*time.Second, true), true, at(200).Add(time.Nanosecond), false},
-		{"unchanged program may predate the commit", prog("running", 100, 5*time.Second, true), false, at(200), true},
-		{"changed program without a start", ProgramStatus{Name: "web", Enabled: true, State: "running", ran: 5 * time.Second, observed: true}, true, at(200), false},
+		{"short run", seen("running", 0, 900*time.Millisecond, true), false, time.Time{}, false},
+		{"full window", seen("running", 0, time.Second, true), false, time.Time{}, true},
+		{"not running", seen("starting", 0, 5*time.Second, true), false, time.Time{}, false},
+		{"never seen", seen("running", 0, 5*time.Second, false), false, time.Time{}, false},
+		// The commit at 10:00:00.400 of the second the supervisor reports
+		// in whole seconds; Warren first saw the new run at .700.
+		{"new run in the second of the commit", seen("running", 700, 5*time.Second, true), true, at(400), true},
+		{"seen a second before the commit", seen("running", -600, 5*time.Second, true), true, at(400), false},
+		// A wall clock stepped back by 300ms between the commit and the
+		// first sighting: still inside the second of the commit.
+		{"clock stepped back", seen("running", 100, 5*time.Second, true), true, at(400), true},
+		{"clock stepped back past the second", seen("running", -100, 5*time.Second, true), true, at(400), false},
+		{"unchanged program may predate the commit", seen("running", -5000, 5*time.Second, true), false, at(400), true},
 	}
 	for _, c := range cases {
 		changed := map[string]bool{}
@@ -178,6 +184,42 @@ func TestProgramsRanForTheWindow(t *testing.T) {
 	off := ProgramStatus{Name: "web", Enabled: false}
 	if !ownedProgramsRan(map[string]ProgramStatus{"web": off}, objects, window, nil, time.Time{}) {
 		t.Error("a disabled program blocked health")
+	}
+}
+
+// A supervisor that reports no start at all, or one in whole seconds, still
+// has its programs seen: the start is shown, never needed.
+func TestHealthNeedsNoReportedStart(t *testing.T) {
+	r := newSupervisorRig(t)
+	r.pass(0, 100, webRun(time.Time{}, ""))
+	r.pass(2000, 2100, webRun(time.Time{}, ""))
+	p := r.web()
+	if !p.observed || p.ran != 1900*time.Millisecond || p.Since != "" {
+		t.Fatalf("%+v", p)
+	}
+	key := object.Identity{Kind: object.KindProgram, Scope: "node", Name: "web"}.Key()
+	if !ownedProgramsRan(map[string]ProgramStatus{"web": p}, map[string]string{key: "x"}, time.Second, nil, time.Time{}) {
+		t.Fatal("a program without a reported start was never healthy")
+	}
+}
+
+// The detail of an attempt that failed by timeout says why, naming a Program
+// the supervisor never reported again.
+func TestUnhealthyProgramsSaysWhy(t *testing.T) {
+	key := func(n string) string { return object.Identity{Kind: object.KindProgram, Scope: "node", Name: n}.Key() }
+	progs := map[string]ProgramStatus{
+		"once":   {Name: "once", Enabled: true, State: "running", observed: true, ran: 0},
+		"good":   {Name: "good", Enabled: true, State: "running", observed: true, ran: time.Minute},
+		"down":   {Name: "down", Enabled: true, State: "failed"},
+		"errors": {Name: "errors", Enabled: true, State: "running"},
+		"off":    {Name: "off"},
+	}
+	objects := map[string]string{key("once"): "", key("good"): "", key("down"): "", key("errors"): "", key("off"): "", key("gone"): ""}
+	got := unhealthyPrograms(progs, objects, 30*time.Second)
+	want := "down: failed; errors: not seen running in a status without an error; gone: unknown to the supervisor; " +
+		"once: seen running for 0s of 30s; a supervisor must report again every few seconds"
+	if got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
 	}
 }
 

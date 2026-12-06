@@ -5,7 +5,10 @@ Program set true, and owns process identity, adoption, logs, boot entries and
 Warren's self-update deadlines. The Go SDK is
 `github.com/warren-mesh/warren-mesh/sdk/supervisor`. Implement its `Backend` and
 `Boot` interfaces to use the shared command, instance and update logic. The
-wire API also supports supervisors written in other languages.
+wire API also supports supervisors written in other languages: such a
+supervisor must report the status of running programs again every few
+seconds (see [Instance states](#instance-states-and-who-removes-what)), or
+its Rollouts fail.
 
 [Supervisor OpenAPI](openapi/supervisor.yaml)
 
@@ -91,15 +94,19 @@ run, whether or not anything changed (the SDK asks for the desired Programs
 and reports every 150 ms). Warren judges a program healthy for a Rollout or
 a Distribution from what its own clock saw: a run counts for the time between
 the first report that had it `running` and the start of the pass of a later
-report that had the same run (instance, PID and start) `running` again. The
-start time in a status is shown, not trusted, and a supervisor that reports
-only on a change is never seen to have run for any time, so its Rollouts
-time out and run `onFailure`. A report whose entry carries an `error`
-repeats what was last known and is no sighting. Warren starts counting again
-when it restarts. A supervisor should begin each pass with `GET
-/v1/supervisor/desired`, which tells Warren that the report that follows
-was inspected after that time; without it, only the time of the previous
-report is known.
+report that had the same run `running` again. A run is the `instance`, `pid`,
+`since` and `digest` of the entry together, so these must stay the same on
+every report of one process and change when the process is replaced. The
+`since` of a running entry is otherwise only shown in `warren status`: it may
+be missing or in whole seconds and health does not depend on it. A supervisor
+that reports only on a change is never seen to have run for any time, so its
+Rollouts time out and run `onFailure`; the failure says which program was
+seen running for how long. A report whose entry carries an `error` repeats
+what was last known and is no sighting. Warren starts counting again when it
+restarts. A supervisor should begin each pass with `GET
+/v1/supervisor/desired`, which tells Warren that the report that follows was
+inspected after that time; without it, only the time of the previous report
+is known.
 
 An entry without an `instance` describes a program that has none:
 `starting`, `stopped` (disabled) or `failed` (it exited and is not

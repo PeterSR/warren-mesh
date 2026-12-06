@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -52,10 +54,12 @@ type ProgramStatus struct {
 	Instances  []supervisor.Status `json:"instances"`
 
 	// ran is how long Warren has itself seen this run of the program going,
-	// on its own clock, and observed says it has seen it at all (see
-	// supapi.Observed). Health is judged from these, not from Since.
-	ran      time.Duration
-	observed bool
+	// on its own clock, firstSeen when it first saw it, and observed says it
+	// has seen it at all (see supapi.Observed). Health is judged from these;
+	// Since is only shown.
+	ran       time.Duration
+	firstSeen time.Time
+	observed  bool
 }
 
 // formatSince is how a program's start shows in its status. It keeps the
@@ -67,24 +71,54 @@ func formatSince(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 // ranHealthy says whether the program has run for the window: it is
 // running and Warren has seen that run going for the window, between a report
 // that first had it running and the start of the pass of a later one that had
-// the same run running again. That never counts time nobody saw, needs no
-// clock but Warren's own, and does not depend on the start time the
-// supervisor reports. It is one observation of the window: a program seen
+// the same run running again. That never counts time nobody saw and needs no
+// clock but Warren's own. It is one observation of the window: a program seen
 // running for the window and gone a moment later was healthy by this
 // definition, so a window should be longer than the time a failing program
 // needs to fail. After Warren restarts it has seen nothing, so health waits
-// for a fresh window. A program that must have started at or after notBefore
-// (the candidate's commit; zero for none) is not healthy if its reported
-// start is earlier: that is the old version still running.
+// for a fresh window.
+//
+// A program that must be new (notBefore, the candidate's commit; zero for
+// none) counts only if Warren first saw this run at or after the second of
+// the commit: a run it saw before was the old version. The supervisor's
+// reported start is not used, since a supervisor may report it in whole
+// seconds or not at all, and the second of slack absorbs a small step of the
+// wall clock between the commit and the first report. The digest of what the
+// supervisor runs, which the status must match, already keeps an instance of
+// the old spec from counting.
 func (p ProgramStatus) ranHealthy(window time.Duration, notBefore time.Time) bool {
 	if p.State != supervisor.StateRunning || !p.observed || p.ran < window {
 		return false
 	}
-	if notBefore.IsZero() {
-		return true
+	return notBefore.IsZero() || !p.firstSeen.Before(notBefore.Truncate(time.Second))
+}
+
+// unhealthyPrograms says in a few words which enabled Programs among
+// objects have not run for the window and why, for the detail of an attempt
+// that failed by timeout. A Program seen running for less than the window,
+// though the attempt is old, is the sign of a supervisor that does not
+// report again while programs run.
+func unhealthyPrograms(progs map[string]ProgramStatus, objects map[string]string, window time.Duration) string {
+	var out []string
+	for _, key := range slices.Sorted(maps.Keys(objects)) {
+		id, err := object.ParseKey(key)
+		if err != nil || id.Kind != object.KindProgram {
+			continue
+		}
+		p, ok := progs[id.Name]
+		switch {
+		case !ok:
+			out = append(out, id.Name+": unknown to the supervisor")
+		case !p.Enabled || p.ranHealthy(window, time.Time{}):
+		case p.State != supervisor.StateRunning:
+			out = append(out, id.Name+": "+p.State)
+		case !p.observed:
+			out = append(out, id.Name+": not seen running in a status without an error")
+		default:
+			out = append(out, fmt.Sprintf("%s: seen running for %s of %s; a supervisor must report again every few seconds", id.Name, p.ran.Round(time.Millisecond), window))
+		}
 	}
-	since, err := time.Parse(time.RFC3339Nano, p.Since)
-	return err == nil && !since.Before(notBefore)
+	return strings.Join(out, "; ")
 }
 
 // ownedProgramsRan says whether every enabled Program among objects (an
@@ -157,7 +191,9 @@ func (d *Daemon) Programs() []ProgramStatus {
 			}
 			if !s.Since.IsZero() {
 				ps.Since = formatSince(s.Since)
-				ps.ran, ps.observed = observed.Ran(s)
+			}
+			if seen, ok := observed.Seen(s); ok {
+				ps.ran, ps.firstSeen, ps.observed = seen.Ran, seen.First, true
 			}
 		}
 		out = append(out, ps)

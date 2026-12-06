@@ -289,7 +289,7 @@ func show(ctx context.Context, l supervisor.Launch) (unitState, error) {
 	}
 	out, err := ctl(ctx, args...)
 	if err != nil && !noMicroTimestamps.Load() && strings.Contains(string(out), "--timestamp") {
-		// systemd before 247 has no --timestamp: ask the old way
+		// systemd before 247 does not know --timestamp: ask the old way
 		// from now on.
 		noMicroTimestamps.Store(true)
 		return show(ctx, l)
@@ -317,19 +317,26 @@ func show(ctx context.Context, l supervisor.Launch) (unitState, error) {
 }
 
 // noMicroTimestamps is set once systemctl turns out not to know
-// --timestamp=us+utc (systemd before 247).
+// --timestamp=us+utc. systemctl accepts the option from systemd 247, but
+// show honours it only from 251: on 247 to 250 the value still comes back
+// in whole local seconds, which parseStart reads as well.
 var noMicroTimestamps atomic.Bool
 
-// parseStart reads systemd's ExecMainStartTimestamp, such as
-// "Thu 2026-12-03 10:00:00.123456 UTC". A value without a fraction is a
-// start systemd cut to whole seconds (older systemd): the real start lies
-// up to a second after it, so it counts as the end of that second, never
-// earlier than it was. The start is shown in the status and tells Warren a
-// process of the old version from a new one; how long a program has run is
-// judged from Warren's own observations. A value that cannot be read is the
-// zero time (no start).
+// parseStart reads systemd's ExecMainStartTimestamp: with a systemd that
+// honours --timestamp=us+utc (251 and later) "Thu 2026-12-03 10:00:00.123456
+// UTC"; otherwise (a flag systemctl refuses, or accepts and show ignores,
+// 247 to 250) whole local seconds, "Thu 2026-12-03 11:00:00 CET", whose zone
+// may be a letter abbreviation or a numeric offset such as "+0545". A value
+// without a fraction is a start cut to whole seconds: the real start lies up
+// to a second after it, so it counts as the end of that second. The start
+// is shown in the status and nothing more: how long a program has run, and
+// whether it is new, are judged from Warren's own observations. A value that
+// cannot be read is the zero time (no start), which blocks nothing.
 func parseStart(v string) time.Time {
 	t, err := time.ParseInLocation("Mon 2006-01-02 15:04:05.999999 MST", v, time.Local)
+	if err != nil {
+		t, err = time.ParseInLocation("Mon 2006-01-02 15:04:05.999999 -0700", v, time.Local)
+	}
 	if err != nil {
 		return time.Time{}
 	}

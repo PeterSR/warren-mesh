@@ -314,3 +314,23 @@ func TestShowKeepsMicrosecondTimestampsAfterOtherErrors(t *testing.T) {
 		t.Fatal("an unrelated error turned microsecond timestamps off")
 	}
 }
+
+// systemd before 251 prints the local zone: a letter abbreviation or, for
+// zones that have none, a numeric offset with minutes. Both parse (a letter
+// abbreviation other than UTC is read in the host's own zone, which is where
+// systemd printed it).
+func TestParseStartLocalZones(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want time.Time
+	}{
+		{"Thu 2026-12-03 10:00:00 UTC", time.Date(2026, 12, 3, 10, 0, 1, 0, time.UTC)},
+		{"Thu 2026-12-03 15:45:00 +0545", time.Date(2026, 12, 3, 10, 0, 1, 0, time.UTC)}, // Asia/Kathmandu
+		{"Thu 2026-12-03 13:30:00 +0330", time.Date(2026, 12, 3, 10, 0, 1, 0, time.UTC)}, // Asia/Tehran
+		{"Thu 2026-12-03 15:45:00.250000 +0545", time.Date(2026, 12, 3, 10, 0, 0, 250_000_000, time.UTC)},
+	} {
+		if got := parseStart(c.in); !got.Equal(c.want) {
+			t.Errorf("%q: %v, want %v", c.in, got.UTC(), c.want)
+		}
+	}
+}

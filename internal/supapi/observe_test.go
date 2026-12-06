@@ -26,6 +26,8 @@ type observeRig struct {
 	c     *supervisor.Client
 	clock *fakeClock
 	ctx   context.Context
+	sock  string
+	token string
 }
 
 func newObserveRig(t *testing.T) *observeRig {
@@ -41,12 +43,13 @@ func newObserveRig(t *testing.T) *observeRig {
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	go s.Serve(ctx, ln)
-	c := supervisor.NewClient(filepath.Join(filepath.Dir(ln.Addr().String()), "s.sock"))
+	sock := ln.Addr().String()
+	c := supervisor.NewClient(sock)
 	t.Cleanup(func() { c.Close() })
 	if _, err := c.Handshake(ctx, supervisor.Handshake{Name: "exec", Backend: "exec", Contract: supervisor.Contract, Token: token}); err != nil {
 		t.Fatal(err)
 	}
-	return &observeRig{t, s, c, clock, ctx}
+	return &observeRig{t, s, c, clock, ctx, sock, token}
 }
 
 // pass is one supervisor pass: it asks for the desired Programs at begin,
@@ -75,7 +78,8 @@ func (r *observeRig) put(end time.Duration, st ...supervisor.Status) {
 
 func (r *observeRig) ran(st supervisor.Status) (time.Duration, bool) {
 	_, o := r.s.Report()
-	return o.Ran(st)
+	v, ok := o.Seen(st)
+	return v.Ran, ok
 }
 
 func run(pid int, since time.Time, errText string) supervisor.Status {
@@ -161,5 +165,89 @@ func TestObservedRunsWithoutAPassStartUseThePreviousReport(t *testing.T) {
 	r.put(6000*ms, web)
 	if d, _ := r.ran(web); d != 3000*ms {
 		t.Fatalf("ran %v, want 3s", d)
+	}
+}
+
+// A run is its instance, PID, start and spec together: a change in any of
+// them is another run, seen from scratch.
+func TestObservedRunIdentityIsEveryField(t *testing.T) {
+	ms := time.Millisecond
+	since := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	base := run(7, since, "")
+	changes := map[string]supervisor.Status{}
+	other := base
+	other.Instance = "i2"
+	changes["instance"] = other
+	other = base
+	other.Since = since.Add(time.Second)
+	changes["start"] = other
+	other = base
+	other.Spec = "d2"
+	changes["spec"] = other
+	other = base
+	other.PID = 8
+	changes["pid"] = other
+	for field, next := range changes {
+		r := newObserveRig(t)
+		r.pass(0, 100*ms, base)
+		r.pass(5000*ms, 5100*ms, next)
+		if d, ok := r.ran(next); !ok || d != 0 {
+			t.Errorf("a changed %s was not a new run: %v %v", field, d, ok)
+		}
+		if _, ok := r.ran(base); ok {
+			t.Errorf("the run before a changed %s was kept", field)
+		}
+	}
+}
+
+// A report that has the same process as starting (its registration was
+// refused) between two running ones breaks the run.
+func TestObservedRunBrokenByAStartingReport(t *testing.T) {
+	r := newObserveRig(t)
+	ms := time.Millisecond
+	web := run(7, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC), "")
+	starting := web
+	starting.State, starting.Current = supervisor.StateStarting, false
+	r.pass(0, 100*ms, web)
+	r.pass(2000*ms, 2100*ms, starting)
+	r.pass(4000*ms, 4100*ms, web)
+	if d, _ := r.ran(web); d != 0 {
+		t.Fatalf("ran %v across a starting report, want 0", d)
+	}
+}
+
+// Each session's pass starts after its own last report: a stale report from
+// an old connection does not take the time of another session's report as
+// the start of its pass.
+func TestObservedRunsUseEachSessionsOwnPassStart(t *testing.T) {
+	ms := time.Millisecond
+	r := newObserveRig(t)
+	web := run(7, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC), "")
+	// A second primary session on another connection.
+	other := supervisor.NewClient(r.sock)
+	defer other.Close()
+	if _, err := other.Handshake(r.ctx, supervisor.Handshake{Name: "exec", Backend: "exec", Contract: supervisor.Contract, Token: r.token}); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(0, 100*ms, web) // session A sees it first
+	// Session B reports at 9000ms, its pass began at 8900ms.
+	r.clock.set(time.Date(2026, 12, 6, 10, 0, 8, 900_000_000, time.UTC))
+	if err := other.Do(r.ctx, http.MethodGet, "desired", nil, &supervisor.Desired{}); err != nil {
+		t.Fatal(err)
+	}
+	r.clock.set(time.Date(2026, 12, 6, 10, 0, 9, 0, time.UTC))
+	if err := other.Do(r.ctx, http.MethodPut, "status", supervisor.StatusReport{Instances: []supervisor.Status{web}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Session A's slow pass, begun at 200ms (after its own report at 100ms),
+	// reports at 9500ms: its sighting is 200ms, not 9000ms.
+	r.clock.set(time.Date(2026, 12, 6, 10, 0, 0, 200_000_000, time.UTC))
+	if err := r.c.Do(r.ctx, http.MethodGet, "desired", nil, &supervisor.Desired{}); err != nil {
+		t.Fatal(err)
+	}
+	r.put(9500*ms, web)
+	if d, _ := r.ran(web); d != 8800*ms {
+		// B's pass start (8900ms) is the latest, and the record only grows.
+		t.Fatalf("ran %v, want 8.8s (from the first sighting to the latest pass start, never earlier ones' report times)", d)
 	}
 }
