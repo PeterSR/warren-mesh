@@ -46,25 +46,22 @@ func shutdown(rc syscall.RawConn, abort, neverBlocks, wclosed bool, queueEmpty f
 	if rc == nil {
 		return false, false
 	}
-	// One result struct, captured once, in place of a variable for each: the
-	// closure Control takes is allocated on every call.
-	var r struct{ done, wakeWriters bool }
 	err := rc.Control(func(fd uintptr) {
 		f := int(fd)
 		// A direction that was half closed cleanly is reset only when nothing
 		// is left in the send queue: a reset drops what was not delivered.
 		if abort && isTCP(f) && (neverBlocks || nonBlocking(f)) && (!wclosed || queueEmpty(f)) {
 			if reset(f) {
-				r.done, r.wakeWriters = true, true
+				done, wakeWriters = true, true
 				return
 			}
 		}
-		r.done = syscall.Shutdown(f, syscall.SHUT_RDWR) == nil
+		done = syscall.Shutdown(f, syscall.SHUT_RDWR) == nil
 	})
 	if err != nil {
 		return false, false
 	}
-	return r.done, r.wakeWriters
+	return done, wakeWriters
 }
 
 // reset aborts a TCP socket: SO_LINGER 0, so that its close sends an RST, and
