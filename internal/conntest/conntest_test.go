@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -33,6 +35,7 @@ func tcpPair(t testing.TB) (mine, far net.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = mine.Close(); _ = far.Close() })
 	return mine, far
 }
 
@@ -284,33 +287,58 @@ func TestLeaksReportsADescriptorAndAGoroutine(t *testing.T) {
 // A connection dropped without a close is unreachable, and its finalizer
 // would close the socket at the next collection: the check must see it first.
 func TestLeaksFindsADroppedConnection(t *testing.T) {
-	if _, err := testfd.Take(); err != nil {
-		t.Skip(err)
-	}
-	var out bytes.Buffer
-	code := leaks(func() int {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+	selfTest(t, func(t *testing.T) {
+		if _, err := testfd.Take(); err != nil {
+			t.Skip(err)
 		}
-		defer ln.Close()
-		if _, err := net.Dial("tcp", ln.Addr().String()); err != nil { // dropped: nothing closes it but its finalizer
-			t.Fatal(err)
+		var out bytes.Buffer
+		code := leaks(func() int {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			if _, err := net.Dial("tcp", ln.Addr().String()); err != nil { // dropped: nothing closes it but its finalizer
+				t.Fatal(err)
+			}
+			return 0
+		}, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
+		if runtime.GOOS == "linux" && code == 0 {
+			t.Fatal("a connection that was dropped without a close went unreported")
 		}
-		return 0
-	}, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
-	if runtime.GOOS == "linux" && code == 0 {
-		t.Fatal("a connection that was dropped without a close went unreported")
-	}
-	collect() // the finalizer closes it now, so the package's own check finds nothing
+		collect() // the finalizer closes it now, so the package's own check finds nothing
+	})
 }
 
 // excuse runs f, a test of the leak check that collects on purpose, and tells
-// the package's own check that those collections were not a defeat of it.
+// the package's own check that those collections were not a defeat of it. The
+// tests that use it run in a subprocess (selfTest), so that what they excuse,
+// which runs every finalizer in the process, cannot hide a leak of the
+// package's other tests from its strict check.
 func excuse(f func()) {
-	before := cycles()
+	before, c := readGC(), collects.Load()
 	f()
-	forced.Add(cycles() - before)
+	after := readGC()
+	excused.auto.Add(after.auto - before.auto)
+	if d := int64(after.forced-before.forced) - int64(collects.Load()-c); d > 0 {
+		excused.forced.Add(uint64(d))
+	}
+}
+
+// selfTest runs body in a subprocess: the test binary again, for this test
+// only. The package's own strict check (TestMain) thus never sees the
+// collections that body makes on purpose, and cannot be weakened by them.
+func selfTest(t *testing.T, body func(t *testing.T)) {
+	t.Helper()
+	if os.Getenv("CONNTEST_SELFTEST") == t.Name() {
+		body(t)
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "CONNTEST_SELFTEST="+t.Name())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 }
 
 // What a package that allocates past the limit has to be told: a collection
@@ -318,55 +346,107 @@ func excuse(f func()) {
 // unseen, and the run fails instead of passing on a weakened check. (The
 // auditor's probe: a dropped connection, then a test that allocates a lot.)
 func TestLeaksFailsWhenACollectionDefeatedIt(t *testing.T) {
-	var out bytes.Buffer
-	var sink []byte
-	var code int
-	excuse(func() {
-		code = leaks(func() int {
-			if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
-				defer ln.Close()
-				net.Dial("tcp", ln.Addr().String()) // dropped
-			}
-			for range 64 { // 64 MiB of garbage under a 16 MiB limit
-				sink = make([]byte, 1<<20)
-			}
-			_ = sink
-			return 0
-		}, &out, 200*time.Millisecond, leaksOptions{memLimit: 16 << 20})
+	selfTest(t, func(t *testing.T) {
+		var out bytes.Buffer
+		var sink []byte
+		var code int
+		excuse(func() {
+			code = leaks(func() int {
+				if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+					defer ln.Close()
+					net.Dial("tcp", ln.Addr().String()) // dropped
+				}
+				for range 64 { // 64 MiB of garbage under a 16 MiB limit
+					sink = make([]byte, 1<<20)
+				}
+				_ = sink
+				return 0
+			}, &out, testwait.Scale(5*time.Second), leaksOptions{memLimit: 16 << 20})
+		})
+		collect() // the finalizer closes the dropped connection
+		if code != 1 || !strings.Contains(out.String(), "defeated") {
+			t.Fatalf("a run whose collector ran returned %d:\n%s", code, out.String())
+		}
 	})
-	collect() // the finalizer closes the dropped connection
-	if code != 1 || !strings.Contains(out.String(), "defeated") {
-		t.Fatalf("a run whose collector ran returned %d:\n%s", code, out.String())
-	}
 }
 
 // A package that says why it needs the collector is allowed it, and told.
 func TestLeaksAllowingGCSaysWhatItGaveUp(t *testing.T) {
-	var out bytes.Buffer
-	var code int
-	excuse(func() {
-		code = leaks(func() int {
-			runtime.GC()
-			return 0
-		}, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30, allowGC: "a test of ours allocates gigabytes"})
+	selfTest(t, func(t *testing.T) {
+		var out bytes.Buffer
+		var code int
+		excuse(func() {
+			code = leaks(func() int {
+				runtime.GC()
+				return 0
+			}, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30, allowGC: "a test of ours allocates gigabytes"})
+		})
+		if code != 0 || !strings.Contains(out.String(), "best effort") || !strings.Contains(out.String(), "gigabytes") {
+			t.Fatalf("code %d:\n%s", code, out.String())
+		}
 	})
-	if code != 0 || !strings.Contains(out.String(), "best effort") || !strings.Contains(out.String(), "gigabytes") {
-		t.Fatalf("code %d:\n%s", code, out.String())
-	}
 }
 
 // A developer's GOGC is respected: the run is not tuned, and a collection is
 // reported, not failed.
 func TestLeaksRespectsGOGC(t *testing.T) {
-	t.Setenv("GOGC", "100")
-	var out bytes.Buffer
-	var code int
-	excuse(func() {
-		code = leaks(func() int { runtime.GC(); return 0 }, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
+	selfTest(t, func(t *testing.T) {
+		t.Setenv("GOGC", "100")
+		t.Setenv("CI", "")
+		var out bytes.Buffer
+		var code int
+		excuse(func() {
+			code = leaks(func() int { runtime.GC(); return 0 }, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
+		})
+		if code != 0 || !strings.Contains(out.String(), "GOGC is set") {
+			t.Fatalf("code %d:\n%s", code, out.String())
+		}
 	})
-	if code != 0 || !strings.Contains(out.String(), "GOGC is set") {
-		t.Fatalf("code %d:\n%s", code, out.String())
-	}
+}
+
+// A collection that is still running when the tests return finalizes the
+// dropped connection while the check waits to settle: it must count, though
+// it began before the wait. (The auditor's probe: dial, drop, go runtime.GC,
+// return.)
+func TestLeaksFailsForACollectionStillRunningAtTheEnd(t *testing.T) {
+	selfTest(t, func(t *testing.T) {
+		if _, err := testfd.Take(); err != nil {
+			t.Skip(err)
+		}
+		var out bytes.Buffer
+		var code int
+		excuse(func() {
+			code = leaks(func() int {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ln.Close()
+				net.Dial("tcp", ln.Addr().String()) // dropped
+				go runtime.GC()
+				return 0
+			}, &out, testwait.Scale(5*time.Second), leaksOptions{memLimit: 2 << 30})
+		})
+		if code != 1 || !strings.Contains(out.String(), "defeated") {
+			t.Fatalf("a collection that ended after the tests did went uncounted: code %d\n%s", code, out.String())
+		}
+	})
+}
+
+// On a CI run a weakened check is a failure, not a note nobody sees.
+func TestLeaksFailsOnCIWhenTheDeveloperWeakenedIt(t *testing.T) {
+	selfTest(t, func(t *testing.T) {
+		t.Setenv("GOGC", "100")
+		t.Setenv("CI", "true")
+		var out bytes.Buffer
+		var code int
+		excuse(func() {
+			code = leaks(func() int { runtime.GC(); return 0 }, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
+		})
+		if code != 1 || !strings.Contains(out.String(), "CI run") {
+			t.Fatalf("code %d:\n%s", code, out.String())
+		}
+	})
 }
 
 func TestLeaksAcceptsWhatSettles(t *testing.T) {
