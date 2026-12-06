@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
@@ -67,9 +66,14 @@ func TestOversizedOwnStatusIsPublishedWithItsState(t *testing.T) {
 		if len(v.Object.Body) > object.StatusBodyBudget {
 			t.Fatalf("%s: published %d bytes", c.name, len(v.Object.Body))
 		}
+		if c.keep != "" {
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(v.Object.Body, &fields); fields[c.keep] == nil {
+				t.Fatalf("%s: %q was dropped, the shrink should have kept it", c.name, c.keep)
+			}
+		}
 		if c.name == "program.many" && len(body.Instances) != len(many) {
 			t.Fatalf("the instances were not kept as a count: %d of %d", len(body.Instances), len(many))
 		}
 	}
-	_ = time.Second
 }
