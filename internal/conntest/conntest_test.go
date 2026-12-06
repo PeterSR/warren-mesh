@@ -2,6 +2,7 @@ package conntest
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -331,15 +332,40 @@ func excuse(f func()) {
 func selfTest(t *testing.T, body func(t *testing.T)) {
 	t.Helper()
 	if os.Getenv("CONNTEST_SELFTEST") == t.Name() {
+		t.Cleanup(func() {
+			if t.Skipped() {
+				fmt.Println(skipMarker) // the parent skips too, instead of passing
+			}
+		})
 		body(t)
 		return
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1")
-	cmd.Env = append(os.Environ(), "CONNTEST_SELFTEST="+t.Name())
-	if out, err := cmd.CombinedOutput(); err != nil {
+	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.count=1"}
+	if d, ok := t.Deadline(); ok {
+		args = append(args, "-test.timeout="+time.Until(d).String())
+	}
+	// The child is its own process with its own settings: the developer's
+	// GOGC and GOMEMLIMIT are for the parent (the self-tests set what they
+	// test), and the race detector need not sleep at exit. Coverage of what
+	// the child runs is not collected.
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GOGC=") && !strings.HasPrefix(kv, "GOMEMLIMIT=") {
+			env = append(env, kv)
+		}
+	}
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(env, "CONNTEST_SELFTEST="+t.Name(), "GORACE=atexit_sleep_ms=0")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
+	if strings.Contains(string(out), skipMarker) {
+		t.Skip("skipped in the subprocess")
+	}
 }
+
+const skipMarker = "CONNTEST_SELFTEST_SKIPPED"
 
 // What a package that allocates past the limit has to be told: a collection
 // ran the finalizers, so a connection dropped without a close may have gone
@@ -447,6 +473,72 @@ func TestLeaksFailsOnCIWhenTheDeveloperWeakenedIt(t *testing.T) {
 			t.Fatalf("code %d:\n%s", code, out.String())
 		}
 	})
+}
+
+// LeaksAllowingGC is the declared opt-out: a CI run that sets GOGC does not
+// fail a package that said why it allows collections.
+func TestLeaksAllowingGCIsExemptFromTheCIFailure(t *testing.T) {
+	selfTest(t, func(t *testing.T) {
+		t.Setenv("GOGC", "100")
+		t.Setenv("CI", "true")
+		var out bytes.Buffer
+		var code int
+		excuse(func() {
+			code = leaks(func() int { runtime.GC(); return 0 }, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30, allowGC: "a declared reason"})
+		})
+		if code != 0 || !strings.Contains(out.String(), "a declared reason") {
+			t.Fatalf("code %d:\n%s", code, out.String())
+		}
+	})
+}
+
+var survivor net.Conn // keeps a dropped connection reachable, so that its socket stays open
+
+// A defeated run that also leaks says both, and says the defeat first: the
+// leak report alone would hide that the check was weakened.
+func TestLeaksSaysItWasDefeatedBeforeWhatItFound(t *testing.T) {
+	selfTest(t, func(t *testing.T) {
+		if _, err := testfd.Take(); err != nil {
+			t.Skip(err)
+		}
+		var out bytes.Buffer
+		var code int
+		excuse(func() {
+			code = leaks(func() int {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ln.Close()
+				survivor, _ = net.Dial("tcp", ln.Addr().String())
+				runtime.GC() // a collection the check did not force
+				return 0
+			}, &out, 200*time.Millisecond, leaksOptions{memLimit: 2 << 30})
+		})
+		survivor.Close()
+		s := out.String()
+		d, l := strings.Index(s, "defeated"), strings.Index(s, "left this behind")
+		if code != 1 || d < 0 || l < 0 || d > l {
+			t.Fatalf("code %d, want both notes with the defeat first:\n%s", code, s)
+		}
+	})
+}
+
+// A memory profile is a developer's choice like -bench: testing collects
+// before it writes one.
+func TestDeveloperChoiceIncludesAMemoryProfile(t *testing.T) {
+	f := flag.Lookup("test.memprofile")
+	if f == nil {
+		t.Skip("no -test.memprofile flag")
+	}
+	t.Setenv("GOGC", "") // the earlier choices come first
+	t.Setenv("GOMEMLIMIT", "")
+	old := f.Value.String()
+	defer f.Value.Set(old)
+	f.Value.Set("x")
+	if why := developerChoice(); !strings.Contains(why, "memory profile") {
+		t.Fatalf("developerChoice = %q", why)
+	}
 }
 
 func TestLeaksAcceptsWhatSettles(t *testing.T) {
