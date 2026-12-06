@@ -87,9 +87,11 @@ paths:
         `running` and the start of the pass of a later report that had it
         `running` again. A run is the `instance`, `pid`, `since` and `digest`
         of the entry together. The supervisor is trusted: it must report each
-        launch as a new process (a new `instance`, or a new `pid` and `since`;
-        a new `instance` or `digest` when it reports neither), and must not
-        report an old process under a new `digest`. A Program a Rollout
+        launch as a new process: a launch must differ from the program's
+        earlier processes in `instance`, `pid` or `since` (in `instance` or
+        `digest` when it reports neither `pid` nor `since`; a `pid` alone may
+        be reused, so a supervisor with no `since` should use a new
+        `instance`), and must not report an old process under a new `digest`. A Program a Rollout
         candidate changed counts only if Warren first saw its process (the
         instance, pid and since) at or after the second of the commit.
         `since` is otherwise only shown, and may be missing or in whole

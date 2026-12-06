@@ -99,11 +99,13 @@ A run is the `instance`, `pid`, `since` and `digest` of the entry together.
 
 The supervisor is trusted local code and Warren does not try to catch one
 that misreports what it runs. It must report each launch as a new process:
-a new `instance`, or a new `pid` and `since` (a supervisor that reports
-neither a `pid` nor a `since` must use a new `instance` or a new `digest`),
-and it must not report an old process under a new `digest`. A Program a
+a launch must differ from the program's earlier processes in `instance`,
+`pid` or `since` (in `instance` or `digest` when it reports neither `pid`
+nor `since`). A `pid` alone may be reused, so a supervisor that reports no
+`since` should use a new `instance`. It must not report an old process under
+a new `digest`. A Program a
 Rollout candidate changed counts only if Warren first saw its process (the
-instance, pid and since, whatever digest) at or after the second of the
+instance, pid and since, whatever digest; the digest too when it reports neither pid nor since) at or after the second of the
 commit; this is a guard against honest mistakes, not against a lying
 supervisor. The `since` of a running entry is otherwise only shown in `warren
 status`: it may be missing or in whole seconds. A supervisor that reports only

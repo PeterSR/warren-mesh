@@ -283,13 +283,19 @@ tombstoned once the Rollout is deleted or recreated with a new uid):
 run going, a run being the instance, PID, start and digest the supervisor
 reports, in two reports at least that far apart; and each Program the
 candidate changed is in a process Warren first saw at or after the second of
-the commit, not the one that was already running; the start the supervisor
+the commit, not the one that was already running, as the supervisor reports
+it: the supervisor is trusted to report each launch as a new process, see
+[the supervisor API](supervisor-api.md); the start the supervisor
 reports is only shown. It is one observation, so choose a window longer than
 the time a failing program needs to fail; after Warren restarts the window
 starts over; a wall clock that steps back by more than a second right after
 the commit can make the new process look older than it, and the attempt
 then fails), every service in `present`
-runs, any guard was confirmed and any Warren upgrade promoted; `failed` (its detail says which Program was not healthy and why: restarted N times, seen running for X of Y, not seen running at all) when
+runs, any guard was confirmed and any Warren upgrade promoted; `failed` (its detail says which Program was not healthy and why, for example
+"the current run, a new one, restarted 3 times, seen for 1.5s of 30s", "seen
+running for 0s of 30s over 1m40s; a supervisor must report again every few
+seconds", "still the run from before the candidate's commit" or "pending (no
+supervisor is connected)") when
 `healthy.timeout` (10 minutes from the local commit; a restart starts it
 again) passes first; `refused` when the node refuses the version for good
 (conflict, a kind not accepted, ...). A node that does not accept the creator

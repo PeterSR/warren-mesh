@@ -224,7 +224,10 @@ func TestUnhealthyProgramsSaysWhy(t *testing.T) {
 		"down":    {Name: "down", Enabled: true, State: "failed", Restarts: 3, Detail: "exit 1"},
 		"waiting": {Name: "waiting", Enabled: true, State: "pending", Detail: "no supervisor is connected"},
 		"errors":  {Name: "errors", Enabled: true, State: "running"},
-		"off":     {Name: "off"},
+		// Re-sent with an error: its run is kept but never extends.
+		"erroring": {Name: "erroring", Enabled: true, State: "running", observed: true, ran: 0, firstRun: at(0), Detail: "inspect: permission denied"},
+		"errnew":   {Name: "errnew", Enabled: true, State: "running", observed: true, ran: time.Second, firstRun: at(99_000), Detail: "inspect: slow"},
+		"off":      {Name: "off"},
 	}
 	objects := map[string]string{}
 	for n := range progs {
@@ -233,7 +236,10 @@ func TestUnhealthyProgramsSaysWhy(t *testing.T) {
 	objects[key("gone")] = ""
 	changed := map[string]bool{key("old"): true, key("good"): true}
 	got := unhealthyPrograms(progs, objects, 30*time.Second, now, changed, at(40_000))
-	want := "down: failed (exit 1), restarted 3 times; errors: not seen running in a status without an error; " +
+	want := "down: failed (exit 1), restarted 3 times; " +
+		"errnew: the current run, a new one, seen for 1s of 30s (inspect: slow); " +
+		"erroring: seen running for 0s of 30s over 1m40s (inspect: permission denied); a supervisor must report again every few seconds; " +
+		"errors: not seen running in a status without an error; " +
 		"fresh: the current run, a new one, seen for 1s of 30s; gone: unknown to the supervisor; " +
 		"looping: the current run, a new one, restarted 9 times, seen for 1.5s of 30s; " +
 		"old: still the run from before the candidate's commit; " +
@@ -242,6 +248,10 @@ func TestUnhealthyProgramsSaysWhy(t *testing.T) {
 		"waiting: pending (no supervisor is connected)"
 	if got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	if got := unhealthyPrograms(map[string]ProgramStatus{"x": {Name: "x", Enabled: true, State: "running", Detail: "boom"}},
+		map[string]string{key("x"): ""}, time.Second, now, nil, time.Time{}); got != "x: not seen running in a status without an error (boom)" {
+		t.Fatalf("%q", got)
 	}
 	if one := restarts(1); one != ", restarted 1 time" {
 		t.Fatalf("%q", one)
@@ -320,5 +330,23 @@ func TestCommitOfKeepsTheExactTimeAndKeys(t *testing.T) {
 	}
 	if want := time.Unix(0, gen.At); !committedAt.Equal(want) || committedAt.Nanosecond()%1000 != 123 {
 		t.Fatalf("committed at %v, want %v", committedAt, want)
+	}
+}
+
+// A supervisor that names a PID but no start, or a start but no PID, still
+// has a process it already reported under another spec known as the old one.
+func TestRelabelledProcessWithPartialIdentity(t *testing.T) {
+	key := object.Identity{Kind: object.KindProgram, Scope: "node", Name: "web"}.Key()
+	for name, id := range map[string]struct {
+		pid   int
+		since time.Time
+	}{"pid without a start": {7, time.Time{}}, "start without a pid": {0, at(-3_600_000)}} {
+		r := newSupervisorRig(t)
+		r.pass(-5100, -5000, webProc(id.pid, "d0", id.since, ""))
+		r.pass(600, 700, webProc(id.pid, "d1", id.since, ""))
+		r.pass(6000, 6100, webProc(id.pid, "d1", id.since, ""))
+		if ownedProgramsRan(map[string]ProgramStatus{"web": r.web()}, map[string]string{key: "x"}, time.Second, map[string]bool{key: true}, at(400)) {
+			t.Errorf("%s: a process seen before the commit counted as the candidate", name)
+		}
 	}
 }

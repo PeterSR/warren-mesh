@@ -142,13 +142,13 @@ func unhealthyPrograms(progs map[string]ProgramStatus, objects map[string]string
 		case p.State != supervisor.StateRunning:
 			out = append(out, id.Name+": "+p.State+detail(p.Detail)+restarts(p.Restarts))
 		case !p.observed:
-			out = append(out, id.Name+": not seen running in a status without an error")
+			out = append(out, id.Name+": not seen running in a status without an error"+detail(p.Detail))
 		case p.ran >= window:
 			out = append(out, id.Name+": still the run from before the candidate's commit")
 		case now.Sub(p.firstRun) >= window:
-			out = append(out, fmt.Sprintf("%s: seen running for %s of %s over %s; a supervisor must report again every few seconds", id.Name, p.ran.Round(time.Millisecond), window, now.Sub(p.firstRun).Round(time.Second)))
+			out = append(out, fmt.Sprintf("%s: seen running for %s of %s over %s%s; a supervisor must report again every few seconds", id.Name, p.ran.Round(time.Millisecond), window, now.Sub(p.firstRun).Round(time.Second), detail(p.Detail)))
 		default:
-			out = append(out, fmt.Sprintf("%s: the current run, a new one%s, seen for %s of %s", id.Name, restarts(p.Restarts), p.ran.Round(time.Millisecond), window))
+			out = append(out, fmt.Sprintf("%s: the current run, a new one%s, seen for %s of %s%s", id.Name, restarts(p.Restarts), p.ran.Round(time.Millisecond), window, detail(p.Detail)))
 		}
 	}
 	return strings.Join(out, "; ")
