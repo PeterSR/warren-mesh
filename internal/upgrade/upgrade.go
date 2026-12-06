@@ -18,7 +18,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/own"
 )
 
-// Accept answers r with 101 for protocol proto and returns the raw
+// Accept answers r with 101 for protocol proto and returns the
 // connection, an *own.Conn whose owner is the caller. Bytes the server
 // already buffered are not lost: extra, if not nil, is given the connection
 // once it is taken over, holding what the server buffered past the request
