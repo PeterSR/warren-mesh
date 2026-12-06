@@ -328,18 +328,6 @@ func TestIncomingEndsWhenWarrenBreaksTheExchange(t *testing.T) {
 			<-stop
 			return err
 		}},
-		{"never acknowledges", func(c net.Conn, stop <-chan struct{}) error {
-			if err := handover.WriteAsk(c); err != nil {
-				return err
-			}
-			got, err := handover.Receive(c, time.Now().Add(testwait.Timeout())) // testwait:ok the receive's own deadline, as a safety net
-			if err != nil {
-				return err
-			}
-			defer got.Close()
-			<-stop
-			return nil
-		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,6 +346,37 @@ func TestIncomingEndsWhenWarrenBreaksTheExchange(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// A Warren that takes the socket and never acknowledges does not keep the
+// plugin's copy either. The ask comes with the answer, so no short wait gates
+// a step that has to succeed.
+func TestIncomingEndsWhenWarrenNeverAcknowledges(t *testing.T) {
+	_, mine := tcpPair(t)
+	stop := make(chan struct{})
+	result := make(chan error, 1)
+	sock := channelServer(t, func(c net.Conn, _ *http.Request) {
+		_, err := io.WriteString(c, answer101+handover.Header+": "+handover.Value+"\r\n\r\n"+"A")
+		if err == nil {
+			var got net.Conn
+			if got, err = handover.Receive(c, time.Now().Add(testwait.Timeout())); err == nil { // testwait:ok the receive's own deadline, as a safety net
+				defer got.Close()
+				<-stop
+			}
+		}
+		result <- err
+	})
+	cl := &Client{Socket: sock, handoverWait: 100 * time.Millisecond} // testwait:ok the wait under test, shortened
+	done := make(chan struct{})
+	go func() { cl.Incoming(context.Background(), mine, "peer:1", nil); close(done) }()
+	testwait.Closed(t, done, "Incoming to give up")
+	if !closed(mine) {
+		t.Fatal("the plugin kept its connection")
+	}
+	close(stop)
+	if err, _ := testwait.Recv(t, result, "Warren's side"); err != nil {
+		t.Fatal(err)
 	}
 }
 

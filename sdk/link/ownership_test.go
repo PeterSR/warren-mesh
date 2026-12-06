@@ -566,9 +566,9 @@ func (h recordHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h recordHandler) WithGroup(string) slog.Handler      { return h }
 
 // A cancel while the plugin waits for the acknowledgement does not cut the
-// wait short: Warren, which has not yet taken the socket off the unix
-// connection, still finds the plugin's copy open, and the acknowledgement
-// still ends the exchange.
+// wait short: nothing listens to the cancel during the wait, the plugin's
+// connection to Warren and its copy stay open, and the acknowledgement still
+// ends the exchange.
 func TestConnectKeepsItsCopyThroughACancelUntilTheAck(t *testing.T) {
 	ctx := newSyncCancelCtx()
 	defer ctx.cancel()
@@ -584,13 +584,20 @@ func TestConnectKeepsItsCopyThroughACancelUntilTheAck(t *testing.T) {
 	if err := handover.WriteAsk(warren); err != nil {
 		t.Fatal(err)
 	}
-	testwait.For(t, "the plugin to wait for the acknowledgement", func() bool { return conntest.Parked("handover.ReadAck(") || closed(nc) })
-	ctx.cancel()                                                             // whatever the cancel interrupts is interrupted when it returns
+	// Warren has the socket, so the plugin is past Send: this test's own plugin
+	// is the one that is waiting for the acknowledgement.
 	got, err := handover.Receive(warren, time.Now().Add(testwait.Timeout())) // testwait:ok the receive's own deadline, as a safety net
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer got.Close()
+	testwait.For(t, "the plugin to wait for the acknowledgement", func() bool { return conntest.Parked("handover.ReadAck(") || closed(nc) })
+	// Nothing listens to the cancel during the wait: a wait under the context
+	// would have registered with it before it read.
+	if n := ctx.registered(); n != 0 {
+		t.Fatalf("%d functions listen to the cancel while the plugin waits for the acknowledgement", n)
+	}
+	ctx.cancel()
 	// An interrupted connection would show as its end, here and now.
 	if rest, err := conntest.DrainNow(warren); !errors.Is(err, syscall.EAGAIN) {
 		t.Fatalf("the plugin's connection to Warren was cut by the cancel (%v, after %q)", err, rest)
@@ -619,11 +626,13 @@ func upgradeResponse(c net.Conn) (*http.Response, *bufio.Reader, error) {
 	return upgrade.ReadResponse(c, &http.Request{Method: http.MethodConnect})
 }
 
-// syncCancelCtx is a context whose cancel runs the functions registered with
-// context.AfterFunc before it returns, so a test knows that whatever a
-// cancel interrupts is interrupted by then, instead of some time after. It
-// hides its parent's channel, so that the standard library asks it, and
-// not the parent, to run them.
+// syncCancelCtx is a context that records what registers with
+// context.AfterFunc, so a test can ask whether anything listens to its cancel.
+// Its cancel runs the registered functions, but context.AfterFunc hands the
+// caller's function to a new goroutine, so a test must not assume that what the
+// cancel interrupts is interrupted when it returns: it asserts the
+// registration count instead. It hides its parent's channel, so that the
+// standard library asks it, and not the parent, to register.
 type syncCancelCtx struct {
 	context.Context
 	stop context.CancelFunc
@@ -656,6 +665,13 @@ func (c *syncCancelCtx) AfterFunc(f func()) (stop func() bool) {
 		delete(c.fns, k)
 		return ok
 	}
+}
+
+// registered is the number of functions that listen to the cancel now.
+func (c *syncCancelCtx) registered() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.fns)
 }
 
 func (c *syncCancelCtx) cancel() {
