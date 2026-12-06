@@ -372,6 +372,12 @@ func TestPipeWithAnEndedContextAndAnEndThatCannotBeInterrupted(t *testing.T) {
 	if !ok || n != [2]int64{} {
 		t.Fatalf("Pipe copied %v with an ended context", n)
 	}
+	// Checked before waiting on the peer, which sees the end only after a close.
+	// Done also closes on an interrupt, which cannot free the opaque end:
+	// only the close hooks show that Pipe closed both ends.
+	if n := closed(); n != [2]int32{1, 1} {
+		t.Fatalf("close hooks ran %v times, want once each: Pipe left an end open", n)
+	}
 	if got, _ := testwait.Recv(t, farBGot, "the opaque end's peer to see the end"); len(got) != 0 {
 		t.Fatalf("the opaque end's peer was sent %q", got)
 	}
@@ -380,11 +386,6 @@ func TestPipeWithAnEndedContextAndAnEndThatCannotBeInterrupted(t *testing.T) {
 	}
 	if got, _ := conntest.DrainNow(farA); len(got) != 0 {
 		t.Fatalf("the socket end's peer was sent %q", got)
-	}
-	// Done also closes on an interrupt, which cannot free the opaque end:
-	// only the close hooks show that Pipe closed both ends.
-	if n := closed(); n != [2]int32{1, 1} {
-		t.Fatalf("close hooks ran %v times, want once each: Pipe left an end open", n)
 	}
 }
 
