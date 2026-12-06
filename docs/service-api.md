@@ -392,7 +392,7 @@ c, err := client.New("")   // "" means $WARREN_PROGRAM_DIR
 | `c.Redial(ctx, address, protocol, func(net.Conn) error)` | Keeps one stream open: dials again with backoff whenever it ends (a Warren restart cuts every stream). |
 | `c.Listen(ctx, func(*Stream))` | Serves `in.sock`: answers `101` for every stream and calls the function in its own goroutine. `Stream` is a `net.Conn` with `From`, `To`, `Protocol`, `Labels`, `CallerKey`, `Verified` and `ID`. |
 | `c.ListenFunc(ctx, accept, handle)` | `Listen` where `accept(from, protocol)` may refuse a stream with a status of 400 or above (code `refused`) before it is handed over. |
-| `client.CloseWrite(conn)` | Half close, for a stream or any connection that supports it. |
+| `client.CloseWrite(conn)` | Half close, for a stream or any connection that supports it. A connection with no `CloseWrite`, or one whose `CloseWrite` reports `errors.ErrUnsupported`, is closed instead. Any other error is returned and the connection stays open. |
 | `c.Secret(ctx, name) (Secret, error)` | `GET /v1/secrets/<name>`: `Data` holds the values as bytes; clear them when done. |
 | `c.Secrets(ctx, since)` | `GET /v1/secrets`; with a `since` version it holds until the list changes. |
 

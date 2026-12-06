@@ -139,9 +139,10 @@ every process that shares it.
   with `io.EOF`.
 - Copying between two connections is `own.Pipe(ctx, a, b)`: it owns both,
   passes half closes on, aborts both on an error, and copies between the
-  underlying views, so a copy with a TCP socket on one side is still spliced
-  by the kernel (Go splices only there). A
-  copy through `*own.Conn` in `io.Copy` is not: `Conn` has no `WriteTo` or
+  underlying views, so a copy between two sockets, both TCP or unix stream
+  and at least one of them TCP, is still spliced by the kernel (Go splices
+  only there; through TLS, a `net.Pipe` or a handed over socket the bytes pass
+  through user space). A copy through `*own.Conn` in `io.Copy` is not: `Conn` has no `WriteTo` or
   `ReadFrom` on purpose, since a kernel splice would not see an interrupt
   (an interrupted socket reads as a clean end) or bytes put back by `Unread`.
   `NetConn()` is the socket itself, for `internal/handover` only.
