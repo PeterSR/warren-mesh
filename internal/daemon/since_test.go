@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -365,5 +366,23 @@ func TestReasonTextIsFlattenedAndBounded(t *testing.T) {
 	}
 	if detail("") != "" {
 		t.Fatal("empty detail")
+	}
+}
+
+// A program's own Status carries a bounded detail, whatever problem or error
+// it comes from: the Status check refuses a longer one and the program's
+// Status would then never be published.
+func TestProgramDetailIsBounded(t *testing.T) {
+	r := newSupervisorRig(t)
+	long := strings.Repeat("a", object.MaxStatusDetail-1) + "\u00e9" + strings.Repeat("b", 100)
+	r.d.programs["web"] = program{Name: "web", Enabled: true, Digest: "d1", Problem: long}
+	p := r.web()
+	if len(p.Detail) > object.MaxStatusDetail || !utf8.ValidString(p.Detail) || p.State != "failed" {
+		t.Fatalf("%s detail of %d bytes, valid %v", p.State, len(p.Detail), utf8.ValidString(p.Detail))
+	}
+	raw, _ := json.Marshal(p)
+	var body object.StatusBody
+	if err := json.Unmarshal(raw, &body); err != nil || len(body.Detail) > object.MaxStatusDetail {
+		t.Fatalf("%v, %d bytes", err, len(body.Detail))
 	}
 }

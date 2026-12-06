@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
+	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 )
@@ -338,6 +339,7 @@ func (s *Server) routes() *upgrade.Mux {
 			upgrade.WriteError(w, 400, "status", "invalid instance status")
 			return
 		}
+		boundStatusText(req.Instances)
 		conn, _ := r.Context().Value(connKey{}).(net.Conn)
 		s.mu.Lock()
 		// The clock is read under the lock so that reports are stamped in
@@ -419,6 +421,22 @@ func (s *Server) routes() *upgrade.Mux {
 		})
 	}
 	return mux
+}
+
+// MaxStatusText bounds the text of an instance's status, an error or an exit
+// reason, as the SDK does. Warren shows it in Statuses the whole mesh reads,
+// and an oversized one would fail them. A longer text is cut on a character
+// boundary, not refused: one long error must not hide the rest of the report,
+// the sightings that health is judged from included.
+const MaxStatusText = 512
+
+func boundStatusText(status []supervisor.Status) {
+	for i := range status {
+		status[i].Error = object.CutUTF8(status[i].Error, MaxStatusText)
+		if status[i].LastExit != nil {
+			status[i].LastExit.Reason = object.CutUTF8(status[i].LastExit.Reason, MaxStatusText)
+		}
+	}
 }
 
 func validStatus(status []supervisor.Status) bool {

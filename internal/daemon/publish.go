@@ -32,6 +32,10 @@ var programStatusInterval = 10 * time.Second
 // 128 KiB and says how many entries it left out.
 const maxSummaryList = 200
 
+// maxSummaryAddress bounds the address of a Link in node.summary, text a link
+// program supplies, so that 200 of them stay far below the payload limit.
+const maxSummaryAddress = 256
+
 type published struct {
 	body string
 	at   time.Time
@@ -241,6 +245,9 @@ func (d *Daemon) Programs() []ProgramStatus {
 				ps.ran, ps.firstSeen, ps.firstRun, ps.observed = seen.Ran, seen.First, seen.FirstRun, true
 			}
 		}
+		// The detail is the supervisor's text or a problem's: it is
+		// published in a Status, whose detail is bounded.
+		ps.Detail = object.CapStatusDetail(ps.Detail)
 		out = append(out, ps)
 	}
 	slices.SortFunc(out, func(a, b ProgramStatus) int {
@@ -362,7 +369,7 @@ func (d *Daemon) Summary() Summary {
 		l := SummaryLink{Name: id, Program: prog}
 		if srv := servers[id]; srv != nil {
 			self, up := srv.Up()
-			l.Up, l.Address = up, self.Address
+			l.Up, l.Address = up, object.CutUTF8(self.Address, maxSummaryAddress)
 		}
 		s.Links = append(s.Links, l)
 	}

@@ -5,9 +5,11 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 )
@@ -310,5 +312,30 @@ func TestObservedProcessFirstSeenSurvivesASpecChange(t *testing.T) {
 	}
 	if seen.Ran != 1900*ms {
 		t.Fatalf("ran %v", seen.Ran)
+	}
+}
+
+// One long error cannot fail the Statuses the mesh reads, nor hide the rest
+// of the report: it is cut to MaxStatusText on a character boundary.
+func TestInstanceStatusTextIsCutNotRefused(t *testing.T) {
+	r := newObserveRig(t)
+	web := run(7, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC), strings.Repeat("a", MaxStatusText-1)+"\u00e9 and then some")
+	web.LastExit = &supervisor.Exit{Reason: strings.Repeat("\u00e9", 5000)}
+	other := run(8, web.Since, "")
+	other.ID = "db"
+	r.pass(0, 100*time.Millisecond, web, other)
+	got := r.s.Instances()
+	if len(got) != 2 {
+		t.Fatalf("the report was refused: %d instances", len(got))
+	}
+	for _, st := range got {
+		if len(st.Error) > MaxStatusText || !utf8.ValidString(st.Error) {
+			t.Fatalf("error %d bytes, valid %v", len(st.Error), utf8.ValidString(st.Error))
+		}
+	}
+	for _, st := range got {
+		if st.LastExit != nil && (len(st.LastExit.Reason) > MaxStatusText || !utf8.ValidString(st.LastExit.Reason)) {
+			t.Fatalf("exit reason %d bytes", len(st.LastExit.Reason))
+		}
 	}
 }

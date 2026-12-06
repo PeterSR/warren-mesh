@@ -518,10 +518,7 @@ func (e *Engine) publishRollouts() error {
 		name := rolloutStatusName(r.Name, r.Rollout)
 		body := object.StatusBody{State: r.Decision, Detail: r.Detail, Subject: r.Digest,
 			Since: time.Unix(0, r.At).UTC().Format(time.RFC3339Nano)}
-		if r.Handled != "" {
-			body.Detail = strings.TrimPrefix(body.Detail+"; onFailure: "+r.Handled, "; ")
-		}
-		body.Detail = object.CapStatusDetail(body.Detail)
+		body.Detail = rolloutDetail(r.Detail, r.Handled)
 		old, err := e.writtenVersion(object.Identity{Kind: object.KindStatus, Scope: e.Self(), Name: name}, e.Self())
 		if err != nil {
 			return e.failed(err)
@@ -540,6 +537,18 @@ func (e *Engine) publishRollouts() error {
 		}
 	}
 	return nil
+}
+
+// rolloutDetail is the detail of a Rollout Status: the reason, cut to leave
+// room for the action taken, then the action. A long reason never takes the
+// action with it.
+func rolloutDetail(reason, handled string) string {
+	if handled == "" {
+		return object.CapStatusDetail(reason)
+	}
+	suffix := "onFailure: " + handled
+	reason = object.CutUTF8(reason, object.MaxStatusDetail-len(suffix)-2)
+	return object.CapStatusDetail(strings.TrimPrefix(reason+"; "+suffix, "; "))
 }
 
 // PublishRollouts is publishRollouts for the host.

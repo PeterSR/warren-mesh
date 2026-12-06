@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
@@ -255,4 +256,30 @@ func TestRolloutStrangerStatusIsIgnored(t *testing.T) {
 	b.wantArgs(t, "web", "v1")
 	c.wantArgs(t, "web", "v1")
 	testwait.For(t, "pi healthy", func() bool { return rolloutState(a, c, "web", ruid, d1) == store.RolloutHealthy })
+}
+
+// A Distribution Status whose detail is over the bound (a long conflict list
+// with a multi-byte character at the boundary) is published cut and valid,
+// and once: the same result again signs nothing new.
+func TestLongDistributionStatusDetailIsPublishedOnce(t *testing.T) {
+	a := meshOf(t, "laptop")[0]
+	res := receive.DistResult{State: "conflict", Conflicts: []string{"x", strings.Repeat("\u00e9", 3000)}}
+	res.Target = receive.DistTarget{Name: "web", UID: strings.Repeat("a", 32), Digest: "sha256:" + strings.Repeat("0", 64)}
+	a.d.publishDistStatus(res)
+	id := object.Identity{Kind: object.KindStatus, Scope: a.d.Node().Self(), Name: distStatusName(res.Target)}
+	row, v, err := a.d.Node().Store().VersionBlob(id.Key(), id.Scope)
+	if err != nil {
+		t.Fatalf("the Status was not published: %v", err)
+	}
+	var body object.StatusBody
+	if err := json.Unmarshal(v.Object.Body, &body); err != nil || len(body.Detail) > object.MaxStatusDetail || !utf8.ValidString(body.Detail) {
+		t.Fatalf("%v: %d bytes", err, len(body.Detail))
+	}
+	for range 3 {
+		a.d.publishDistStatus(res)
+	}
+	again, _, err := a.d.Node().Store().VersionBlob(id.Key(), id.Scope)
+	if err != nil || again.Digest != row.Digest {
+		t.Fatalf("the same over-long detail was published again: %v", err)
+	}
 }
