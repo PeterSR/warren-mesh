@@ -196,7 +196,9 @@ func serveInRaw(t testing.TB, n *tnode, id string, h func(in inbound, raw, c net
 				}
 				fmt.Fprint(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n")
 				// The handler gets the bare connection unless bytes are buffered behind
-				// the request, as before step 14: the benchmarks compare like with like.
+				// the request, in which case an own.Conn that replays them first
+				// (TestServeInRawReplaysBytesBehindTheRequest). The bare one keeps a
+				// benchmark through this server measuring the daemon, not this server.
 				var hc net.Conn = c
 				if br.Buffered() > 0 {
 					oc := own.Wrap(c) // own:ok a test server hands the connection to its handler
@@ -302,4 +304,32 @@ func publish(t *testing.T, n *tnode, kind, name string, spec any) *object.Versio
 		t.Fatal(err)
 	}
 	return v
+}
+
+// A client that sends bytes in the same write as the request, before the 101,
+// has them delivered to the handler first: serveInRaw's buffered branch puts
+// them back with Unread.
+func TestServeInRawReplaysBytesBehindTheRequest(t *testing.T) {
+	n := &tnode{rt: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(n.dir("b"), Instance), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 1)
+	serveInRaw(t, n, "b", func(_ inbound, _, c net.Conn) {
+		defer c.Close()
+		buf := make([]byte, len("behind the request"))
+		_, _ = io.ReadFull(c, buf)
+		got <- string(buf)
+	})
+	c, err := net.Dial("unix", filepath.Join(n.dir("b"), Instance, "in.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	if _, err := io.WriteString(c, "POST /v1/stream HTTP/1.1\r\nHost: w\r\n\r\nbehind the request"); err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := testwait.Recv(t, got, "the handler to read the bytes behind the request"); !ok || s != "behind the request" {
+		t.Fatalf("handler read %q", s)
+	}
 }
