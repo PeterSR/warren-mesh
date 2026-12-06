@@ -1,9 +1,11 @@
 package object
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestWriterTable(t *testing.T) {
@@ -779,5 +781,40 @@ func TestInvalidSiblingOfUnknownSelector(t *testing.T) {
 	}
 	if !IsUnknownField(UnknownFields(&ok)) {
 		t.Fatal("not reported")
+	}
+}
+
+func TestCapStatusDetailSurvivesAJSONRoundTrip(t *testing.T) {
+	cases := map[string]string{
+		"two-byte character across the bound":   strings.Repeat("a", 4095) + "\u00e9tail",
+		"three-byte character across the bound": strings.Repeat("a", 4094) + "\u20actail",
+		"four-byte character across the bound":  strings.Repeat("a", 4093) + "\U0001F600tail",
+		"controls that grow when escaped":       strings.Repeat("\x01", 5000),
+		"invalid bytes that grow as U+FFFD":     strings.Repeat("\xff", 3000),
+		"quotes and angle brackets":             strings.Repeat("<\"&", 3000),
+		"short":                                 "short",
+	}
+	for name, in := range cases {
+		got := CapStatusDetail(in)
+		raw, err := json.Marshal(StatusBody{State: "failed", Detail: got})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back StatusBody
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatal(err)
+		}
+		if back.Detail != got || len(back.Detail) > MaxStatusDetail || !utf8.ValidString(back.Detail) {
+			t.Errorf("%s: %d bytes cut, %d after a round trip, valid %v", name, len(got), len(back.Detail), utf8.ValidString(back.Detail))
+		}
+		if err := checkStatus(nil, &back); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !strings.HasPrefix(strings.ToValidUTF8(in, "\uFFFD"), got) {
+			t.Errorf("%s: the cut is not a prefix", name)
+		}
+	}
+	if got := CapStatusDetail(strings.Repeat("a", 4095) + "\u00e9"); len(got) != 4095 {
+		t.Errorf("a character that does not fit stays out whole: %d bytes", len(got))
 	}
 }

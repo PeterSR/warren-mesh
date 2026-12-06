@@ -93,7 +93,8 @@ paths:
         be reused, so a supervisor with no `since` should use a new
         `instance`), and must not report an old process under a new `digest`. A Program a Rollout
         candidate changed counts only if Warren first saw its process (the
-        instance, pid and since) at or after the second of the commit.
+        instance, pid and since, whatever digest; the digest too when it reports
+        neither pid nor since) at or after the second of the commit.
         `since` is otherwise only shown, and may be missing or in whole
         seconds. A supervisor that reports only on a change is never seen to
         have run for any time: its Rollouts time out, naming the program. An

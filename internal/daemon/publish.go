@@ -13,6 +13,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/supapi"
+	"github.com/warren-mesh/warren-mesh/internal/termsafe"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 	"github.com/warren-mesh/warren-mesh/sdk/version"
 )
@@ -97,15 +98,24 @@ func (p ProgramStatus) ranHealthy(window time.Duration, notBefore time.Time) boo
 	return notBefore.IsZero() || !p.firstSeen.Before(notBefore.Truncate(time.Second))
 }
 
-// detail and restarts add to a reason the program's own account of itself
-// and how often it restarted, when there is something to say.
+// maxReasonText bounds the text of one program in a reason, so that one
+// long error cannot crowd the others out of a Status detail.
+const maxReasonText = 200
+
+// detail adds to a reason the program's own account of itself, flattened to
+// one line and cut, when there is one.
 func detail(d string) string {
+	d = termsafe.Line(d)
 	if d == "" {
 		return ""
+	}
+	if len(d) > maxReasonText {
+		d = object.CutUTF8(d, maxReasonText-3) + "..."
 	}
 	return " (" + d + ")"
 }
 
+// restarts adds how often the program restarted, when it did.
 func restarts(n int) string {
 	switch n {
 	case 0:
@@ -144,9 +154,11 @@ func unhealthyPrograms(progs map[string]ProgramStatus, objects map[string]string
 		case !p.observed:
 			out = append(out, id.Name+": not seen running in a status without an error"+detail(p.Detail))
 		case p.ran >= window:
-			out = append(out, id.Name+": still the run from before the candidate's commit")
+			out = append(out, id.Name+": still the run from before the candidate's commit"+detail(p.Detail))
+		case now.Sub(p.firstRun) >= window && p.Detail != "":
+			out = append(out, fmt.Sprintf("%s: seen running for %s of %s over %s%s; its reports carry an error, which does not extend the run", id.Name, p.ran.Round(time.Millisecond), window, now.Sub(p.firstRun).Round(time.Second), detail(p.Detail)))
 		case now.Sub(p.firstRun) >= window:
-			out = append(out, fmt.Sprintf("%s: seen running for %s of %s over %s%s; a supervisor must report again every few seconds", id.Name, p.ran.Round(time.Millisecond), window, now.Sub(p.firstRun).Round(time.Second), detail(p.Detail)))
+			out = append(out, fmt.Sprintf("%s: seen running for %s of %s over %s; a supervisor must report again every few seconds", id.Name, p.ran.Round(time.Millisecond), window, now.Sub(p.firstRun).Round(time.Second)))
 		default:
 			out = append(out, fmt.Sprintf("%s: the current run, a new one%s, seen for %s of %s%s", id.Name, restarts(p.Restarts), p.ran.Round(time.Millisecond), window, detail(p.Detail)))
 		}

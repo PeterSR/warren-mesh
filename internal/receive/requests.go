@@ -645,14 +645,12 @@ func (e *Engine) syncRefusal(p policy, id object.Identity) error {
 	if body.State == "" && (old == nil || old.Deleted) {
 		return nil
 	}
+	body.Detail = object.CapStatusDetail(body.Detail)
 	if old != nil && !old.Deleted {
 		var was object.StatusBody
 		if err := json.Unmarshal(old.Object.Body, &was); err == nil && was == body {
 			return nil
 		}
-	}
-	if len(body.Detail) > 4096 {
-		body.Detail = body.Detail[:4096]
 	}
 	_, err = e.publish(manifest(object.KindStatus, e.Self(), name, body), body.State == "")
 	if errors.Is(err, store.ErrLimit) || errors.Is(err, store.ErrSeqExhausted) {

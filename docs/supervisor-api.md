@@ -110,8 +110,9 @@ commit; this is a guard against honest mistakes, not against a lying
 supervisor. The `since` of a running entry is otherwise only shown in `warren
 status`: it may be missing or in whole seconds. A supervisor that reports only
 on a change is never seen to have run for any time, so its Rollouts time out
-and run `onFailure`; the failure names the program and how long it was seen
-running. A report whose entry carries an `error` repeats what was last known
+and run `onFailure`; the failure names the program, how long it was seen
+running and the error the supervisor reports for it, flattened to one line and
+cut to 200 bytes. A report whose entry carries an `error` repeats what was last known
 and is no sighting. Warren starts counting again when it restarts. A
 supervisor should begin each pass with `GET /v1/supervisor/desired`, which
 tells Warren that the report that follows was inspected after that time;

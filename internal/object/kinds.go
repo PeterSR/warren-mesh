@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/warren-mesh/warren-mesh/sdk/selector"
 )
@@ -1026,11 +1027,36 @@ type StatusBody struct {
 	Subject string `json:"subject,omitempty"` // full digest
 }
 
+// MaxStatusDetail bounds a Status detail in bytes.
+const MaxStatusDetail = 4096
+
+// CutUTF8 is s as valid UTF-8 of at most max bytes, cut on a character
+// boundary. Bytes that are not UTF-8 become U+FFFD first, as JSON would
+// make them, so the result survives a JSON round trip unchanged and keeps
+// its length.
+func CutUTF8(s string, max int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= max {
+		return s
+	}
+	i := max
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
+
+// CapStatusDetail is what a Status detail is published as: cut to
+// MaxStatusDetail on a character boundary. Compare and sign it, not the
+// uncut text, so a long detail is not published again on every pass and
+// never fails the Status check.
+func CapStatusDetail(d string) string { return CutUTF8(d, MaxStatusDetail) }
+
 func checkStatus(o *Object, b *StatusBody) error {
 	if b.State == "" || len(b.State) > 64 {
 		return invalidf("status state")
 	}
-	if len(b.Detail) > 4096 || len(b.Since) > 64 {
+	if len(b.Detail) > MaxStatusDetail || len(b.Since) > 64 {
 		return invalidf("status detail or since too long")
 	}
 	if b.Subject != "" {

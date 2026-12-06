@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
@@ -367,4 +368,42 @@ func TestPenalizedPrincipalGoesBehindOthers(t *testing.T) {
 	must(t, target.e.CheckGuards())
 	outcome(t, c, target, c1, store.OutcomeCommitted)
 	outcome(t, b, target, b2, store.OutcomeHeld)
+}
+
+// A failure whose detail is over the Status bound is published cut on a
+// character boundary, so the Status passes its check, and the same detail is
+// not published again on later passes.
+func TestLongRolloutFailureDetailIsPublishedOnce(t *testing.T) {
+	_, op, target := guardFixture(t)
+	d1 := op.publish(linkDist(op, target, "web", 1, true, nil), false)
+	spec, _ := json.Marshal(map[string]any{"distribution": d1.Digest.String(), "waves": [][]string{{target.fp()}}, "onFailure": "halt"})
+	r := op.publish(object.Object{APIVersion: object.GroupWarren, Kind: object.KindRollout,
+		Metadata: object.Metadata{Scope: op.fp(), Name: "web"}, Spec: spec}, false).Object.Metadata.UID
+	reconcileUntil(t, target, "web", receive.DistApplied)
+	g := openGuard(t, target)
+	principal, at, err := target.e.GuardReady(g.Attempt)
+	must(t, err)
+	must(t, target.e.ConfirmGuard(principal, g.Gen, g.Attempt, at+1))
+	// The two-byte character straddles byte 4096.
+	long := strings.Repeat("a", 4095) + "\u00e9" + strings.Repeat("b", 100)
+	must(t, target.e.DecideRollout(r, d1.Digest.String(), store.RolloutFailed, long))
+	key := (object.Identity{Kind: object.KindStatus, Scope: target.fp(), Name: "rollout.web." + r}).Key()
+	row, err := target.db.Version(key, target.fp())
+	must(t, err)
+	v, err := target.db.Blob(row.Digest)
+	must(t, err)
+	var body object.StatusBody
+	must(t, json.Unmarshal(v.Object.Body, &body))
+	if body.State != store.RolloutFailed || len(body.Detail) > object.MaxStatusDetail || !utf8.ValidString(body.Detail) || !strings.HasPrefix(long, body.Detail) {
+		t.Fatalf("status %d bytes, state %q, valid %v", len(body.Detail), body.State, utf8.ValidString(body.Detail))
+	}
+	first := row.Digest
+	for range 3 {
+		must(t, target.e.PublishRollouts())
+	}
+	row, err = target.db.Version(key, target.fp())
+	must(t, err)
+	if row.Digest != first {
+		t.Fatal("the same over-long detail was published again")
+	}
 }

@@ -602,9 +602,7 @@ func (d *Daemon) publishDistStatus(r receive.DistResult) {
 	if len(r.Conflicts) > 0 {
 		body.Detail = "conflict: " + strings.Join(r.Conflicts, ", ")
 	}
-	if len(body.Detail) > 4096 {
-		body.Detail = body.Detail[:4096]
-	}
+	body.Detail = object.CapStatusDetail(body.Detail)
 	name := distStatusName(r.Target)
 	self := d.node.Self()
 	id := object.Identity{Kind: object.KindStatus, Scope: self, Name: name}

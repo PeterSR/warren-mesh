@@ -521,6 +521,7 @@ func (e *Engine) publishRollouts() error {
 		if r.Handled != "" {
 			body.Detail = strings.TrimPrefix(body.Detail+"; onFailure: "+r.Handled, "; ")
 		}
+		body.Detail = object.CapStatusDetail(body.Detail)
 		old, err := e.writtenVersion(object.Identity{Kind: object.KindStatus, Scope: e.Self(), Name: name}, e.Self())
 		if err != nil {
 			return e.failed(err)
@@ -531,9 +532,8 @@ func (e *Engine) publishRollouts() error {
 				continue
 			}
 		}
-		if len(body.Detail) > 4096 {
-			body.Detail = body.Detail[:4096]
-		}
+		// What can still fail here is the store or the signer, which fails
+		// the next Rollout's Status as well: stopping is right.
 		if _, err := e.publish(manifest(object.KindStatus, e.Self(), name, body), false); err != nil &&
 			!errors.Is(err, store.ErrLimit) && !errors.Is(err, store.ErrSeqExhausted) {
 			return err

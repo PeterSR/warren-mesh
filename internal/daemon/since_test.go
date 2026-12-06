@@ -5,9 +5,11 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
@@ -220,7 +222,7 @@ func TestUnhealthyProgramsSaysWhy(t *testing.T) {
 		"looping": {Name: "looping", Enabled: true, State: "running", observed: true, ran: 1500 * time.Millisecond, firstRun: at(98_500), Restarts: 9},
 		"stale":   {Name: "stale", Enabled: true, State: "running", observed: true, ran: 2 * time.Second, firstRun: at(0), Restarts: 1},
 		"good":    {Name: "good", Enabled: true, State: "running", observed: true, ran: time.Minute, firstRun: at(0), firstSeen: at(50_000)},
-		"old":     {Name: "old", Enabled: true, State: "running", observed: true, ran: time.Minute, firstRun: at(0), firstSeen: at(0)},
+		"old":     {Name: "old", Enabled: true, State: "running", observed: true, ran: time.Minute, firstRun: at(0), firstSeen: at(0), Detail: "inspect: old"},
 		"down":    {Name: "down", Enabled: true, State: "failed", Restarts: 3, Detail: "exit 1"},
 		"waiting": {Name: "waiting", Enabled: true, State: "pending", Detail: "no supervisor is connected"},
 		"errors":  {Name: "errors", Enabled: true, State: "running"},
@@ -238,11 +240,11 @@ func TestUnhealthyProgramsSaysWhy(t *testing.T) {
 	got := unhealthyPrograms(progs, objects, 30*time.Second, now, changed, at(40_000))
 	want := "down: failed (exit 1), restarted 3 times; " +
 		"errnew: the current run, a new one, seen for 1s of 30s (inspect: slow); " +
-		"erroring: seen running for 0s of 30s over 1m40s (inspect: permission denied); a supervisor must report again every few seconds; " +
+		"erroring: seen running for 0s of 30s over 1m40s (inspect: permission denied); its reports carry an error, which does not extend the run; " +
 		"errors: not seen running in a status without an error; " +
 		"fresh: the current run, a new one, seen for 1s of 30s; gone: unknown to the supervisor; " +
 		"looping: the current run, a new one, restarted 9 times, seen for 1.5s of 30s; " +
-		"old: still the run from before the candidate's commit; " +
+		"old: still the run from before the candidate's commit (inspect: old); " +
 		"once: seen running for 0s of 30s over 1m40s; a supervisor must report again every few seconds; " +
 		"stale: seen running for 2s of 30s over 1m40s; a supervisor must report again every few seconds; " +
 		"waiting: pending (no supervisor is connected)"
@@ -348,5 +350,20 @@ func TestRelabelledProcessWithPartialIdentity(t *testing.T) {
 		if ownedProgramsRan(map[string]ProgramStatus{"web": r.web()}, map[string]string{key: "x"}, time.Second, map[string]bool{key: true}, at(400)) {
 			t.Errorf("%s: a process seen before the commit counted as the candidate", name)
 		}
+	}
+}
+
+// A program's own text in a reason is one line and bounded, so one program
+// cannot crowd out the others or pass for the next reason.
+func TestReasonTextIsFlattenedAndBounded(t *testing.T) {
+	if got := detail("a\nb; c\x1b[31m"); got != " (a b; c[31m)" {
+		t.Fatalf("%q", got)
+	}
+	long := detail(strings.Repeat("\u00e9", 500))
+	if len(long) > maxReasonText+3 || !utf8.ValidString(long) || !strings.HasSuffix(long, "...)") {
+		t.Fatalf("%d bytes: %q", len(long), long)
+	}
+	if detail("") != "" {
+		t.Fatal("empty detail")
 	}
 }
