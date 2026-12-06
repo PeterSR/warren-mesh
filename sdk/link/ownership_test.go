@@ -28,16 +28,20 @@ import (
 // right after the function under test returns, on what the far side sees
 // (conntest.DrainNow), so a missing close fails at once.
 
-// wantClosed asserts that the far side of c sees the end of the connection
-// now, and returns what was queued before it.
+// wantClosed asserts that the far side of c sees the end of the connection,
+// and returns what was queued before it. The close has happened when the
+// function under test returns, but on macOS a TCP loopback peer learns of it a
+// moment later, so the check waits (up to the usual bound) for it to show.
 func wantClosed(t *testing.T, c net.Conn, what string) []byte {
 	t.Helper()
-	b, err := conntest.DrainNow(c)
-	// An aborted copy resets the connection, which ends it as well.
-	if !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("%s: the connection is still open (%v, after %q)", what, err, b)
-	}
-	return b
+	var all []byte
+	testwait.For(t, what+": the connection to end", func() bool {
+		b, err := conntest.DrainNow(c)
+		all = append(all, b...)
+		// An aborted copy resets the connection, which ends it as well.
+		return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+	})
+	return all
 }
 
 func closeWrite(t *testing.T, c net.Conn) {
