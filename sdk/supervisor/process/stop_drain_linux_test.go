@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -115,10 +116,12 @@ func TestTrackerFindsDescendantsOfAMember(t *testing.T) {
 // record-logs helper is not left stopped: the group is frozen before its
 // members are killed. The program forks one short-lived leaf at a time, a
 // bounded 1000 of them, and takes up the stop's SIGTERM by logging it and
-// forking on. So the test waits for forks to be going, stops, and then asks
-// for what happened in order, not how fast: a fork after the "term" line is a
-// fork the grace allowed, and the bound was not what ended the forking. The
-// test binary runs in a capped scope (warrentest.Main).
+// forking on. The test does not ask how many forks the grace let through, which
+// is a matter of scheduling. It looks at the one moment that matters, the
+// freeze (the after-freeze seam): then the program's forking process is alive
+// and stopped, so it was still forking at the kill and the bound did not end
+// it, and from then on nothing forks until the members are killed. The test
+// binary runs in a capped scope (warrentest.Main).
 func TestStopEndsAGroupThatKeepsForking(t *testing.T) {
 	const grace = 200 * time.Millisecond
 	dir := t.TempDir()
@@ -135,27 +138,71 @@ func TestStopEndsAGroupThatKeepsForking(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.For(t, "the program to be forking", func() bool { return forkCount(dir) >= 3 })
+	var called bool
+	var frozen, later, forker int
+	backend.afterFreeze = func() {
+		called = true
+		testwait.For(t, "the group's members to be stopped", func() bool {
+			pids, err := procobs.GroupMembers(record.PID)
+			if err != nil {
+				return false
+			}
+			for _, pid := range pids {
+				if st := procState(pid); st != 'T' && st != 'Z' && st != 0 {
+					return false
+				}
+			}
+			return true
+		})
+		// The forking process is the leader's child: alive (not a zombie)
+		// and frozen.
+		pids, _ := procobs.GroupMembers(record.PID)
+		for _, pid := range pids {
+			if pid != record.PID && pid != record.HelperPID && procState(pid) == 'T' && parentOf(pid) == record.PID {
+				forker = pid
+			}
+		}
+		frozen = forkCount(dir)
+		time.Sleep(5 * forkEvery) // testwait:ok forking would show in this long
+		later = forkCount(dir)
+	}
 	if err := backend.Stop(ctx, l, grace); err != nil {
 		t.Fatal(err)
 	}
 	testwait.For(t, "the launch's processes to be gone", func() bool { return len(launchProcesses(l.Nonce)) == 0 })
-	lines := forkLines(dir)
-	term := -1
-	for i, f := range lines {
-		if f == "term" {
-			term = i
-			break
-		}
+	if !called {
+		t.Fatal("the group was killed without being frozen")
 	}
-	if term < 0 {
-		t.Fatalf("the program never took up the stop's SIGTERM: %v", lines)
+	if forker == 0 {
+		t.Error("the forking process was not alive and frozen at the kill: it was not forking then")
 	}
-	if after := len(lines) - term - 1; after < 1 {
-		t.Fatalf("no fork after the stop's SIGTERM: the program was not forking at the kill (%d lines)", len(lines))
+	if frozen >= forkLeaves {
+		t.Errorf("%d forks at the freeze: the bound ended the forking, not the stop", frozen)
 	}
-	if n := forkCount(dir); n >= forkLeaves {
-		t.Fatalf("%d forks: the bound ended the forking, not the stop", n)
+	if later != frozen {
+		t.Errorf("the group forked %d more while it was frozen", later-frozen)
 	}
+	if st := procState(record.HelperPID); st == 'T' {
+		t.Errorf("the record-logs helper %d was left stopped", record.HelperPID)
+	}
+}
+
+// parentOf is the parent pid of a process, 0 when it is gone.
+func parentOf(pid int) int {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0
+	}
+	i := strings.LastIndexByte(string(raw), ')')
+	if i < 0 {
+		return 0
+	}
+	f := strings.Fields(string(raw[i+1:]))
+	if len(f) < 2 {
+		return 0
+	}
+	n, _ := strconv.Atoi(f[1])
+	return n
 }
 
 // forkLines are the lines of the fork-loop program's log: a start time for
