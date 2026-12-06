@@ -152,22 +152,51 @@ func commitOf(gen *store.Generation) (map[string]bool, time.Time) {
 	return changed, time.Unix(0, gen.At)
 }
 
+// serviceUp says whether a Program that provides the service runs.
+func serviceUp(progs []ProgramStatus, name string) bool {
+	return slices.ContainsFunc(progs, func(p ProgramStatus) bool {
+		return slices.Contains(p.Roles, "service:"+name) && (p.External || p.State == supervisor.StateRunning)
+	})
+}
+
+// explainAttempt is what an attempt that failed by healthy.timeout was
+// waiting for, in a few words. It runs under the engine's lock: it reads
+// the daemon's programs and the store, and asks the engine nothing.
+func (d *Daemon) explainAttempt(c receive.RolloutCheck) string {
+	if d.recGen.Load() < c.Generation {
+		return "this node had not applied the candidate yet"
+	}
+	var changed map[string]bool
+	var committedAt time.Time
+	if gen, err := d.node.Store().Generation(c.Generation); err == nil {
+		changed, committedAt = commitOf(gen)
+	}
+	list := d.Programs()
+	progs := map[string]ProgramStatus{}
+	for _, p := range list {
+		progs[p.Name] = p
+	}
+	var why []string
+	if w := unhealthyPrograms(progs, c.Objects, c.Running, time.Now(), changed, committedAt); w != "" {
+		why = append(why, w)
+	}
+	for _, svc := range c.Present {
+		if !serviceUp(list, svc) {
+			why = append(why, "service "+svc+" is not running")
+		}
+	}
+	if c.Core {
+		why = append(why, "the Warren upgrade was not promoted")
+	}
+	return strings.Join(why, "; ")
+}
+
 // checkRollouts evaluates the health of attempts applied here and fails
 // those past healthy.timeout.
 func (d *Daemon) checkRollouts() {
 	e := d.node.Engine()
-	// What a failure by timeout says about the Programs of the attempt.
-	why := map[string]string{}
-	if before, err := e.RolloutChecks(); err == nil && len(before) > 0 {
-		progs := map[string]ProgramStatus{}
-		for _, p := range d.Programs() {
-			progs[p.Name] = p
-		}
-		for _, c := range before {
-			why[c.Rollout+":"+c.Digest] = unhealthyPrograms(progs, c.Objects, c.Running)
-		}
-	}
-	if err := e.CheckRollouts(func(uid, digest string) string { return why[uid+":"+digest] }); err != nil {
+	// A failure by timeout says why, for an attempt that fails.
+	if err := e.CheckRollouts(d.explainAttempt); err != nil {
 		d.log.Warn("rollout", "err", err)
 	}
 	checks, err := e.RolloutChecks()
@@ -198,9 +227,7 @@ func (d *Daemon) checkRollouts() {
 			if !healthy {
 				break
 			}
-			healthy = slices.ContainsFunc(d.Programs(), func(p ProgramStatus) bool {
-				return slices.Contains(p.Roles, "service:"+svcName) && (p.External || p.State == supervisor.StateRunning)
-			})
+			healthy = serviceUp(d.Programs(), svcName)
 		}
 		if healthy {
 			if err := e.DecideRollout(c.Rollout, c.Digest, store.RolloutHealthy, ""); err != nil {

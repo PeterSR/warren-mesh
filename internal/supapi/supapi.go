@@ -4,6 +4,7 @@ package supapi
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -38,6 +39,8 @@ type Server struct {
 	// observed is what the server itself has seen of running instances,
 	// from the reports it received (see observe).
 	observed map[obsKey]*obs
+	// procs is when the server first saw each running process.
+	procs    map[procKey]time.Time
 	sessions map[net.Conn]session
 }
 
@@ -89,25 +92,48 @@ func keyOf(st supervisor.Status) obsKey {
 	return obsKey{id: st.ID, instance: st.Instance, spec: st.Spec, pid: st.PID, since: st.Since.UnixNano()}
 }
 
+// procKey identifies one process: a run without its spec. A supervisor that
+// reports the same process under another spec has not started anything.
+type procKey struct {
+	id, instance string
+	pid          int
+	since        int64
+}
+
+func procOf(st supervisor.Status) procKey {
+	return procKey{id: st.ID, instance: st.Instance, pid: st.PID, since: st.Since.UnixNano()}
+}
+
 // obs is what the server saw of one run: first is a time by which it had
 // seen it running, last a time at which it certainly saw it running again.
 type obs struct{ first, last time.Time }
 
 // Observed is what the server has seen of runs of instances, as of one
 // report.
-type Observed map[obsKey]Seen
+type Observed struct {
+	runs  map[obsKey]Seen
+	procs map[procKey]time.Time
+}
 
-// Seen is how long the server has seen a run going and when it first saw it.
+// Seen is what the server saw of a run: how long it has seen it going, when
+// it first saw the run, and when it first saw the process (the same instance,
+// PID and start under whatever spec it was reported with).
 type Seen struct {
-	Ran   time.Duration
-	First time.Time
+	Ran      time.Duration
+	First    time.Time
+	FirstRun time.Time
 }
 
 // Seen is what the server has seen of the run st describes, and false when it
-// has not seen it running.
+// has not seen it running. First is of the process, so a process seen before
+// some moment cannot become a new one by being reported with another spec.
 func (o Observed) Seen(st supervisor.Status) (Seen, bool) {
-	v, ok := o[keyOf(st)]
-	return v, ok
+	v, ok := o.runs[keyOf(st)]
+	if !ok {
+		return Seen{}, false
+	}
+	v.First = o.procs[procOf(st)]
+	return v, true
 }
 
 func (s *Server) now() time.Time {
@@ -118,22 +144,26 @@ func (s *Server) now() time.Time {
 }
 
 // observe takes a report received at recv, whose passes began at or after
-// lower (every inspection in it happened after that time). The program's
-// start and the supervisor's clock are not trusted: a run counts for as long
-// as the server's own clock says between the first report that had it
-// running and the start of the pass of a later report that had the same
-// run running again. Both ends err towards a shorter run: the first sighting
-// is stamped when its report arrived, the last when its pass began. A report
-// that carries an error for an instance only re-sends what was last known of
-// it, so it is no sighting; the run stays as it was. An instance that is
-// absent, or in another state, loses its record (s.mu held).
+// lower (every inspection in it happened after that time; zero when that is
+// not known). The program's start and the supervisor's clock are not
+// trusted: a run counts for as long as the server's own clock says between
+// the first report that had it running and the start of the pass of a later
+// report that had the same run running again. Both ends err towards a
+// shorter run: the first sighting is stamped when its report arrived, the
+// last when its pass began. A report whose pass start is not known (the first
+// of a session that asked for nothing) may start a run but never extends
+// one, since it may have inspected anything since the last report that did. A
+// report that carries an error for an instance only re-sends what was last
+// known of it, so it is no sighting; the run stays as it was. An instance
+// that is absent, or in another state, loses its record (s.mu held).
 func (s *Server) observe(instances []supervisor.Status, recv, lower time.Time) {
 	next := map[obsKey]*obs{}
+	nextProcs := map[procKey]time.Time{}
 	for _, st := range instances {
 		if st.State != supervisor.StateRunning {
 			continue
 		}
-		k := keyOf(st)
+		k, pk := keyOf(st), procOf(st)
 		o := s.observed[k]
 		switch {
 		case st.Error != "":
@@ -141,15 +171,24 @@ func (s *Server) observe(instances []supervisor.Status, recv, lower time.Time) {
 				continue
 			}
 		case o == nil:
-			o = &obs{first: recv, last: lower}
+			last := lower
+			if last.IsZero() {
+				last = recv
+			}
+			o = &obs{first: recv, last: last}
 		default:
 			if lower.After(o.last) {
 				o.last = lower
 			}
 		}
 		next[k] = o
+		if first, ok := s.procs[pk]; ok {
+			nextProcs[pk] = first
+		} else {
+			nextProcs[pk] = recv
+		}
 	}
-	s.observed = next
+	s.observed, s.procs = next, nextProcs
 }
 
 // Report is Instances with what the server has observed of them. A status
@@ -158,9 +197,9 @@ func (s *Server) observe(instances []supervisor.Status, recv, lower time.Time) {
 func (s *Server) Report() ([]supervisor.Status, Observed) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	seen := Observed{}
+	seen := Observed{runs: map[obsKey]Seen{}, procs: maps.Clone(s.procs)}
 	for k, o := range s.observed {
-		seen[k] = Seen{Ran: max(o.last.Sub(o.first), 0), First: o.first}
+		seen.runs[k] = Seen{Ran: max(o.last.Sub(o.first), 0), FirstRun: o.first}
 	}
 	return s.instances(), seen
 }
@@ -306,7 +345,7 @@ func (s *Server) routes() *upgrade.Mux {
 		if sess.desiredAt.After(lower) {
 			lower = sess.desiredAt
 		}
-		if lower.After(recv) || lower.IsZero() {
+		if lower.After(recv) {
 			lower = recv
 		}
 		sess.reported = recv

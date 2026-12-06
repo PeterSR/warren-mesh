@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -126,6 +127,10 @@ func TestRolloutWavesFailureAndSkip(t *testing.T) {
 		return s == store.RolloutFailed || s == store.RolloutRolledBack
 	})
 	b.wantArgs(t, "web", "v1")
+	// The failure says which Program was not healthy and why.
+	if body := statusAt(a, b, "rollout.web."+ruid); body == nil || !strings.Contains(fmt.Sprint(body["detail"]), "healthy.timeout passed: web: ") {
+		t.Fatalf("the failure does not say why: %v", body)
+	}
 	b.wantDist(t, "web", uid, d2, store.RolloutFailed)
 	testwait.For(t, "pi's wave shut", func() bool {
 		st, sub, detail := c.distState("web", uid)

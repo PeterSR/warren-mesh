@@ -223,14 +223,15 @@ func TestObservedRunsUseEachSessionsOwnPassStart(t *testing.T) {
 	ms := time.Millisecond
 	r := newObserveRig(t)
 	web := run(7, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC), "")
-	// A second primary session on another connection.
-	other := supervisor.NewClient(r.sock)
+	other := r.secondSession()
 	defer other.Close()
-	if _, err := other.Handshake(r.ctx, supervisor.Handshake{Name: "exec", Backend: "exec", Contract: supervisor.Contract, Token: r.token}); err != nil {
+	r.pass(0, 100*ms, web) // session A sees it first
+	// Session A begins a slow pass at 200ms, and session B reports a pass
+	// of its own, begun at 8900ms, at 9000ms; then A's report arrives.
+	r.clock.set(time.Date(2026, 12, 6, 10, 0, 0, 200_000_000, time.UTC))
+	if err := r.c.Do(r.ctx, http.MethodGet, "desired", nil, &supervisor.Desired{}); err != nil {
 		t.Fatal(err)
 	}
-	r.pass(0, 100*ms, web) // session A sees it first
-	// Session B reports at 9000ms, its pass began at 8900ms.
 	r.clock.set(time.Date(2026, 12, 6, 10, 0, 8, 900_000_000, time.UTC))
 	if err := other.Do(r.ctx, http.MethodGet, "desired", nil, &supervisor.Desired{}); err != nil {
 		t.Fatal(err)
@@ -239,15 +240,75 @@ func TestObservedRunsUseEachSessionsOwnPassStart(t *testing.T) {
 	if err := other.Do(r.ctx, http.MethodPut, "status", supervisor.StatusReport{Instances: []supervisor.Status{web}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Session A's slow pass, begun at 200ms (after its own report at 100ms),
-	// reports at 9500ms: its sighting is 200ms, not 9000ms.
-	r.clock.set(time.Date(2026, 12, 6, 10, 0, 0, 200_000_000, time.UTC))
-	if err := r.c.Do(r.ctx, http.MethodGet, "desired", nil, &supervisor.Desired{}); err != nil {
-		t.Fatal(err)
-	}
 	r.put(9500*ms, web)
 	if d, _ := r.ran(web); d != 8800*ms {
-		// B's pass start (8900ms) is the latest, and the record only grows.
-		t.Fatalf("ran %v, want 8.8s (from the first sighting to the latest pass start, never earlier ones' report times)", d)
+		// B's pass start (8900ms) is the latest, and the record only grows:
+		// A's own pass began at 200ms, which would not move it.
+		t.Fatalf("ran %v, want 8.8s (first sighting to the latest pass start)", d)
+	}
+}
+
+func (r *observeRig) secondSession() *supervisor.Client {
+	r.t.Helper()
+	c := supervisor.NewClient(r.sock)
+	if _, err := c.Handshake(r.ctx, supervisor.Handshake{Name: "exec", Backend: "exec", Contract: supervisor.Contract, Token: r.token}); err != nil {
+		r.t.Fatal(err)
+	}
+	return c
+}
+
+// A new session's first report, with no pass start known, may start a run
+// but must not stretch one an earlier session saw: the program may have
+// stopped in between.
+func TestObservedRunNotStretchedByAReconnectWithoutAPassStart(t *testing.T) {
+	ms := time.Millisecond
+	r := newObserveRig(t)
+	web := run(7, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC), "")
+	r.pass(0, 100*ms, web)
+	other := r.secondSession()
+	defer other.Close()
+	r.clock.set(time.Date(2026, 12, 6, 10, 0, 20, 0, time.UTC))
+	if err := other.Do(r.ctx, http.MethodPut, "status", supervisor.StatusReport{Instances: []supervisor.Status{web}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := r.ran(web); !ok || d != 0 {
+		t.Fatalf("ran %v %v after a report with no known pass start, want 0", d, ok)
+	}
+	// A run first seen by such a report starts at its arrival.
+	fresh := run(8, web.Since, "")
+	if err := other.Do(r.ctx, http.MethodPut, "status", supervisor.StatusReport{Instances: []supervisor.Status{fresh}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := r.ran(fresh); !ok || d != 0 {
+		t.Fatalf("new run %v %v", d, ok)
+	}
+}
+
+// A process keeps its first sighting when it is reported under another spec;
+// a run has its own.
+func TestObservedProcessFirstSeenSurvivesASpecChange(t *testing.T) {
+	ms := time.Millisecond
+	r := newObserveRig(t)
+	base := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	old := run(7, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC), "")
+	old.Spec = "d0"
+	relabelled := old
+	relabelled.Spec = "d1"
+	r.pass(900*ms, 1000*ms, old)
+	r.pass(2900*ms, 3000*ms, relabelled)
+	r.pass(4900*ms, 5000*ms, relabelled)
+	_, o := r.s.Report()
+	seen, ok := o.Seen(relabelled)
+	if !ok {
+		t.Fatal("run not seen")
+	}
+	if !seen.First.Equal(base.Add(1000 * ms)) {
+		t.Fatalf("process first seen %v, want the first report of the process", seen.First)
+	}
+	if !seen.FirstRun.Equal(base.Add(3000 * ms)) {
+		t.Fatalf("run first seen %v, want the first report under its spec, not the latest", seen.FirstRun)
+	}
+	if seen.Ran != 1900*ms {
+		t.Fatalf("ran %v", seen.Ran)
 	}
 }

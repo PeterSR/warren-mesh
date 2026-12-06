@@ -89,7 +89,11 @@ func (r *supervisorRig) web() ProgramStatus {
 }
 
 func webRun(since time.Time, errText string) supervisor.Status {
-	return supervisor.Status{ID: "web", State: supervisor.StateRunning, PID: 7, Since: since, Spec: "d1", Error: errText}
+	return webProc(7, "d1", since, errText)
+}
+
+func webProc(pid int, spec string, since time.Time, errText string) supervisor.Status {
+	return supervisor.Status{ID: "web", State: supervisor.StateRunning, PID: pid, Since: since, Spec: spec, Error: errText}
 }
 
 // The status keeps the exact start the supervisor reported. A start cut to
@@ -203,23 +207,72 @@ func TestHealthNeedsNoReportedStart(t *testing.T) {
 	}
 }
 
-// The detail of an attempt that failed by timeout says why, naming a Program
-// the supervisor never reported again.
+// The reasons an attempt that failed by timeout gives: a restarting program
+// is said to restart, and only a run seen for the window's time and still
+// short of it is blamed on the supervisor's cadence.
 func TestUnhealthyProgramsSaysWhy(t *testing.T) {
 	key := func(n string) string { return object.Identity{Kind: object.KindProgram, Scope: "node", Name: n}.Key() }
+	now := at(100_000)
 	progs := map[string]ProgramStatus{
-		"once":   {Name: "once", Enabled: true, State: "running", observed: true, ran: 0},
-		"good":   {Name: "good", Enabled: true, State: "running", observed: true, ran: time.Minute},
-		"down":   {Name: "down", Enabled: true, State: "failed"},
-		"errors": {Name: "errors", Enabled: true, State: "running"},
-		"off":    {Name: "off"},
+		"once":    {Name: "once", Enabled: true, State: "running", observed: true, ran: 0, firstRun: at(0)},
+		"looping": {Name: "looping", Enabled: true, State: "running", observed: true, ran: 1500 * time.Millisecond, firstRun: at(98_500), Restarts: 9},
+		"good":    {Name: "good", Enabled: true, State: "running", observed: true, ran: time.Minute, firstRun: at(0), firstSeen: at(0)},
+		"old":     {Name: "old", Enabled: true, State: "running", observed: true, ran: time.Minute, firstRun: at(0), firstSeen: at(0)},
+		"down":    {Name: "down", Enabled: true, State: "failed", Restarts: 3},
+		"errors":  {Name: "errors", Enabled: true, State: "running"},
+		"off":     {Name: "off"},
 	}
-	objects := map[string]string{key("once"): "", key("good"): "", key("down"): "", key("errors"): "", key("off"): "", key("gone"): ""}
-	got := unhealthyPrograms(progs, objects, 30*time.Second)
-	want := "down: failed; errors: not seen running in a status without an error; gone: unknown to the supervisor; " +
-		"once: seen running for 0s of 30s; a supervisor must report again every few seconds"
+	objects := map[string]string{key("once"): "", key("looping"): "", key("good"): "", key("old"): "", key("down"): "", key("errors"): "", key("off"): "", key("gone"): ""}
+	changed := map[string]bool{key("old"): true, key("good"): true}
+	progs["good"] = ProgramStatus{Name: "good", Enabled: true, State: "running", observed: true, ran: time.Minute, firstRun: at(0), firstSeen: at(50_000)}
+	got := unhealthyPrograms(progs, objects, 30*time.Second, now, changed, at(40_000))
+	want := "down: failed (restarted 3 times); errors: not seen running in a status without an error; gone: unknown to the supervisor; " +
+		"looping: restarted 9 times, the current run seen for 1.5s of 30s; " +
+		"old: still the run from before the candidate's commit; " +
+		"once: seen running for 0s of 30s over 1m40s; a supervisor must report again every few seconds"
 	if got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
+// A process Warren saw before the commit does not become a new one by being
+// reported under the new spec: its first sighting is the process's.
+func TestRelabelledOldProcessIsNotTheCandidate(t *testing.T) {
+	r := newSupervisorRig(t)
+	since := at(-3_600_000)
+	r.pass(-5100, -5000, webProc(7, "d0", since, "")) // the old version, seen before the commit
+	r.pass(600, 700, webProc(7, "d1", since, ""))     // the same process, now labelled d1
+	r.pass(6000, 6100, webProc(7, "d1", since, ""))
+	p := r.web()
+	if !p.observed || p.ran < 5*time.Second {
+		t.Fatalf("setup: %+v", p)
+	}
+	key := object.Identity{Kind: object.KindProgram, Scope: "node", Name: "web"}.Key()
+	if ownedProgramsRan(map[string]ProgramStatus{"web": p}, map[string]string{key: "x"}, time.Second, map[string]bool{key: true}, at(400)) {
+		t.Fatalf("a process seen before the commit counted as the candidate: first seen %v", p.firstSeen)
+	}
+}
+
+// Through real passes: a run still going from before the commit is not the
+// candidate, a new process first seen after it is. (The first sighting moving
+// with every later report would make the old run look new.)
+func TestChangedProgramNeedsAProcessFirstSeenAfterTheCommit(t *testing.T) {
+	r := newSupervisorRig(t)
+	key := object.Identity{Kind: object.KindProgram, Scope: "node", Name: "web"}.Key()
+	objects, changed := map[string]string{key: "x"}, map[string]bool{key: true}
+	healthy := func() bool {
+		return ownedProgramsRan(map[string]ProgramStatus{"web": r.web()}, objects, time.Second, changed, at(400))
+	}
+	since := at(-60_000)
+	r.pass(-5100, -5000, webRun(since, ""))
+	r.pass(2000, 2100, webRun(since, ""))
+	if healthy() {
+		t.Fatal("the run from before the commit counted")
+	}
+	r.pass(2200, 2300, webProc(9, "d1", at(2200), ""))
+	r.pass(6000, 6100, webProc(9, "d1", at(2200), ""))
+	if !healthy() {
+		t.Fatalf("a new process first seen after the commit did not count: %+v", r.web())
 	}
 }
 

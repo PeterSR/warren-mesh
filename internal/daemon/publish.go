@@ -58,7 +58,8 @@ type ProgramStatus struct {
 	// has seen it at all (see supapi.Observed). Health is judged from these;
 	// Since is only shown.
 	ran       time.Duration
-	firstSeen time.Time
+	firstSeen time.Time // of the process, whatever spec it was reported with
+	firstRun  time.Time // of this run (the process under this spec)
 	observed  bool
 }
 
@@ -95,27 +96,37 @@ func (p ProgramStatus) ranHealthy(window time.Duration, notBefore time.Time) boo
 
 // unhealthyPrograms says in a few words which enabled Programs among
 // objects have not run for the window and why, for the detail of an attempt
-// that failed by timeout. A Program seen running for less than the window,
-// though the attempt is old, is the sign of a supervisor that does not
-// report again while programs run.
-func unhealthyPrograms(progs map[string]ProgramStatus, objects map[string]string, window time.Duration) string {
+// that failed by timeout. A program that restarts has a new, short run: it is
+// said to have restarted, not blamed on the supervisor. Only a run first seen
+// at least the window ago and still short of it is the sign of a supervisor
+// that does not report again while programs run. changed and committedAt are
+// those of ownedProgramsRan.
+func unhealthyPrograms(progs map[string]ProgramStatus, objects map[string]string, window time.Duration, now time.Time, changed map[string]bool, committedAt time.Time) string {
 	var out []string
 	for _, key := range slices.Sorted(maps.Keys(objects)) {
 		id, err := object.ParseKey(key)
 		if err != nil || id.Kind != object.KindProgram {
 			continue
 		}
+		var notBefore time.Time
+		if changed[key] {
+			notBefore = committedAt
+		}
 		p, ok := progs[id.Name]
 		switch {
 		case !ok:
 			out = append(out, id.Name+": unknown to the supervisor")
-		case !p.Enabled || p.ranHealthy(window, time.Time{}):
+		case !p.Enabled || p.ranHealthy(window, notBefore):
 		case p.State != supervisor.StateRunning:
-			out = append(out, id.Name+": "+p.State)
+			out = append(out, fmt.Sprintf("%s: %s (restarted %d times)", id.Name, p.State, p.Restarts))
 		case !p.observed:
 			out = append(out, id.Name+": not seen running in a status without an error")
+		case p.ran >= window:
+			out = append(out, id.Name+": still the run from before the candidate's commit")
+		case p.Restarts > 0 || now.Sub(p.firstRun) < window:
+			out = append(out, fmt.Sprintf("%s: restarted %d times, the current run seen for %s of %s", id.Name, p.Restarts, p.ran.Round(time.Millisecond), window))
 		default:
-			out = append(out, fmt.Sprintf("%s: seen running for %s of %s; a supervisor must report again every few seconds", id.Name, p.ran.Round(time.Millisecond), window))
+			out = append(out, fmt.Sprintf("%s: seen running for %s of %s over %s; a supervisor must report again every few seconds", id.Name, p.ran.Round(time.Millisecond), window, now.Sub(p.firstRun).Round(time.Second)))
 		}
 	}
 	return strings.Join(out, "; ")
@@ -193,7 +204,7 @@ func (d *Daemon) Programs() []ProgramStatus {
 				ps.Since = formatSince(s.Since)
 			}
 			if seen, ok := observed.Seen(s); ok {
-				ps.ran, ps.firstSeen, ps.observed = seen.Ran, seen.First, true
+				ps.ran, ps.firstSeen, ps.firstRun, ps.observed = seen.Ran, seen.First, seen.FirstRun, true
 			}
 		}
 		out = append(out, ps)

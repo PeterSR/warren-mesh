@@ -342,16 +342,22 @@ func (e *Engine) RolloutChecks() ([]RolloutCheck, error) {
 		if err != nil || a.State != store.AppliedCurrent || g.v == nil || g.uid != r.Rollout {
 			continue
 		}
-		c := RolloutCheck{Rollout: r.Rollout, Name: r.Name, Digest: r.Digest, Running: g.running(), Objects: a.Objects, Generation: a.Gen, At: r.At}
-		if g.spec.Healthy != nil {
-			c.Present = g.spec.Healthy.Present
-		}
-		if intent, err := e.CoreIntent(); err == nil && intent.Subject == r.Digest {
-			c.Core = true
-		}
-		out = append(out, c)
+		out = append(out, e.checkOf(r, g, a))
 	}
 	return out, nil
+}
+
+// checkOf is what the host evaluates for the attempt r applied here (e.mu
+// held).
+func (e *Engine) checkOf(r *store.RolloutRecord, g *rolloutGate, a *store.Applied) RolloutCheck {
+	c := RolloutCheck{Rollout: r.Rollout, Name: r.Name, Digest: r.Digest, Running: g.running(), Objects: a.Objects, Generation: a.Gen, At: r.At}
+	if g.spec.Healthy != nil {
+		c.Present = g.spec.Healthy.Present
+	}
+	if intent, err := e.CoreIntent(); err == nil && intent.Subject == r.Digest {
+		c.Core = true
+	}
+	return c
 }
 
 // DecideRollout records the host's health verdict for an attempt: healthy
@@ -399,9 +405,9 @@ func (e *Engine) DecideRollout(uid, digest, decision, detail string) error {
 
 // CheckRollouts fails attempts that missed healthy.timeout on this node.
 // explain, when set, gives the host's account of why an attempt (by Rollout
-// uid and Distribution digest) was not healthy in time; it is added to the
-// failure's detail.
-func (e *Engine) CheckRollouts(explain func(uid, digest string) string) error {
+// check) was not healthy in time; it is called only for an attempt that
+// fails, and its answer is added to the failure's detail.
+func (e *Engine) CheckRollouts(explain func(RolloutCheck) string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.fault != nil || len(e.rollouts) == 0 {
@@ -430,8 +436,10 @@ func (e *Engine) CheckRollouts(explain func(uid, digest string) string) error {
 		if now-c.start >= timeout {
 			detail := "healthy.timeout passed"
 			if explain != nil {
-				if why := explain(uid, digest); why != "" {
-					detail += ": " + why
+				if a, err := e.db.AppliedDigest(digest); err == nil && g.v != nil && g.uid == uid {
+					if why := explain(e.checkOf(r, g, a)); why != "" {
+						detail += ": " + why
+					}
 				}
 			}
 			if err := e.commitRolloutDecision(key, store.RolloutFailed, detail); err != nil {
