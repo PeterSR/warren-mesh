@@ -41,7 +41,11 @@ type Self = Route
 
 // Network is what a link plugin brings.
 type Network interface {
-	// Dial opens a connection to address.
+	// Dial opens a connection to address. The link owns the connection from
+	// then on: it closes it. A connection that is a Warren stream (an
+	// *own.Conn from the client SDK) is taken over, and the handle the
+	// plugin keeps stops working: its Close answers ErrMoved and closes
+	// nothing.
 	Dial(ctx context.Context, address string) (net.Conn, error)
 }
 
@@ -340,7 +344,7 @@ func adopt(nc net.Conn) *own.Conn {
 	if oc, ok := nc.(*own.Conn); ok {
 		return oc.Keep()
 	}
-	return own.Wrap(nc) // own:ok Incoming and Network.Dial give the connection up, as documented
+	return own.Wrap(nc) // own:ok Incoming and Network.Dial give the connection up, as their doc comments say
 }
 
 // reply writes an error answer. The connection's owner closes it.
@@ -360,6 +364,10 @@ func reply(w io.Writer, status int, code, detail string) {
 // connection Warren was ready to take.
 //
 // Cancelling ctx ends the channel, in its handshake and afterwards.
+//
+// The link owns nc from the call on, and closes it. If nc is a Warren stream
+// (an *own.Conn from the client SDK) it is taken over, and the handle the
+// caller keeps stops working: its Close answers ErrMoved and closes nothing.
 func (c *Client) Incoming(ctx context.Context, nc net.Conn, remote string, past func()) {
 	lease := own.Hold(past)
 	defer lease.Drop()

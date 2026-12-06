@@ -43,9 +43,10 @@ func socketOf(c net.Conn) (syscall.RawConn, bool) {
 
 // Send answers the ask: it writes one byte on uc with c's socket attached.
 // The receiver gets its own copy of the socket; the caller keeps c until it
-// has read the acknowledgement (see ReadAck), then closes it, because a
-// socket in flight whose only reference is the sender's can lose its
-// pending data on some systems (macOS).
+// has read the acknowledgement (see ReadAck), then closes the unix
+// connection and after it c, because a socket in flight whose only reference
+// is the sender's can lose its pending data on some systems (macOS): once c
+// is gone, no acknowledgement may arrive for it.
 func Send(uc, c net.Conn) error {
 	u, isUnix := Unix(uc)
 	rc, isSocket := socketOf(c)

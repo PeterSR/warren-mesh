@@ -309,9 +309,12 @@ func socketOf(t testing.TB, c net.Conn) syscall.Conn {
 //
 // It matches any goroutine of the test binary, not only the test's own, so a
 // goroutine that an earlier test left parked at the same call satisfies it at
-// once and makes the check vacuous (never wrong). Use it for "does not happen"
-// checks, with the closing event as the other way out, in a package whose
-// tests wait for every goroutine they start.
+// once. For a "does not happen" check that only makes the check vacuous; for a
+// wait that gates the next step of the test (a cancel, a write) it can fail
+// the test, by letting that step run before the code under test is ready for
+// it. Use it with the closing event as the other way out, and gate a step that
+// must wait for this test's own goroutine on something that is its alone. Keep
+// it to packages whose tests wait for every goroutine they start.
 func Parked(marker string) bool {
 	for _, g := range goroutines() {
 		head, _, _ := strings.Cut(g.text, "\n")
