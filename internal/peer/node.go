@@ -374,10 +374,13 @@ func (n *Node) pairedClient(ctx context.Context, key string) (*http.Client, erro
 // session whose client pipe is gone can carry no request again, so it
 // closes then, even while its pull waits for another session's sync and its
 // other pipe stays up: else PeerClient would keep handing out the dead
-// client and the dialler would see no reason to dial again. The transport
-// closes a pipe only when it broke, its ping went unanswered or the far end
-// closed it, so a healthy session is never closed here; and the redial of a
-// session that died young keeps its route's backoff.
+// client and the dialler would see no reason to dial again. The pipe closes
+// when the transport found it broken, its ping went unanswered or the far end
+// closed it, so a healthy session is never closed here; and when Session.Close
+// itself closes the pipe, which only repeats a close that is under way
+// (Close is idempotent). The redial of a session that died young keeps its
+// route's backoff. c is not moved afterwards: the transport closes it through
+// this handle.
 func (s *Session) setClient(c *own.Conn) *http.Client {
 	client, gone := h2c.ConnClientGone(c)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

@@ -628,9 +628,10 @@ func TestBaselineSince(t *testing.T) {
 	}
 	git("reset", "-q", "--hard", "base")
 	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ntestgo a/w_test.go TestW 1\n")
-	// A trailer for the same rule at other sites waives nothing (one for a rule
-	// with no baseline is refused, below).
+	// A trailer for another baselined rule, or for the same rule at other
+	// sites, waives nothing (one for a rule with no baseline is refused, below).
 	for _, trailer := range []string{
+		"lint-baseline: embed a/w_test.go:TestW",
 		"lint-baseline: testgo a/w_test.go:TestOther",
 		"lint-baseline: testgo a/other_test.go:TestW",
 	} {

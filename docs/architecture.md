@@ -814,13 +814,13 @@ too); the map is `scripts/layerlint/layers.txt`.
 
 | Layer | What goes here | May import |
 |---|---|---|
-| lib | Code that works unchanged in another project and names nothing of Warren: `internal/fsutil`, `own` (a network connection with one owner), `httpx` (serving on `own` connections), `h2c`, `hlc`, `semver`, `termsafe`, `upgrade`, and the test helpers `testwait`, `testproc`, `openapitest`, `conntest` (the connection conformance suite and leak check). | lib |
+| lib | Code that works unchanged in another project and names nothing of Warren: `internal/fsutil`, `own` (a network connection with one owner), `httpx` (serving on `own` connections), `h2c`, `hlc`, `semver`, `termsafe`, `upgrade`, `handover`, and the test helpers `testfd`, `testproc`, `openapitest`. | lib |
 | framework | Mechanisms and engines with no Warren nouns (process observation, loops, change sources). Declared in the layers file; `internal/procobs` (process observation) is the first. | lib, framework |
 | vocabulary | Names Warren's nouns, holds no long-lived runtime state and opens no sockets: `object`, `grammar`, `nodekey`, `member`, `apierr`, `invite`, `burrowproof`, `seal`, `platform`, and the SDK's contract packages (`sdk`, `sdk/selector`, `sdk/version`, `sdk/store`, `sdk/fetch`, `sdk/link`, `sdk/admission`, `sdk/client`). | lib, framework, vocabulary |
 | engine | A Warren subsystem with state and I/O: `store`, `receive`, `peer`, `mesh`, `svc`, `artifact`, `bundle`, `preset`, `admission`, `linkapi`, `supapi`, `sdk/supervisor` and its `process` backend, `sdk/link/bootstrap`, `sdk/link/tcplink`. | everything below |
 | composition | `internal/daemon`: wires the engines together. | everything below |
 | cmd | Programs: `cmd/...` and `scripts/...`. | everything below |
-| test-only | Harnesses, fakes and end to end tests (`internal/e2e`, `scripts/installtest`, the Tailscale fakes). | anything; imported only from test files and other test-only packages |
+| test-only | Harnesses, fakes and end to end tests (`internal/e2e`, `scripts/installtest`, the Tailscale fakes), and the test helpers `testwait`, `conntest` (the connection conformance suite and leak check). | anything; imported only from test files and other test-only packages |
 
 Further rules. lib has no baseline, ever. Test files may reach across layers
 (a conformance test, an end to end test), except that the tests of lib and

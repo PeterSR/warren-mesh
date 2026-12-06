@@ -187,7 +187,7 @@ func TestDialBoundsResponseHeaders(t *testing.T) {
 
 // Accept and Dial put back what they read past the message, so the
 // first Read of the connection returns it.
-func TestAcceptConnAndDialConnKeepBufferedBytes(t *testing.T) {
+func TestAcceptAndDialKeepBufferedBytes(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestAcceptConnAndDialConnKeepBufferedBytes(t *testing.T) {
 	}
 }
 
-func TestDialConnReadsTheAnswerAndPutsBackWhatFollows(t *testing.T) {
+func TestDialReadsTheAnswerAndPutsBackWhatFollows(t *testing.T) {
 	a, b := conntest.SocketPair(t)
 	go func() {
 		_, _ = io.WriteString(b, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x-proto\r\n\r\nrest")
@@ -262,7 +262,7 @@ func TestDialConnReadsTheAnswerAndPutsBackWhatFollows(t *testing.T) {
 	}
 }
 
-func TestDialConnRefusalIsAnError(t *testing.T) {
+func TestDialRefusalIsAnError(t *testing.T) {
 	a, b := conntest.SocketPair(t)
 	go func() {
 		_, _ = io.WriteString(b, "HTTP/1.1 429 Too Many Requests\r\nX-Warren-Error: busy\r\nContent-Length: 0\r\n\r\n")
@@ -277,7 +277,7 @@ func TestDialConnRefusalIsAnError(t *testing.T) {
 
 // A server that serves one connection with httpx.ServeOne holds it as an
 // *own.Conn, so a hijack gets that handle, not a second owner.
-func TestAcceptConnOfAHijackedOwnConn(t *testing.T) {
+func TestAcceptOfAHijackedOwnConn(t *testing.T) {
 	mine, far := conntest.SocketPair(t)
 	c := own.Wrap(mine)
 	accepted := make(chan *own.Conn, 1)
