@@ -42,7 +42,7 @@ func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
 		return 0, 0
 	}
 	if ctx.Done() != nil {
-		stop := context.AfterFunc(ctx, func() { a.Interrupt(); b.Interrupt() })
+		stop := context.AfterFunc(ctx, func() { a.abort(); b.abort() })
 		defer stop()
 	}
 	// An end that is interrupted or closed while a copy is blocked reading
@@ -59,8 +59,8 @@ func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
 		case <-finished:
 			return
 		}
-		a.Interrupt()
-		b.Interrupt()
+		a.abort()
+		b.abort()
 	}()
 	var copies sync.WaitGroup
 	copies.Add(2)
@@ -77,7 +77,7 @@ func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
 // pipeOne copies src to dst and says what it did: abort both on a failure
 // or an interrupt, a half close of dst on a clean end.
 func pipeOne(dst, src, a, b *Conn) (n int64) {
-	abort := func() { a.Interrupt(); b.Interrupt() }
+	abort := func() { a.abort(); b.abort() }
 	if p := src.s.pending; len(p) > 0 {
 		src.s.pending = nil
 		m, err := dst.s.view.Write(p)

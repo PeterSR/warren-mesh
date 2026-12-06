@@ -83,6 +83,7 @@ type state struct {
 	// intr is set, first of all, when Interrupt or Close starts. A Read that
 	// the shutdown woke sees it, which is why it is set before the shutdown.
 	intr     atomic.Bool
+	woke     atomic.Bool // the interrupt reached the I/O: a shutdown, or a deadline that was accepted
 	stepping atomic.Bool
 	done     chan struct{}
 
@@ -415,11 +416,26 @@ func (c *Conn) interrupt(abort bool) {
 	s.withHC(func(h *halfClose) { wclosed = h.wclosed })
 	done, wakeWriters := shutdown(s.rc, abort, neverBlocks(s.raw), wclosed, queueEmpty)
 	if !done {
-		_ = s.view.SetDeadline(time.Unix(1, 0)) // nothing more to try if it fails: Close frees
-	} else if wakeWriters {
+		// nothing more to try if it fails: Close frees (Pipe does that for an end it owns)
+		s.woke.Store(s.view.SetDeadline(time.Unix(1, 0)) == nil)
+	} else {
+		s.woke.Store(true)
+	}
+	if done && wakeWriters {
 		_ = s.view.SetWriteDeadline(time.Unix(1, 0))
 	}
 	close(s.done)
+}
+
+// abort interrupts c and, if the interrupt could not wake its I/O (neither
+// a socket nor a connection that takes deadlines), closes it, which wakes
+// any net.Conn. For an owner that is ending the connection for good, such as
+// Pipe; Close is once only, so a later Close does not close twice.
+func (c *Conn) abort() {
+	c.Interrupt()
+	if !c.s.woke.Load() {
+		_ = c.Close()
+	}
 }
 
 // neverBlocks reports whether c promises that none of its system calls
