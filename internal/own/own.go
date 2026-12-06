@@ -31,9 +31,11 @@
 // bytes through a user-space buffer. That is deliberate: a kernel splice
 // from the socket would not see an Interrupt (it ends as a clean EOF) or the
 // bytes that Unread put back. Pipe copies between the underlying views
-// after it has dealt with both, so a copy with a TCP socket on one side
-// still splices there. Code
-// that wants a splice from a single Conn has to go through Pipe.
+// after it has dealt with both, so a copy between two sockets, both TCP or
+// unix stream and at least one of them TCP, is still spliced by the kernel
+// (Go splices only there; through a TLS layer, a net.Pipe or a handed over
+// socket the bytes pass through user space). Code that wants a splice from
+// a single Conn has to go through Pipe.
 //
 // The package imports only the standard library.
 package own

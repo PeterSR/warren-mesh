@@ -46,6 +46,12 @@ type Network interface {
 	// *own.Conn from the client SDK) is taken over, and the handle the
 	// plugin keeps stops working: its Close answers ErrMoved and closes
 	// nothing.
+	//
+	// Cancelling the link's context ends a copy through the connection only
+	// if the connection is a socket or takes deadlines. One that is neither
+	// (a user-space channel that refuses deadlines) is closed when its copy
+	// ends, that is when either end closes, not by the cancel; a context that
+	// has already ended when copying starts closes it at once.
 	Dial(ctx context.Context, address string) (net.Conn, error)
 }
 
