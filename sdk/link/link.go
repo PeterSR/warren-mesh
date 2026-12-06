@@ -58,7 +58,8 @@ type Client struct {
 	BackoffMin  time.Duration // default 1 s
 	BackoffMax  time.Duration // default 30 s
 
-	handoverWait time.Duration // default 10 s; tests shorten it
+	handoverWait time.Duration // default 10 s; tests change it
+	requestWait  time.Duration // default 10 s, for a CONNECT request to arrive; tests change it
 
 	mu     sync.Mutex
 	self   Self
@@ -233,27 +234,47 @@ func (c *Client) serveDial(ctx context.Context, ln net.Listener) {
 		if err != nil {
 			return
 		}
-		go c.connect(ctx, wc)
+		go c.connect(ctx, own.Wrap(wc))
 	}
 }
 
-func (c *Client) connect(ctx context.Context, wc net.Conn) {
-	_ = wc.SetReadDeadline(time.Now().Add(10 * time.Second))
-	br := bufio.NewReader(wc)
-	prefix, err := br.Peek(len("CONNECT "))
-	if err == nil && string(prefix) != "CONNECT " && c.Bootstrap != nil {
-		_ = wc.SetReadDeadline(time.Time{})
-		c.serveBootstrap(ctx, own.Wrap(upgrade.Wrap(wc, br)))
-		return
+// connect serves one CONNECT (or bootstrap) request on w, which it owns.
+func (c *Client) connect(ctx context.Context, w *own.Conn) {
+	defer w.CloseUnlessKept()
+	var req *http.Request
+	bootstrap := false
+	wait := c.requestWait
+	if wait <= 0 {
+		wait = 10 * time.Second
 	}
-	req, err := http.ReadRequest(br)
+	// One step for the peek and the request, 10 s as the read deadline was.
+	// A cancel inside it surfaces as ctx.Err(), whatever the reads said.
+	err := w.Step(ctx, wait, func() error {
+		br := bufio.NewReader(w)
+		prefix, err := br.Peek(len("CONNECT "))
+		if err == nil && string(prefix) != "CONNECT " && c.Bootstrap != nil {
+			bootstrap = true
+			w.Unread(br)
+			return nil
+		}
+		if req, err = http.ReadRequest(br); err != nil {
+			return err
+		}
+		w.Unread(br)
+		return nil
+	})
 	if err != nil {
-		reply(wc, http.StatusBadRequest, "bad-request", "want CONNECT <address>")
+		if ctx.Err() == nil {
+			reply(w, http.StatusBadRequest, "bad-request", "want CONNECT <address>")
+		}
 		return
 	}
-	_ = wc.SetReadDeadline(time.Time{})
+	if bootstrap {
+		c.serveBootstrap(ctx, w.Keep())
+		return
+	}
 	if req.Method != http.MethodConnect {
-		reply(wc, http.StatusBadRequest, "bad-request", "want CONNECT <address>")
+		reply(w, http.StatusBadRequest, "bad-request", "want CONNECT <address>")
 		return
 	}
 	to := c.DialTimeout
@@ -273,35 +294,44 @@ func (c *Client) connect(ctx context.Context, wc net.Conn) {
 			status = http.StatusGatewayTimeout
 		}
 		c.log().Debug("dial failed", "address", address, "err", err)
-		reply(wc, status, "not-sent", err.Error())
+		reply(w, status, "not-sent", err.Error())
 		return
 	}
 	// Warren asked for the connection itself: confirm, and hand it over
 	// once Warren asks. Warren sends nothing before the answer, so nothing
-	// read here is left behind.
-	if req.Header.Get(handover.Header) == handover.Value && br.Buffered() == 0 && handover.Possible(wc, nc) {
-		if _, err := io.WriteString(wc, "HTTP/1.1 200 OK\r\n"+handover.Header+": "+handover.Value+"\r\n\r\n"); err != nil {
-			wc.Close()
+	// read here is left behind. nc stays the plugin's own socket, never
+	// wrapped: closing it through own would shut it down for Warren too.
+	if req.Header.Get(handover.Header) == handover.Value && w.Buffered() == 0 && handover.Possible(w, nc) {
+		if _, err := io.WriteString(w, "HTTP/1.1 200 OK\r\n"+handover.Header+": "+handover.Value+"\r\n\r\n"); err != nil {
 			nc.Close()
 			return
 		}
-		c.handOver(wc, br, nc)
+		c.handOver(ctx, w, nc)
 		return
 	}
-	if _, err := io.WriteString(wc, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
-		wc.Close()
-		nc.Close()
+	n := adopt(nc)
+	defer n.CloseUnlessKept()
+	if _, err := io.WriteString(w, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
 		return
 	}
-	upgrade.Pipe(upgrade.Wrap(wc, br), nc)
+	own.Pipe(ctx, w.Keep(), n.Keep())
 }
 
-// reply writes an error answer and closes wc.
-func reply(wc net.Conn, status int, code, detail string) {
+// adopt is the *own.Conn of nc: nc itself if the network gave one (a link
+// that tunnels through a Warren stream), else nc wrapped. The caller gives nc
+// up either way.
+func adopt(nc net.Conn) *own.Conn {
+	if oc, ok := nc.(*own.Conn); ok {
+		return oc
+	}
+	return own.Wrap(nc) // own:ok Incoming and Network.Dial give the connection up, as documented
+}
+
+// reply writes an error answer. The connection's owner closes it.
+func reply(w io.Writer, status int, code, detail string) {
 	b, _ := json.Marshal(map[string]string{"error": code, "detail": detail})
-	fmt.Fprintf(wc, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nX-Warren-Error: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+	fmt.Fprintf(w, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nX-Warren-Error: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 		status, http.StatusText(status), code, len(b), b)
-	wc.Close()
 }
 
 // Incoming hands a connection someone opened to this machine to Warren and
@@ -312,66 +342,81 @@ func reply(wc net.Conn, status int, code, detail string) {
 // routes request is held), not Up's: Warren counts a routes request as held
 // before its 200 reaches this client, so checking Up here would close a
 // connection Warren was ready to take.
+//
+// Cancelling ctx ends the channel, in its handshake and afterwards.
 func (c *Client) Incoming(ctx context.Context, nc net.Conn, remote string, past func()) {
-	if past == nil {
-		past = func() {}
-	}
-	past = sync.OnceFunc(past)
-	defer past()
-	wc, err := fsutil.DialUnix(ctx, nil, c.Socket)
+	lease := own.Hold(past)
+	defer lease.Drop()
+	raw, err := fsutil.DialUnix(ctx, nil, c.Socket)
 	if err != nil {
 		nc.Close()
 		return
 	}
+	w := own.Wrap(raw)
+	defer w.CloseUnlessKept()
 	req, _ := http.NewRequest("POST", "http://warren/v1/link/channels", nil)
 	req.Header.Set("X-Warren-Link-Address", remote)
-	offer := handover.Possible(wc, nc)
+	offer := handover.Possible(w, nc)
 	if offer {
 		// Offer the connection itself with the request. Warren confirms in
 		// its answer once it will take it; an older Warren does not, and the
 		// copy here carries the channel as before.
 		req.Header.Set(handover.Header, handover.Value)
 	}
-	ch, resp, err := upgrade.Dial(wc, req, "warren-channel")
+	var resp *http.Response
+	err = w.Step(ctx, 0, func() (err error) {
+		resp, err = upgrade.DialConn(w, req, "warren-channel")
+		return err
+	})
 	if err != nil {
 		c.log().Debug("channel refused", "err", err)
-		wc.Close()
 		nc.Close()
 		return
 	}
-	past()
+	lease.Drop()
 	if offer && resp.Header.Get(handover.Header) == handover.Value {
-		c.handOver(wc, ch, nc)
+		c.handOver(ctx, w, nc)
 		return
 	}
-	upgrade.Pipe(ch, nc)
+	n := adopt(nc)
+	own.Pipe(ctx, w.Keep(), n.Keep())
 }
 
 // handOver is the plugin's side of the exchange in internal/handover, after
-// an HTTP message that confirmed it: wait for the ask on r (which holds any
+// an HTTP message that confirmed it: wait for the ask on w (which holds any
 // bytes read past the message), send nc's socket, and keep nc until Warren
-// acknowledges or the connection ends, then close everything. A failure
-// ends the channel; the stream is no longer plain HTTP.
-func (c *Client) handOver(wc net.Conn, r io.Reader, nc net.Conn) {
-	defer wc.Close()
+// acknowledges or the connection ends, then close it. w is its owner's to
+// close. A failure ends the channel; the stream is no longer plain HTTP.
+// nc is the plugin's own socket and is closed here, never through own: that
+// would shut the socket down for Warren's copy as well.
+func (c *Client) handOver(ctx context.Context, w *own.Conn, nc net.Conn) {
 	defer nc.Close()
 	wait := c.handoverWait
 	if wait <= 0 {
 		wait = 10 * time.Second
 	}
-	_ = wc.SetDeadline(time.Now().Add(wait))
-	if err := handover.ReadAsk(r); err != nil {
-		c.log().Debug("no ask for the socket", "err", err)
-		return
+	stage := ""
+	err := w.Step(ctx, wait, func() error {
+		if err := handover.ReadAsk(w); err != nil {
+			stage = "no ask for the socket"
+			return err
+		}
+		if err := handover.Send(w.NetConn(), nc); err != nil {
+			stage = "socket not handed over"
+			return err
+		}
+		// Whatever ends this read (the acknowledgement, the end of the
+		// connection, the timeout) lets nc go: Warren either holds its own
+		// copy by now or has given up.
+		_ = handover.ReadAck(w)
+		return nil
+	})
+	if err != nil {
+		if stage == "" {
+			stage = "hand over cancelled"
+		}
+		c.log().Debug(stage, "err", err)
 	}
-	if err := handover.Send(wc, nc); err != nil {
-		c.log().Debug("socket not handed over", "err", err)
-		return
-	}
-	// Whatever ends this read (the acknowledgement, the end of the
-	// connection, the timeout) lets nc go: Warren either holds its own copy
-	// by now or has given up.
-	_ = handover.ReadAck(r)
 }
 
 // Up reports whether Warren has accepted the routes request, so incoming
