@@ -246,7 +246,7 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 	// as the answer arrives is still decided by Step, which returns ctx.Err()
 	// (a timeout to retry), not a refusal that Redial would take as final.
 	err = oc.Step(ctx, 0, func() error {
-		resp, err := upgrade.DialConn(oc, req, "warren-stream")
+		resp, err := upgrade.Dial(oc, req, "warren-stream")
 		if err == nil {
 			return nil
 		}
@@ -350,10 +350,10 @@ func (c *Client) ListenFunc(ctx context.Context, accept func(from, protocol stri
 				return
 			}
 		}
-		// AcceptConn sends the 101 and puts back the bytes the caller sent
+		// Accept sends the 101 and puts back the bytes the caller sent
 		// right behind its request, which may already sit in the server's
 		// buffer.
-		oc, err := upgrade.AcceptConn(w, r, "warren-stream", nil)
+		oc, err := upgrade.Accept(w, r, "warren-stream", nil)
 		if err != nil {
 			return
 		}
@@ -374,13 +374,19 @@ func refuse(w http.ResponseWriter, status int, code, detail string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "detail": detail})
 }
 
-// CloseWrite half-closes a stream (or any conn that supports it). A stream
-// is an internal connection whose CloseWrite returns an error that wraps
-// errors.ErrUnsupported when its socket cannot half-close; it does not fall
-// back to Close then.
+// CloseWrite half-closes a stream (or any conn that supports it), and closes
+// a conn that cannot half-close. A stream is an internal connection whose
+// CloseWrite answers an error that wraps errors.ErrUnsupported when its
+// socket cannot half-close (the connection is not a socket); that closes it
+// here, as a conn with no CloseWrite does, so a caller that half-closes to
+// say "I am done writing" is never left with a stream that stays open.
 func CloseWrite(c net.Conn) error {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
+		err := cw.CloseWrite()
+		if !errors.Is(err, errors.ErrUnsupported) {
+			return err
+		}
+		return c.Close()
 	}
 	if s, ok := c.(*Stream); ok {
 		return CloseWrite(s.Conn)

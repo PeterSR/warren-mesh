@@ -336,7 +336,7 @@ func (s *Server) incoming(w http.ResponseWriter, r *http.Request) {
 	// descriptors.
 	offered := r.Header.Get(handover.Header) == handover.Value
 	handing := false
-	uc, err := upgrade.AcceptConn(w, r, "warren-channel", func(c *own.Conn) http.Header {
+	uc, err := upgrade.Accept(w, r, "warren-channel", func(c *own.Conn) http.Header {
 		if _, unix := handover.Unix(c); offered && unix && c.Buffered() == 0 {
 			handing = true
 			return http.Header{handover.Header: {handover.Value}}

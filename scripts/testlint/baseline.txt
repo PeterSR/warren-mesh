@@ -19,7 +19,3 @@ testgo internal/linkapi/linkapi_test.go TestDialCancelledWhileWaitingForTheSocke
 testgo internal/store/limits_test.go TestConcurrentCommitsAndSeqs 1
 testgo internal/svc/svc_test.go TestQuerySelectorsAndWatch 2
 
-# embed: a wrapper type that embeds a connection. Each becomes own.Wrap with
-# OnClose, or goes away with the thing it wrapped.
-embed internal/h2c/h2c.go goneConn 1
-embed internal/upgrade/upgrade.go bufConn 1

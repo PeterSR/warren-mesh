@@ -389,7 +389,7 @@ func (c *Client) Incoming(ctx context.Context, nc net.Conn, remote string, past 
 	}
 	var resp *http.Response
 	err = w.Step(ctx, 0, func() (err error) {
-		resp, err = upgrade.DialConn(w, req, "warren-channel")
+		resp, err = upgrade.Dial(w, req, "warren-channel")
 		return err
 	})
 	if err != nil {

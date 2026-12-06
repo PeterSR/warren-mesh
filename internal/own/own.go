@@ -27,6 +27,13 @@
 // that for the peer's goodbye would pass a half close on and wait for an
 // answer that no one will send.
 //
+// A Conn has no WriteTo or ReadFrom, so an io.Copy through one passes the
+// bytes through a user-space buffer. That is deliberate: a kernel splice
+// from the socket would not see an Interrupt (it ends as a clean EOF) or the
+// bytes that Unread put back. Pipe copies between the underlying views
+// after it has dealt with both, so two sockets still splice there. Code
+// that wants a splice from a single Conn has to go through Pipe.
+//
 // The package imports only the standard library.
 package own
 

@@ -137,16 +137,23 @@ every process that shares it.
   type. TLS is `Layer`. Bytes read past a message are `Unread`, not a wrapper.
 - A connection that was interrupted fails with `own.ErrInterrupted`, never
   with `io.EOF`.
+- Copying between two connections is `own.Pipe(ctx, a, b)`: it owns both,
+  passes half closes on, aborts both on an error, and copies between the
+  underlying views, so a pair of sockets is still spliced by the kernel. A
+  copy through `*own.Conn` in `io.Copy` is not: `Conn` has no `WriteTo` or
+  `ReadFrom` on purpose, since a kernel splice would not see an interrupt
+  (an interrupted socket reads as a clean end) or bytes put back by `Unread`.
+  `NetConn()` is the socket itself, for `internal/handover` only.
 
 `go run ./scripts/testlint` enforces the parts that can be seen without
-types (rules `deadline`, `afterfunc` and `embed`: a deadline set on a
-connection, a `context.AfterFunc`, a struct that embeds a connection; and
-`wrap`, with no baseline: `own.Wrap` of a function's `net.Conn` parameter) in
-`internal/`, `sdk/` and `cmd/warren`. The sites that existed when the rules
-were added are in `scripts/testlint/baseline.txt` and shrink as packages move
-to `own`; a new one fails. A deliberate exception, such as a deadline that
-cuts only the write half of a connection that is still being read, carries
-`// own:ok <reason>` on the line. Tests of a connection kind run
+types (rules `deadline`, `afterfunc`, `embed` and `wrap`: a deadline set on a
+connection, a `context.AfterFunc`, a struct that embeds a connection, and
+`own.Wrap` of a function's `net.Conn` parameter) in `internal/`, `sdk/` and
+`cmd/warren`. None of them has a baseline: every migrated site is fixed, and
+a new one fails. A deliberate exception, such as a deadline that cuts only
+the write half of a connection that is still being read, carries
+`// own:ok <reason>` on the line. (The baseline file holds only the sites of
+the `testgo` rule, which only shrinks.) Tests of a connection kind run
 `conntest.Conformance` on it, and a package that opens connections runs
 `conntest.Leaks` in its `TestMain`.
 

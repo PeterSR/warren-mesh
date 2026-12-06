@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )
 
@@ -31,11 +32,11 @@ func TestConnClientFailsOnceTheConnectionIsGone(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	go func() {
-		served <- ServeConn(ctx, lateClose{serverEnd}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		served <- ServeConn(ctx, own.Wrap(lateClose{serverEnd}), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		}))
 	}()
-	hc := ConnClient(clientEnd)
+	hc := ConnClient(own.Wrap(clientEnd))
 	get := func() error {
 		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://warren/", nil)
 		resp, err := hc.Do(req)
@@ -54,4 +55,45 @@ func TestConnClientFailsOnceTheConnectionIsGone(t *testing.T) {
 	if err, _ := testwait.Recv(t, done, "a request on the closed connection to fail"); err == nil {
 		t.Fatal("request on a closed connection succeeded")
 	}
+}
+
+// gone closes when the connection closes, whoever closes it: the owner, which
+// is asserted at once, or the transport, once the far end has gone.
+func TestConnClientGoneClosesWithTheConnection(t *testing.T) {
+	t.Run("the owner closes it", func(t *testing.T) {
+		a, b := net.Pipe()
+		t.Cleanup(func() { b.Close() })
+		c := own.Wrap(a)
+		_, gone := ConnClientGone(c)
+		select {
+		case <-gone:
+			t.Fatal("gone closed before the connection did")
+		default:
+		}
+		_ = c.Close()
+		select {
+		case <-gone:
+		default:
+			t.Fatal("gone was not closed by the owner's Close")
+		}
+	})
+	t.Run("the transport closes it", func(t *testing.T) {
+		a, b := net.Pipe()
+		c := own.Wrap(a)
+		hc, gone := ConnClientGone(c)
+		go func() { // the far end answers nothing and goes
+			_ = b.Close()
+		}()
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://warren/", nil)
+		if resp, err := hc.Do(req); err == nil {
+			resp.Body.Close()
+			t.Fatal("a request on a connection whose far end is gone succeeded")
+		}
+		testwait.Closed(t, gone, "gone to close once the transport lets the connection go")
+		select {
+		case <-c.Done():
+		default:
+			t.Fatal("the connection is still open")
+		}
+	})
 }

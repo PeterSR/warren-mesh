@@ -235,7 +235,7 @@ func handshake(ctx context.Context, sock string, body []byte) (*own.Conn, http.H
 	req.Header.Set("Content-Type", "application/json")
 	var hdr http.Header
 	err = c.Step(ctx, 10*time.Second, func() error {
-		resp, err := upgrade.DialConn(c, req, "h2c-warren")
+		resp, err := upgrade.Dial(c, req, "h2c-warren")
 		if err != nil {
 			return fmt.Errorf("admission: handshake: %w", err)
 		}
