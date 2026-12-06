@@ -71,6 +71,10 @@ func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
 // or an interrupt, a half close of dst on a clean end.
 func pipeOne(dst, src, a, b *Conn) (n int64) {
 	abort := func() { a.Interrupt(); b.Interrupt() }
+	if a.s.intr.Load() || b.s.intr.Load() {
+		abort() // an interrupted end moves nothing, whatever the other can still take
+		return 0
+	}
 	if p := src.s.pending; len(p) > 0 {
 		src.s.pending = nil
 		m, err := dst.s.view.Write(p)

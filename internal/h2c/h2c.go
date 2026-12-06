@@ -82,13 +82,16 @@ func ConnClient(c *own.Conn) *http.Client {
 }
 
 // ConnClientGone is ConnClient that also returns a channel closed once the
-// transport has closed the connection: it broke, a ping went unanswered, or
-// the other end closed it. The holder of a channel built on the connection
-// closes it there, as the client can never serve another request.
+// connection is closed: by the transport (it broke, a ping went unanswered, or
+// the other end closed it) or by c's owner. The holder of a channel built on
+// the connection closes it there, as the client can never serve another
+// request.
 //
 // The client does not take c over: it hands the transport c itself, so the
 // transport and c's owner close the same connection, and gone closes (from an
-// OnClose hook) whichever of them does it first.
+// OnClose hook) whichever of them does it first. c must not be moved with
+// Keep after this call: the transport's Close would then be refused, close
+// nothing, and gone would not fire from the transport.
 func ConnClientGone(c *own.Conn) (*http.Client, <-chan struct{}) {
 	ch := make(chan net.Conn, 1)
 	gone := make(chan struct{})
