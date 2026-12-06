@@ -191,13 +191,16 @@ func warm() {
 // a safety net), and counts the collections that happened anyway. If a
 // collection ran that Leaks did not force itself (the limit was reached, or a
 // test called runtime.GC), the check was defeated, and Leaks fails the
-// package and says so: a weakened check is never silent. A package that
+// package and says so. (Garbage grows with -count: past about -count=5 the
+// own package needs GOGC set, a developer's choice that weakens the check.) A package that
 // cannot stay under the limit has to allocate less, or use LeaksAllowingGC
 // with a reason.
 //
-// The developer's own settings win and weaken the check, with a note on
-// stderr and no failure: GOGC, GOMEMLIMIT, and a run of benchmarks (-bench),
-// whose timings should pay for the collector.
+// The developer's own settings win and weaken the check: GOGC, GOMEMLIMIT,
+// and a run of benchmarks (-bench), whose timings should pay for the
+// collector. That prints a note on stderr (which go test shows only with -v or
+// for a failing package) and fails when the CI environment variable is set, so
+// that a runner that sets one of them cannot weaken the check unseen.
 //
 // It runs the tests and, if they passed, fails the run when a descriptor is
 // open that was not before them, or a goroutine is running that was not and
@@ -223,24 +226,47 @@ type leaksOptions struct {
 	allowGC  string // why collections are allowed, or ""
 }
 
-// forced counts the collections that the leak check made itself.
-var forced atomic.Uint64
+// collects counts the collections that the leak check made itself, through
+// collect.
+var collects atomic.Uint64
 
 // collect is runtime.GC for the leak check and the tests of it: it is not
 // taken for a collection that defeated the check.
 func collect() {
-	forced.Add(1)
+	collects.Add(1)
 	runtime.GC()
 }
 
-// cycles is the number of collections the process has done.
-func cycles() uint64 {
-	s := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+// gcCounts is how many collections the process has done, by kind. runtime.GC
+// that starts a cycle is forced; every other cycle, and one that a runtime.GC
+// call only joined, is automatic.
+type gcCounts struct{ auto, forced uint64 }
+
+func readGC() gcCounts {
+	s := []metrics.Sample{{Name: "/gc/cycles/automatic:gc-cycles"}, {Name: "/gc/cycles/forced:gc-cycles"}}
 	metrics.Read(s)
-	if s[0].Value.Kind() != metrics.KindUint64 {
-		return 0
+	var c gcCounts
+	if s[0].Value.Kind() == metrics.KindUint64 {
+		c.auto = s[0].Value.Uint64()
 	}
-	return s[0].Value.Uint64()
+	if s[1].Value.Kind() == metrics.KindUint64 {
+		c.forced = s[1].Value.Uint64()
+	}
+	return c
+}
+
+// excused are the collections that tests of the leak check made on purpose.
+var excused struct{ auto, forced atomic.Uint64 }
+
+// defeats is how many collections ran since start that this check did not
+// make: every automatic cycle, and any forced cycle beyond the collect calls
+// (made by a test, say). Exact, as the two kinds are counted apart: a cycle
+// that a collect call joined keeps its automatic kind, and is counted.
+func defeats(start gcCounts, startCollects, startAutoX, startForcedX uint64) uint64 {
+	now := readGC()
+	auto := int64(now.auto-start.auto) - int64(excused.auto.Load()-startAutoX)
+	forcedExtra := int64(now.forced-start.forced) - int64(collects.Load()-startCollects) - int64(excused.forced.Load()-startForcedX)
+	return uint64(max(auto, 0) + max(forcedExtra, 0))
 }
 
 // developerChoice says why the run is not Leaks' to tune, or "".
@@ -268,28 +294,47 @@ func leaks(run func() int, stderr io.Writer, limit time.Duration, opt leaksOptio
 	}
 	warm()
 	before := take()
-	startCycles, startForced := cycles(), forced.Load()
+	start, startCollects, startAutoX, startForcedX := readGC(), collects.Load(), excused.auto.Load(), excused.forced.Load()
 	code := run()
 	if code != 0 {
 		return code
 	}
-	// What ran that this check did not force: the limit, or a test.
-	ran := cycles() - startCycles - (forced.Load() - startForced)
-	if s := before.wait(limit); s != "" {
-		fmt.Fprintf(stderr, "conntest: the tests passed, and left this behind:\n%s\n", s)
-		return 1
-	}
+	leak := before.wait(limit)
+	// Counted after the wait: a finalizer can only close a socket after its
+	// cycle ran, and wait returns only once the sockets are settled, so every
+	// cycle that could have hidden a leak is in the count, also one that was
+	// still running when the tests returned.
+	ran := defeats(start, startCollects, startAutoX, startForcedX)
+	failed := false
 	switch {
 	case ran == 0:
+	case weak != "" && os.Getenv("CI") != "":
+		fmt.Fprintf(stderr, "conntest: %d collections ran (%s) on a CI run, where the leak check must not be weakened: a connection dropped without a close may have been finalized before the check. Unset it, or let the package declare LeaksAllowingGC with a reason.\n", ran, weak)
+		failed = true
 	case weak != "":
 		fmt.Fprintf(stderr, "conntest: %d collections ran (%s): a connection dropped without a close may have been finalized before the check, so the descriptor check is best effort\n", ran, weak)
 	case opt.allowGC != "":
 		fmt.Fprintf(stderr, "conntest: %d collections ran, allowed because %s: the descriptor check is best effort\n", ran, opt.allowGC)
 	default:
-		fmt.Fprintf(stderr, "conntest: the leak check was defeated: %d collections ran during the tests that the check did not force (the heap reached its %d MiB limit, or a test called runtime.GC). A collection runs the finalizers, which close the sockets of connections that were dropped without a close, so a leak of that kind could have gone unseen. Allocate less in the tests (share big buffers), or use LeaksAllowingGC with a reason.\n", ran, opt.memLimit>>20)
+		fmt.Fprintf(stderr, "conntest: the leak check was defeated: %d collections ran during the tests that the check did not force (the heap reached its %d MiB limit, or a test called runtime.GC). A collection runs the finalizers, which close the sockets of connections that were dropped without a close, so a leak of that kind could have gone unseen. Most likely the tests make too much garbage for this run: it grows with -count (here %s), so a long -count needs GOGC set (a developer's choice, best effort) or fewer repeats. Otherwise allocate less in the tests (share big buffers), or use LeaksAllowingGC with a reason.\n", ran, opt.memLimit>>20, countFlag())
+		failed = true
+	}
+	if leak != "" {
+		fmt.Fprintf(stderr, "conntest: the tests passed, and left this behind:\n%s\n", leak)
+		return 1
+	}
+	if failed {
 		return 1
 	}
 	return code
+}
+
+// countFlag is the -test.count of the run, for a message.
+func countFlag() string {
+	if f := flag.Lookup("test.count"); f != nil {
+		return "-count=" + f.Value.String()
+	}
+	return "-count unknown"
 }
 
 // Check is Leaks for one test. Call it first, so that its cleanup runs last,
