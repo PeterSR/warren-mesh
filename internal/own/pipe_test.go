@@ -444,7 +444,12 @@ func TestPipeFreesAnEndItCannotWake(t *testing.T) {
 	// anything, that Pipe returned, and that each end was closed once.
 	finish := func(t *testing.T, r *rig) {
 		t.Helper()
-		testwait.ForUpTo(t, 3*time.Second, "Pipe to close the end it could not wake", func() bool { return r.closedB.Load() > 0 })
+		// The 3 s bound is a fail-fast, not an assertion on speed: the real
+		// work takes microseconds, so it only ever expires when the end was
+		// not freed, and a mutant that skips the close then dies in 3 s
+		// rather than at the 60 s default. A slow machine cannot fail it
+		// falsely by a factor of a million.
+		testwait.ForUpTo(t, 3*time.Second, "Pipe to close the end it could not wake", func() bool { return r.closedB.Load() > 0 }) // testwait:ok fail-fast bound, see above
 		if _, ok := testwait.Recv(t, r.done, "Pipe to return"); !ok {
 			t.Fatal("no result")
 		}
@@ -480,6 +485,7 @@ func TestPipeFreesAnEndItCannotWake(t *testing.T) {
 		done := make(chan [2]int64, 1)
 		go func() { ab, ba := Pipe(context.Background(), Wrap(a), cb); done <- [2]int64{ab, ba} }()
 		farA.Close()
+		// Same fail-fast 3 s bound as in finish.
 		testwait.ForUpTo(t, 3*time.Second, "Pipe to close the end it could not wake", func() bool { return closedB.Load() > 0 })
 		testwait.Recv(t, done, "Pipe to return")
 		if n := closedB.Load(); n != 1 {
@@ -504,4 +510,61 @@ func TestPipeFreesAnEndItCannotWake(t *testing.T) {
 		r.cancel()
 		finish(t, r)
 	})
+	t.Run("two ends that cannot be woken, one interrupted from outside", func(t *testing.T) {
+		p1, far1 := net.Pipe()
+		p2, far2 := net.Pipe()
+		t.Cleanup(func() { far1.Close(); far2.Close() })
+		ca, cb := Wrap(noDeadlines{p1}), Wrap(noDeadlines{p2})
+		var closedA, closedB atomic.Int32
+		ca.OnClose(func() { closedA.Add(1) })
+		cb.OnClose(func() { closedB.Add(1) })
+		done := make(chan [2]int64, 1)
+		go func() { ab, ba := Pipe(context.Background(), ca, cb); done <- [2]int64{ab, ba} }()
+		cb.Interrupt()
+		// Neither copy can be woken and there is no ctx, so only the
+		// watcher's close frees them. Fail-fast 3 s bound as in finish.
+		testwait.ForUpTo(t, 3*time.Second, "Pipe to close both ends it could not wake", func() bool { return closedA.Load() > 0 && closedB.Load() > 0 }) // testwait:ok fail-fast bound
+		testwait.Recv(t, done, "Pipe to return")
+		if a, b := closedA.Load(), closedB.Load(); a != 1 || b != 1 {
+			t.Fatalf("close hooks ran %d and %d times, want 1 and 1", a, b)
+		}
+	})
+}
+
+// A cancel must not leave an end's close hooks running after Pipe returned:
+// the hooks of an end that cannot be woken run on a goroutine Pipe waits for.
+func TestPipeWaitsForTheHooksOfAnEndItCannotWake(t *testing.T) {
+	b, farB := conntest.SocketPair(t)
+	opaque, farA := net.Pipe()
+	t.Cleanup(func() { farA.Close() })
+	ca, cb := Wrap(noDeadlines{opaque}), Wrap(b)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var ran atomic.Bool
+	ca.OnClose(func() { close(entered); <-release; ran.Store(true) })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := make(chan [2]int64, 1)
+	go func() { ab, ba := Pipe(ctx, ca, cb); done <- [2]int64{ab, ba} }()
+	if _, err := farB.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	_ = farA.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the data
+	if _, err := io.ReadFull(farA, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	testwait.Recv(t, entered, "the opaque end's close hook to start")
+	// While the hook is blocked Pipe must not return. A buggy Pipe returns
+	// at once, so this wait can only pass falsely on a very slow machine,
+	// never fail falsely.
+	select {
+	case <-done:
+		t.Fatal("Pipe returned while the opaque end's close hook had not finished")
+	case <-time.After(200 * time.Millisecond): // testwait:ok negative wait: a correct Pipe stays blocked here
+	}
+	close(release)
+	testwait.Recv(t, done, "Pipe to return")
+	if !ran.Load() {
+		t.Fatal("the hook had not finished when Pipe returned")
+	}
 }

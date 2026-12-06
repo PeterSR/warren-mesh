@@ -14,7 +14,8 @@ import (
 // An end that an interrupt cannot wake (neither a socket nor a connection
 // that takes deadlines) is closed by the abort itself, as any abort of an
 // owner that ends the connection for good must, so no copy waits for that
-// end's own peer. Cancelling ctx aborts both, as an error does; a ctx that has ended
+// end's own peer; the far side of such an end sees it closed, not aborted,
+// and may take that for a clean end. Cancelling ctx aborts both, as an error does; a ctx that has ended
 // at entry copies nothing: both ends are interrupted and closed and Pipe
 // returns at once, whatever the ends are. What a direction that ended
 // cleanly delivered survives that abort only if the far side does not send on:
@@ -36,8 +37,9 @@ func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
 		// the caller's goroutine, and copy nothing. Interrupting alone would
 		// leave an end that cannot be woken (neither a socket nor a deadline
 		// taker) to forward whatever was read ahead, and Pipe would not
-		// return until the far side did. The far sides see an abort, as they
-		// do when a copy is interrupted.
+		// return until the far side did. The far side of a socket sees an
+		// abort; the far side of an end that cannot be woken sees a plain
+		// close, which it may take for a clean end.
 		a.Interrupt()
 		b.Interrupt()
 		_ = a.Close()
@@ -45,12 +47,18 @@ func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
 		return 0, 0
 	}
 	if ctx.Done() != nil {
-		stop := context.AfterFunc(ctx, func() { a.abort(); b.abort() })
+		// Interrupt only. A close here would run an end's hooks on this
+		// goroutine, which Pipe does not wait for; the watcher below always
+		// runs once any interrupt closes Done, and it and pipeOne, both
+		// waited for, hold the close fallback for an end that cannot be woken.
+		stop := context.AfterFunc(ctx, func() { a.Interrupt(); b.Interrupt() })
 		defer stop()
 	}
 	// An end that is interrupted or closed while a copy is blocked reading
 	// the other end (a half closed stream whose service is silent) aborts
-	// both, so that copy wakes too. The watcher ends with the copies.
+	// both, so that copy wakes too. The watcher ends with the copies. It is
+	// the one abort site that is never bypassed: two ends that cannot be woken
+	// and an interrupt from outside Pipe reach only this close fallback.
 	finished := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
