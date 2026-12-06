@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -611,7 +612,7 @@ func TestBaselineSince(t *testing.T) {
 	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ntestgo a/w_test.go TestW 1\n")
 	// A trailer for another rule, or for the same rule at other sites, waives nothing.
 	for _, trailer := range []string{
-		"lint-baseline: deadline a/w_test.go:TestW",
+		"lint-baseline: embed a/w_test.go:TestW",
 		"lint-baseline: testgo a/w_test.go:TestOther",
 		"lint-baseline: testgo a/other_test.go:TestW",
 	} {
@@ -642,21 +643,21 @@ func TestBaselineSince(t *testing.T) {
 	}
 	git("reset", "-q", "--hard", "base")
 	// A rule that the old baseline had no line of is a new rule, and brings its baseline.
-	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ndeadline a/x.go f 7\n")
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\nembed a/x.go f 7\n")
 	if got := check("base"); len(got) != 0 {
 		t.Fatalf("the first baseline of a new rule was refused: %v", got)
 	}
 	// But every site of it that there is must be in the file, even with a trailer.
-	write(t, root, "internal/zz/c.go", "package a\n\nimport (\n\t\"net\"\n\t\"time\"\n)\n\nfunc f(c net.Conn) { _ = c.SetDeadline(time.Time{}) }\n\nfunc g(c net.Conn) { _ = c.SetDeadline(time.Time{}) }\n")
-	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ndeadline internal/zz/c.go f 1\n")
-	if got := check("base"); len(got) != 1 || !strings.Contains(got[0], "every one of its sites must be listed") || !strings.Contains(got[0], "deadline internal/zz/c.go g") {
+	write(t, root, "internal/zz/c.go", "package a\n\nimport \"net\"\n\ntype F struct{ net.Conn }\n\ntype G struct{ net.Conn }\n")
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\nembed internal/zz/c.go F 1\n")
+	if got := check("base"); len(got) != 1 || !strings.Contains(got[0], "every one of its sites must be listed") || !strings.Contains(got[0], "embed internal/zz/c.go G") {
 		t.Fatalf("a new rule with a site missing from its baseline: %v", got)
 	}
-	git("commit", "-q", "--allow-empty", "-m", "x\n\nlint-baseline: deadline internal/zz/c.go:g")
+	git("commit", "-q", "--allow-empty", "-m", "x\n\nlint-baseline: embed internal/zz/c.go:G")
 	if got := check("base"); len(got) != 1 {
 		t.Fatalf("a trailer waived the completeness of a new rule: %v", got)
 	}
-	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ndeadline internal/zz/c.go f 1\ndeadline internal/zz/c.go g 1\n")
+	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\nembed internal/zz/c.go F 1\nembed internal/zz/c.go G 1\n")
 	if got := check("base"); len(got) != 0 {
 		t.Fatalf("a new rule with every site listed: %v", got)
 	}
@@ -800,8 +801,11 @@ func TestConnectionRules(t *testing.T) {
 	// afterfunc has no baseline any more: its one finding is always reported,
 	// and no rule reports anything the list below and this one do not name.
 	after, fsutilFindings := 0, 0
+	deadlines := map[string]int{}
 	for _, f := range found {
 		switch {
+		case f.rule == "deadline":
+			deadlines[f.fn]++
 		case f.rule == "afterfunc":
 			after++
 			if f.fn != "afterFuncs" {
@@ -819,10 +823,16 @@ func TestConnectionRules(t *testing.T) {
 	if fsutilFindings != 1 {
 		t.Fatalf("fsutil findings in notConnections: %d, want 1 (its net.ListenUnix)", fsutilFindings)
 	}
-	want := "deadline internal/x/x.go controllers 1\n" + // only other.SetDeadline: the three controllers are exempt
-		"deadline internal/x/x.go deadlines 4\n" + // three bare calls, and an annotation without a reason
-		"deadline internal/x/x.go methodValues 2\n" + // set := c.SetDeadline, and c.SetWriteDeadline; not the annotated one, the controllers or the file
-		"embed internal/x/x.go - 1\n" +
+	// deadline has no baseline any more either: every finding is reported.
+	wantDeadlines := map[string]int{
+		"controllers":  1, // only other.SetDeadline: the three controllers are exempt
+		"deadlines":    4, // three bare calls, and an annotation without a reason
+		"methodValues": 2, // set := c.SetDeadline, and c.SetWriteDeadline; not the annotated one, the controllers or the file
+	}
+	if !reflect.DeepEqual(deadlines, wantDeadlines) {
+		t.Fatalf("deadline findings %v, want %v", deadlines, wantDeadlines)
+	}
+	want := "embed internal/x/x.go - 1\n" +
 		"embed internal/x/x.go Aliased 1\n" +
 		"embed internal/x/x.go Embeds 1\n" +
 		"embed internal/x/x.go OwnEmbeds 1\n" +
