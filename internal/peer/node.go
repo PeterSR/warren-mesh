@@ -5,7 +5,6 @@ package peer
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -379,7 +378,7 @@ func (n *Node) pairedClient(ctx context.Context, key string) (*http.Client, erro
 // closes a pipe only when it broke, its ping went unanswered or the far end
 // closed it, so a healthy session is never closed here; and the redial of a
 // session that died young keeps its route's backoff.
-func (s *Session) setClient(c net.Conn) *http.Client {
+func (s *Session) setClient(c *own.Conn) *http.Client {
 	client, gone := h2c.ConnClientGone(c)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.client = client
@@ -458,7 +457,7 @@ func (s *Session) watch() {
 	}
 }
 
-func (s *Session) serve(c net.Conn) {
+func (s *Session) serve(c *own.Conn) {
 	defer s.Close()
 	_ = h2c.ServeConn(s.ctx, c, s.node.counted(http.HandlerFunc(s.servePeer)))
 }

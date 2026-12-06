@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -20,62 +19,6 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )
-
-type brokenRead struct{ net.Conn }
-
-func (brokenRead) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
-
-func tcpPair(t *testing.T) (net.Conn, net.Conn) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	ch := make(chan net.Conn, 1)
-	go func() { c, _ := ln.Accept(); ch <- c }()
-	c1, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	c2 := <-ch
-	t.Cleanup(func() { c1.Close(); c2.Close() })
-	return c1, c2
-}
-
-func TestPipeReadErrorClosesBothEnds(t *testing.T) {
-	a1, a2 := tcpPair(t)
-	b1, b2 := tcpPair(t)
-	done := make(chan struct{})
-	go func() { Pipe(brokenRead{a1}, b1); close(done) }()
-	testwait.Closed(t, done, "Pipe to end after a read error")
-	_ = b2.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok safety-net deadline, scaled
-	// A failed copy aborts: the far ends read a reset, or the end.
-	if _, err := io.ReadAll(b2); err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("far end of b not closed: %v", err)
-	}
-	_ = a2.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok safety-net deadline, scaled
-	if _, err := io.ReadAll(a2); err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("far end of a not closed: %v", err)
-	}
-}
-
-func TestPipeCleanHalfCloseKeepsOtherDirection(t *testing.T) {
-	a1, a2 := tcpPair(t)
-	b1, b2 := tcpPair(t)
-	go Pipe(a1, b1)
-	_, _ = a2.Write([]byte("req"))
-	_ = CloseWrite(a2)
-	got, _ := io.ReadAll(b2)
-	if string(got) != "req" {
-		t.Fatalf("got %q", got)
-	}
-	_, _ = b2.Write([]byte("resp"))
-	b2.Close()
-	got, _ = io.ReadAll(a2)
-	if string(got) != "resp" {
-		t.Fatalf("got %q", got)
-	}
-}
 
 type strictBody struct {
 	Name string `json:"name"`
@@ -225,11 +168,12 @@ func TestDialBoundsResponseHeaders(t *testing.T) {
 	for name, oneLine := range map[string]bool{"many headers": false, "one endless line": true} {
 		t.Run(name, func(t *testing.T) {
 			client, server := net.Pipe()
-			defer client.Close()
+			c := own.Wrap(client)
+			defer c.Close()
 			sent := endlessHeaders(server, oneLine)
-			_ = client.SetDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok deadline passed to product code, scaled
+			_ = c.SetDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok deadline passed to product code, scaled
 			req, _ := http.NewRequest("POST", "http://warren/v1/stream", nil)
-			_, _, err := Dial(client, req, "x")
+			_, err := Dial(c, req, "x")
 			if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Fatalf("Dial = %v, want it to give up at the header limit", err)
 			}
@@ -241,7 +185,7 @@ func TestDialBoundsResponseHeaders(t *testing.T) {
 	}
 }
 
-// AcceptConn and DialConn put back what they read past the message, so the
+// Accept and Dial put back what they read past the message, so the
 // first Read of the connection returns it.
 func TestAcceptConnAndDialConnKeepBufferedBytes(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -250,7 +194,7 @@ func TestAcceptConnAndDialConnKeepBufferedBytes(t *testing.T) {
 	}
 	got := make(chan string, 1)
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := AcceptConn(w, r, "x-proto", func(c *own.Conn) http.Header {
+		c, err := Accept(w, r, "x-proto", func(c *own.Conn) http.Header {
 			return http.Header{"X-Buffered": {strconv.Itoa(c.Buffered())}}
 		})
 		if err != nil {
@@ -308,9 +252,9 @@ func TestDialConnReadsTheAnswerAndPutsBackWhatFollows(t *testing.T) {
 	c := own.Wrap(a)
 	t.Cleanup(func() { _ = c.Close() })
 	req, _ := http.NewRequest("GET", "http://warren/", nil)
-	resp, err := DialConn(c, req, "x-proto")
+	resp, err := Dial(c, req, "x-proto")
 	if err != nil || resp.StatusCode != 101 {
-		t.Fatalf("DialConn = %v, %v", resp, err)
+		t.Fatalf("Dial = %v, %v", resp, err)
 	}
 	got := make([]byte, 4)
 	if _, err := io.ReadFull(c, got); err != nil || string(got) != "rest" {
@@ -326,8 +270,8 @@ func TestDialConnRefusalIsAnError(t *testing.T) {
 	c := own.Wrap(a)
 	t.Cleanup(func() { _ = c.Close() })
 	req, _ := http.NewRequest("GET", "http://warren/", nil)
-	if _, err := DialConn(c, req, "x-proto"); !IsCode(err, "busy") {
-		t.Fatalf("DialConn = %v, want the busy refusal", err)
+	if _, err := Dial(c, req, "x-proto"); !IsCode(err, "busy") {
+		t.Fatalf("Dial = %v, want the busy refusal", err)
 	}
 }
 
@@ -338,7 +282,7 @@ func TestAcceptConnOfAHijackedOwnConn(t *testing.T) {
 	c := own.Wrap(mine)
 	accepted := make(chan *own.Conn, 1)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		oc, err := AcceptConn(w, r, "x-proto", nil)
+		oc, err := Accept(w, r, "x-proto", nil)
 		if err != nil {
 			t.Error(err)
 			close(accepted)
@@ -353,20 +297,8 @@ func TestAcceptConnOfAHijackedOwnConn(t *testing.T) {
 	}
 	oc, _ := testwait.Recv(t, accepted, "the accept")
 	if oc != c {
-		t.Fatalf("AcceptConn returned a different handle than the server's")
+		t.Fatalf("Accept returned a different handle than the server's")
 	}
 	_ = oc.Close()
 	testwait.Recv(t, served, "ServeOne to end")
-}
-
-// CloseWrite falls back to Close for a connection that cannot half close,
-// also when it is an *own.Conn that says so with ErrUnsupported.
-func TestCloseWriteFallsBackToClose(t *testing.T) {
-	a, b := net.Pipe()
-	defer b.Close()
-	c := own.Wrap(a)
-	if err := CloseWrite(c); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Closed(t, c.Done(), "the connection to be closed")
 }

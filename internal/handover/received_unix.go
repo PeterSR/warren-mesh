@@ -165,14 +165,14 @@ func sendDontWait(fd int, p []byte) (int, error) {
 }
 
 // Close shuts the socket down both ways before closing it (unless it was
-// aborted, see Shutdown). That no longer
+// aborted, see shutdown). That no longer
 // wakes anything, since no call can block, but the descriptor is shared with
 // the plugin's copy of the open file description: closing Warren's descriptor
 // alone only drops one reference, and the connection would stay open for as
 // long as the plugin held its copy. The shutdown ends the channel itself, so
 // the far end sees it end when Warren says so.
 func (c *received) Close() error {
-	Shutdown(c)
+	shutdown(c)
 	return c.Conn.Close()
 }
 

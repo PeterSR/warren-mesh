@@ -210,7 +210,7 @@ func (r *Registry) serveStreams(l *local, w http.ResponseWriter, req *http.Reque
 		return
 	}
 	defer conn.CloseUnlessKept()
-	cc, err := upgrade.AcceptConn(w, req, "warren-stream", nil)
+	cc, err := upgrade.Accept(w, req, "warren-stream", nil)
 	if err != nil {
 		return
 	}

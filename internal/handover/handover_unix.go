@@ -193,7 +193,7 @@ func closeAll(fds []int) {
 	}
 }
 
-// Shutdown shuts c's socket down both ways. The socket's open file
+// shutdown shuts c's socket down both ways. The socket's open file
 // description may be shared with a copy the sender kept, so closing one
 // descriptor alone does not end the connection; this does. It does nothing
 // to a connection that is not a socket of its own. A socket that was aborted
@@ -201,7 +201,7 @@ func closeAll(fds []int) {
 // be read by the far side as a goodbye. (On Linux the abort resets at once, with
 // connect to AF_UNSPEC, even while the plugin's copy is open; elsewhere it is
 // the last close of the open file description that resets the connection.)
-func Shutdown(c net.Conn) {
+func shutdown(c net.Conn) {
 	rc, ok := socketOf(c)
 	if !ok {
 		return

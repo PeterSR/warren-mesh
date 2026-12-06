@@ -19,6 +19,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/h2c"
 	"github.com/warren-mesh/warren-mesh/internal/httpx"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 )
 
@@ -177,7 +178,7 @@ func (h *Hub) sockMuxConfigured(ctx context.Context, component string, timeout t
 		hdr.Set("X-Warren-Node", h.Node)
 		hdr.Set("X-Warren-Node-Key", h.NodeKey)
 		h.mu.Unlock()
-		c, err := upgrade.Accept(w, r, "h2c-warren", hdr)
+		c, err := upgrade.Accept(w, r, "h2c-warren", func(*own.Conn) http.Header { return hdr })
 		if err != nil {
 			return
 		}

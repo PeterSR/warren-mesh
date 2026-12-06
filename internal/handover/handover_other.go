@@ -15,6 +15,3 @@ func Send(uc, c net.Conn) error { return ErrUnsupported }
 
 // Receive takes nothing on this platform.
 func Receive(uc net.Conn, deadline time.Time) (net.Conn, error) { return nil, ErrUnsupported }
-
-// Shutdown does nothing on this platform.
-func Shutdown(c net.Conn) {}

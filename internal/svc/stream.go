@@ -489,7 +489,7 @@ func (r *Registry) deliver(ctx context.Context, l *local, spec Spec, from, key, 
 	req.Header.Set(HeaderProtocol, proto)
 	req.Header.Set(HeaderStream, sid)
 	err = c.Step(ctx, 10*time.Second, func() error {
-		_, err := upgrade.DialConn(c, req, "warren-stream")
+		_, err := upgrade.Dial(c, req, "warren-stream")
 		return err
 	})
 	if err != nil {

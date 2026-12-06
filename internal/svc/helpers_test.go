@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/link"
@@ -193,7 +195,9 @@ func serveInRaw(t testing.TB, n *tnode, id string, h func(in inbound, raw, c net
 					return
 				}
 				fmt.Fprint(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n")
-				h(inbound{req.Header.Get(HeaderFrom), req.Header.Get(HeaderTo), req.Header.Get(HeaderProtocol), req.Header.Get(HeaderStream), req.Header.Get(HeaderCallerKey), req.Header.Get(HeaderVerified)}, c, upgrade.Wrap(c, br))
+				oc := own.Wrap(c) // own:ok a test server hands the connection to its handler
+				oc.Unread(br)
+				h(inbound{req.Header.Get(HeaderFrom), req.Header.Get(HeaderTo), req.Header.Get(HeaderProtocol), req.Header.Get(HeaderStream), req.Header.Get(HeaderCallerKey), req.Header.Get(HeaderVerified)}, c, oc)
 			}()
 		}
 	}()
@@ -220,12 +224,12 @@ func openStream(sock, to, proto string) (net.Conn, error) {
 	req, _ := http.NewRequest("POST", "http://warren/v1/service/streams", nil)
 	req.Header.Set(HeaderTo, to)
 	req.Header.Set(HeaderProtocol, proto)
-	sc, _, err := upgrade.Dial(c, req, "warren-stream")
-	if err != nil {
-		c.Close()
+	oc := own.Wrap(c) // own:ok a test client owns the connection it dialed
+	if _, err := upgrade.Dial(oc, req, "warren-stream"); err != nil {
+		oc.Close()
 		return nil, err
 	}
-	return sc, nil
+	return oc, nil
 }
 
 // roundTrip sends msg, half-closes, and reads the answer to EOF.
@@ -236,7 +240,7 @@ func roundTrip(t testing.TB, c net.Conn, msg string) string {
 	if _, err := c.Write([]byte(msg)); err != nil {
 		t.Fatal(err)
 	}
-	if err := upgrade.CloseWrite(c); err != nil {
+	if err := closeWrite(c); err != nil {
 		t.Fatal(err)
 	}
 	b, err := io.ReadAll(c)
@@ -264,7 +268,15 @@ func httpGetJSON(t testing.TB, sock, path string, v any) int {
 
 func bufioReader(r io.Reader) *bufio.Reader { return bufio.NewReader(r) }
 
-func closeWrite(c net.Conn) error { return upgrade.CloseWrite(c) }
+// closeWrite half-closes c, or closes it when it cannot half close.
+func closeWrite(c net.Conn) error {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		if err := cw.CloseWrite(); !errors.Is(err, errors.ErrUnsupported) {
+			return err
+		}
+	}
+	return c.Close()
+}
 
 func rules(addresses ...string) selector.PeerRules {
 	out := make(selector.PeerRules, 0, len(addresses))

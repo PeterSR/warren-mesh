@@ -13,6 +13,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/conntest"
 	"github.com/warren-mesh/warren-mesh/internal/h2c"
+	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )
 
@@ -132,7 +133,7 @@ func TestServeStopsOnCancelWhileThePollIsHeld(t *testing.T) {
 		if _, err := c.Write([]byte(switching)); err != nil {
 			return
 		}
-		_ = h2c.ServeConn(hubCtx, c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = h2c.ServeConn(hubCtx, own.Wrap(c), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case polled <- struct{}{}:
 			default:

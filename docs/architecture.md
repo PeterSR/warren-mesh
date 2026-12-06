@@ -813,7 +813,7 @@ too); the map is `scripts/layerlint/layers.txt`.
 
 | Layer | What goes here | May import |
 |---|---|---|
-| lib | Code that works unchanged in another project and names nothing of Warren: `internal/fsutil`, `h2c`, `hlc`, `semver`, `termsafe`, `upgrade`, and the test helpers `testwait`, `testproc`, `openapitest`. | lib |
+| lib | Code that works unchanged in another project and names nothing of Warren: `internal/fsutil`, `own` (a network connection with one owner), `httpx` (serving on `own` connections), `h2c`, `hlc`, `semver`, `termsafe`, `upgrade`, and the test helpers `testwait`, `testproc`, `openapitest`, `conntest` (the connection conformance suite and leak check). | lib |
 | framework | Mechanisms and engines with no Warren nouns (process observation, loops, change sources). Declared in the layers file; `internal/procobs` (process observation) is the first. | lib, framework |
 | vocabulary | Names Warren's nouns, holds no long-lived runtime state and opens no sockets: `object`, `grammar`, `nodekey`, `member`, `apierr`, `invite`, `burrowproof`, `seal`, `platform`, and the SDK's contract packages (`sdk`, `sdk/selector`, `sdk/version`, `sdk/store`, `sdk/fetch`, `sdk/link`, `sdk/admission`, `sdk/client`). | lib, framework, vocabulary |
 | engine | A Warren subsystem with state and I/O: `store`, `receive`, `peer`, `mesh`, `svc`, `artifact`, `bundle`, `preset`, `admission`, `linkapi`, `supapi`, `sdk/supervisor` and its `process` backend, `sdk/link/bootstrap`, `sdk/link/tcplink`. | everything below |

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/httpx"
@@ -30,14 +29,10 @@ func protocols() *http.Protocols {
 
 // ServeConn serves h on one connection until it closes or ctx ends. It takes
 // c over: c is closed by the time it returns, so no request is served after
-// that. A c that is already an *own.Conn is used as it is.
-func ServeConn(ctx context.Context, c net.Conn, h http.Handler) error {
-	oc, ok := c.(*own.Conn)
-	if !ok {
-		oc = own.Wrap(c) // own:ok ServeConn consumes the connection it is given, as documented
-	}
+// that.
+func ServeConn(ctx context.Context, c *own.Conn, h http.Handler) error {
 	srv := &http.Server{Handler: h, Protocols: protocols(), HTTP2: config()}
-	return httpx.ServeOne(ctx, srv, oc)
+	return httpx.ServeOne(ctx, srv, c)
 }
 
 // dialError marks a failure to get a connection at all: nothing was sent.
@@ -81,7 +76,7 @@ func Client(dial func(ctx context.Context) (net.Conn, error)) *http.Client {
 // connection waited out its own deadline (a directory long poll hung for its
 // 45 s timeout) and its dial goroutine then blocked for good, one leaked
 // goroutine per dial.
-func ConnClient(c net.Conn) *http.Client {
+func ConnClient(c *own.Conn) *http.Client {
 	client, _ := ConnClientGone(c)
 	return client
 }
@@ -90,10 +85,15 @@ func ConnClient(c net.Conn) *http.Client {
 // transport has closed the connection: it broke, a ping went unanswered, or
 // the other end closed it. The holder of a channel built on the connection
 // closes it there, as the client can never serve another request.
-func ConnClientGone(c net.Conn) (*http.Client, <-chan struct{}) {
+//
+// The client does not take c over: it hands the transport c itself, so the
+// transport and c's owner close the same connection, and gone closes (from an
+// OnClose hook) whichever of them does it first.
+func ConnClientGone(c *own.Conn) (*http.Client, <-chan struct{}) {
 	ch := make(chan net.Conn, 1)
 	gone := make(chan struct{})
-	ch <- &goneConn{Conn: c, gone: gone}
+	c.OnClose(func() { close(gone) })
+	ch <- c
 	return Client(func(ctx context.Context) (net.Conn, error) {
 		select {
 		case c := <-ch:
@@ -106,18 +106,4 @@ func ConnClientGone(c net.Conn) (*http.Client, <-chan struct{}) {
 		}
 		return nil, errors.New("h2c: connection already used")
 	}), gone
-}
-
-// goneConn closes gone when the transport closes its connection, which it
-// does once the connection breaks or the other end closes it.
-type goneConn struct {
-	net.Conn
-	gone chan struct{}
-	once sync.Once
-}
-
-func (c *goneConn) Close() error {
-	err := c.Conn.Close()
-	c.once.Do(func() { close(c.gone) })
-	return err
 }

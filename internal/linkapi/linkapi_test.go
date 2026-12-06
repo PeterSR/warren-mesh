@@ -176,7 +176,7 @@ func TestDialFailureAndRoundTrip(t *testing.T) {
 		t.Fatalf("%q %v", buf, err)
 	}
 	// Half close passes through: the echo ends, we see EOF.
-	upgrade.CloseWrite(c)
+	_ = c.CloseWrite()
 	if _, err := c.Read(buf); err != io.EOF {
 		t.Fatalf("want EOF, got %v", err)
 	}
@@ -216,9 +216,10 @@ func TestUnprovenLimit(t *testing.T) {
 		if err != nil {
 			return 0, err
 		}
-		r.keep(c)
+		oc := own.Wrap(c)
+		r.keep(oc)
 		req, _ := http.NewRequest("POST", "http://warren/v1/link/channels", nil)
-		_, _, err = upgrade.Dial(c, req, "warren-channel")
+		_, err = upgrade.Dial(oc, req, "warren-channel")
 		var e *upgrade.Error
 		if errors.As(err, &e) {
 			return e.Status, nil
@@ -242,10 +243,11 @@ func (r *rig) channelFrom(address string) int {
 	if err != nil {
 		return 0
 	}
-	r.keep(c)
+	oc := own.Wrap(c)
+	r.keep(oc)
 	req, _ := http.NewRequest("POST", "http://warren/v1/link/channels", nil)
 	req.Header.Set("X-Warren-Link-Address", address)
-	_, _, err = upgrade.Dial(c, req, "warren-channel")
+	_, err = upgrade.Dial(oc, req, "warren-channel")
 	var e *upgrade.Error
 	if errors.As(err, &e) {
 		return e.Status
@@ -602,7 +604,7 @@ func TestDialWithAPluginThatCopies(t *testing.T) {
 					return
 				}
 				io.WriteString(wc, "HTTP/1.1 200 OK\r\n\r\n")
-				upgrade.Pipe(wc, nc)
+				own.Pipe(context.Background(), own.Wrap(wc), own.Wrap(nc))
 			}()
 		}
 	}()

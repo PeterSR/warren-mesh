@@ -178,7 +178,7 @@ func (n *Node) OpenStream(ctx context.Context, link Link, address, expected stri
 	// The other end may wait for its service: the open has 60 s, or ctx's
 	// deadline if that is sooner. Cancelling ctx aborts the wait.
 	if err := c.Step(ctx, 60*time.Second, func() error {
-		_, err := upgrade.DialConn(c, req, StreamProtocol)
+		_, err := upgrade.Dial(c, req, StreamProtocol)
 		return err
 	}); err != nil {
 		return nil, err

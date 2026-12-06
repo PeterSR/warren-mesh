@@ -252,7 +252,7 @@ func warrenSide(t *testing.T, confirm bool, steps func(c net.Conn) error) (sock 
 		if confirm {
 			extra = confirmAll
 		}
-		c, err := upgrade.AcceptConn(w, r, "warren-channel", extra)
+		c, err := upgrade.Accept(w, r, "warren-channel", extra)
 		if err != nil {
 			result <- err
 			return

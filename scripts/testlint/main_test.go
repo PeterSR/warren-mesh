@@ -545,6 +545,11 @@ func TestBaselineSince(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
+	// Every rule that had a baseline is retired. A rule that starts from a
+	// baseline is how the next one will arrive, so the test makes embed one for
+	// its duration, as a stand-in.
+	baselinedRules["embed"] = true
+	t.Cleanup(func() { delete(baselinedRules, "embed") })
 	root := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
@@ -610,9 +615,9 @@ func TestBaselineSince(t *testing.T) {
 	}
 	git("reset", "-q", "--hard", "base")
 	write(t, root, baselineFile, "testgo a/x_test.go TestX 2\ntestgo a/y_test.go TestY 1\ntestgo a/w_test.go TestW 1\n")
-	// A trailer for another rule, or for the same rule at other sites, waives nothing.
+	// A trailer for the same rule at other sites waives nothing (one for a rule
+	// with no baseline is refused, below).
 	for _, trailer := range []string{
-		"lint-baseline: embed a/w_test.go:TestW",
 		"lint-baseline: testgo a/w_test.go:TestOther",
 		"lint-baseline: testgo a/other_test.go:TestW",
 	} {
@@ -797,15 +802,17 @@ func TestConnectionRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := formatBaseline(found)
 	// afterfunc has no baseline any more: its one finding is always reported,
 	// and no rule reports anything the list below and this one do not name.
 	after, fsutilFindings := 0, 0
 	deadlines := map[string]int{}
+	embeds := map[string]int{}
 	for _, f := range found {
 		switch {
 		case f.rule == "deadline":
 			deadlines[f.fn]++
+		case f.rule == "embed":
+			embeds[f.fn]++
 		case f.rule == "afterfunc":
 			after++
 			if f.fn != "afterFuncs" {
@@ -832,18 +839,10 @@ func TestConnectionRules(t *testing.T) {
 	if !reflect.DeepEqual(deadlines, wantDeadlines) {
 		t.Fatalf("deadline findings %v, want %v", deadlines, wantDeadlines)
 	}
-	want := "embed internal/x/x.go - 1\n" +
-		"embed internal/x/x.go Aliased 1\n" +
-		"embed internal/x/x.go Embeds 1\n" +
-		"embed internal/x/x.go OwnEmbeds 1\n" +
-		"embed internal/x/x.go OwnValue 1\n" +
-		"embed internal/x/x.go Pointer 1\n" +
-		"embed internal/x/x.go Tcp 1\n" +
-		"embed internal/x/x.go Tls 1\n" +
-		"embed internal/x/x.go ViaIface 1\n" +
-		"embed internal/x/x.go ViaNested 1\n"
-	if got != want {
-		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	// embed has no baseline either: every finding is reported.
+	wantEmbeds := map[string]int{"-": 1, "Aliased": 1, "Embeds": 1, "OwnEmbeds": 1, "OwnValue": 1, "Pointer": 1, "Tcp": 1, "Tls": 1, "ViaIface": 1, "ViaNested": 1}
+	if !reflect.DeepEqual(embeds, wantEmbeds) {
+		t.Fatalf("embed findings %v, want %v", embeds, wantEmbeds)
 	}
 }
 
