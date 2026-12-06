@@ -390,11 +390,12 @@ func TestReportKeepsEveryInstance(t *testing.T) {
 	base := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
 	// A running instance that says neither Current nor Since, among many
 	// stopped ones with a Since, and 40 ended ones (Warren was away).
-	report := []supervisor.Status{{ID: "web", Instance: "i100", Launch: supervisor.Nonce(), State: supervisor.StateRunning, Spec: specD1}}
+	var report []supervisor.Status
 	for i := 1; i <= 40; i++ {
 		report = append(report, supervisor.Status{ID: "web", Instance: fmt.Sprintf("i%d", i), Launch: supervisor.Nonce(), State: supervisor.StateStopped, Since: base.Add(time.Duration(i) * time.Second)})
 		report = append(report, supervisor.Status{ID: "web", Instance: fmt.Sprintf("i%d", 1000+i), Launch: supervisor.Nonce(), State: supervisor.StateEnded})
 	}
+	report = append(report, supervisor.Status{ID: "web", Instance: "i100", Launch: supervisor.Nonce(), State: supervisor.StateRunning, Spec: specD1})
 	r.pass(0, 100*time.Millisecond, report...)
 	if len(got) != len(report) {
 		t.Fatalf("Warren was told of %d of %d entries", len(got), len(report))
