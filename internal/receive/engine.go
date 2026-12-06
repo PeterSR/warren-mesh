@@ -637,7 +637,8 @@ func (e *Engine) SetShrunkNote(f func(name string, was int)) {
 
 // warrenStatus says whether o is a Status of Warren's own, by its name: the
 // reserved prefixes are the names Warren builds itself (program, node,
-// rollout, distribution, guard, refused and the like). A program's Status
+// rollout, distribution, refused and the like; the lockout guard is
+// node.lockout-guard, under node). A program's Status
 // (x.<program>...) is never one, whoever signs it again, so it is published
 // as written or refused, never rewritten.
 func warrenStatus(o object.Object) bool {

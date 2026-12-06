@@ -408,15 +408,15 @@ type Status struct {
 	Error string `json:"error,omitempty"`
 }
 
-// StatusReport is the body of PUT /v1/supervisor/status: every instance
-// the supervisor launched that has not ended, the ended ones Warren has not
-// yet accepted, and an entry without an instance for a program that has
-// none.
 // MaxReportEntries is the most entries Warren accepts in one report; it
 // refuses a longer one. The SDK sends the live entries and as many ended ones
 // as fit, and the rest in later reports.
 const MaxReportEntries = 4096
 
+// StatusReport is the body of PUT /v1/supervisor/status: every instance
+// the supervisor launched that has not ended, the ended ones Warren has not
+// yet accepted, and an entry without an instance for a program that has
+// none.
 type StatusReport struct {
 	Instances []Status `json:"instances"`
 }

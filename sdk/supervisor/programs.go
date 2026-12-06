@@ -425,13 +425,12 @@ func (p *programs) endedStatus(name string, s *programState) []Status {
 	return out
 }
 
-// accepted forgets the ended instances of a report Warren has accepted.
 // putWarnEvery is the least time between two logs of a refused report.
 const putWarnEvery = time.Minute
 
-// warnRefusedReport logs a status report Warren did not take, at most once
-// per putWarnEvery: the loop tries again every pass, and a log line each time
-// would hide everything else.
+// warnRefusedReport logs a status report that failed to send, whether Warren
+// refused it or the connection failed, at most once per putWarnEvery: the loop
+// tries again every pass, and a log line each time would hide everything else.
 func (p *programs) warnRefusedReport(err error) {
 	now := p.cfg.Now()
 	if !p.putWarned.IsZero() && now.Sub(p.putWarned) < putWarnEvery {
@@ -469,6 +468,7 @@ func batchReport(report StatusReport) StatusReport {
 	return StatusReport{Instances: out}
 }
 
+// accepted forgets the ended instances of a report Warren has accepted.
 func (p *programs) accepted(report StatusReport) error {
 	changed := false
 	for _, st := range report.Instances {
