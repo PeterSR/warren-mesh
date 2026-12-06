@@ -72,6 +72,47 @@ type ProgramStatus struct {
 	observed  bool
 }
 
+// maxPublishedInstances bounds the instances a program's Status lists. It
+// bounds only what is published: Warren tracks every instance a supervisor
+// reports (live ones for secret rotation, ended ones to clean up).
+const maxPublishedInstances = 32
+
+// publishedInstances is the instances a program's Status lists, at most
+// maxPublishedInstances, in name order, and how many it left out. The ones
+// that are live (starting, running, stopping) come first, then the current
+// one, then the newest, so what is dropped never depends on Current or Since
+// being set.
+func publishedInstances(all []supervisor.Status) ([]supervisor.Status, int) {
+	live := func(st supervisor.Status) bool {
+		return st.State == supervisor.StateStarting || st.State == supervisor.StateRunning || st.State == supervisor.StateStopping
+	}
+	omitted := 0
+	if len(all) > maxPublishedInstances {
+		slices.SortStableFunc(all, func(a, b supervisor.Status) int {
+			switch {
+			case live(a) != live(b):
+				if live(a) {
+					return -1
+				}
+				return 1
+			case a.Current != b.Current:
+				if a.Current {
+					return -1
+				}
+				return 1
+			}
+			if c := b.Since.Compare(a.Since); c != 0 {
+				return c
+			}
+			return strings.Compare(a.Instance, b.Instance)
+		})
+		omitted = len(all) - maxPublishedInstances
+		all = all[:maxPublishedInstances]
+	}
+	slices.SortFunc(all, func(a, b supervisor.Status) int { return strings.Compare(a.Instance, b.Instance) })
+	return all, omitted
+}
+
 // formatSince is how a program's start shows in its status. It keeps the
 // fraction of a second: health checks measure how long a program has run
 // from it, and a whole-second value would count up to a second that never
@@ -208,19 +249,18 @@ func (d *Daemon) Programs() []ProgramStatus {
 	instances, observed := d.sup.Report()
 	st := supapi.Representatives(instances)
 	sup := d.sup.Supervisor()
-	omitted := d.sup.Omitted()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := []ProgramStatus{}
 	for _, p := range d.programs {
-		ps := ProgramStatus{Name: p.Name, Enabled: p.Enabled, External: p.External, Roles: p.Roles, Instances: []supervisor.Status{}, InstancesOmitted: omitted[p.Name]}
+		ps := ProgramStatus{Name: p.Name, Enabled: p.Enabled, External: p.External, Roles: p.Roles, Instances: []supervisor.Status{}}
 		for _, instance := range instances {
 			if instance.ID == p.Name && instance.Instance != "" {
 				instance.Launch = ""
 				ps.Instances = append(ps.Instances, instance)
 			}
 		}
-		slices.SortFunc(ps.Instances, func(a, b supervisor.Status) int { return strings.Compare(a.Instance, b.Instance) })
+		ps.Instances, ps.InstancesOmitted = publishedInstances(ps.Instances)
 		s, reported := st[p.Name]
 		switch {
 		case p.Name == "warren" && d.managed != nil:

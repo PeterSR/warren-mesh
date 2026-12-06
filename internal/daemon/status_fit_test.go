@@ -5,8 +5,11 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
@@ -100,5 +103,61 @@ func TestSummaryBoundsPolicyRulesBySize(t *testing.T) {
 	}
 	if size > maxSummaryPolicyBytes || len(got.Accept) == 0 || len(got.Accept) == len(rules) || got.AcceptMore != len(rules)-len(got.Accept) {
 		t.Fatalf("%d rules of %d bytes kept, %d omitted", len(got.Accept), size, got.AcceptMore)
+	}
+}
+
+// Ended instances Warren was told of while it was away are all cleaned up,
+// and every live instance stays known to it (for secret rotations), however
+// many there are: only the published list is bounded.
+func TestManyInstancesAreAllTrackedAndOnlyThePublishedListIsBounded(t *testing.T) {
+	root := tmp(t)
+	d := start(t, root)
+	apply(t, d, prog("web", "/bin/true"))
+	dir := filepath.Join(root, "r", "programs", "web")
+	var report []supervisor.Status
+	for i := 1; i <= 40; i++ {
+		name := fmt.Sprintf("i%d", i)
+		f := filepath.Join(dir, name, "secrets", "db", "password")
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil || os.WriteFile(f, []byte("x"), 0o600) != nil {
+			t.Fatal(err)
+		}
+		report = append(report, supervisor.Status{ID: "web", Instance: name, Launch: supervisor.Nonce(), State: supervisor.StateEnded})
+	}
+	// 40 live instances, none says Current or Since.
+	for i := 101; i <= 140; i++ {
+		report = append(report, supervisor.Status{ID: "web", Instance: fmt.Sprintf("i%d", i), Launch: supervisor.Nonce(), State: supervisor.StateRunning})
+	}
+	d.instanceStatus(report)
+	for i := 1; i <= 40; i++ {
+		if exists(filepath.Join(dir, fmt.Sprintf("i%d", i))) {
+			t.Fatalf("the directory of ended instance i%d was kept", i)
+		}
+	}
+	d.instanceMu.Lock()
+	live := len(d.instanceLive["web"])
+	d.instanceMu.Unlock()
+	if live != 40 {
+		t.Fatalf("%d live instances are known, want 40", live)
+	}
+}
+
+func TestPublishedInstancesAreBoundedLiveFirst(t *testing.T) {
+	base := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	var all []supervisor.Status
+	for i := 1; i <= 40; i++ {
+		all = append(all, supervisor.Status{ID: "web", Instance: fmt.Sprintf("i%d", i), State: supervisor.StateStopped, Since: base.Add(time.Duration(i) * time.Second)})
+	}
+	// A running instance that says neither Current nor Since is listed.
+	all = append(all, supervisor.Status{ID: "web", Instance: "i100", State: supervisor.StateRunning})
+	got, omitted := publishedInstances(all)
+	listed := map[string]bool{}
+	for _, st := range got {
+		listed[st.Instance] = true
+	}
+	if len(got) != maxPublishedInstances || omitted != 41-maxPublishedInstances || !listed["i100"] || !listed["i40"] || listed["i1"] {
+		t.Fatalf("%d listed, %d omitted, running %v, newest %v, oldest %v", len(got), omitted, listed["i100"], listed["i40"], listed["i1"])
+	}
+	if few, none := publishedInstances(all[:3]); len(few) != 3 || none != 0 {
+		t.Fatalf("a short list was changed: %d, %d", len(few), none)
 	}
 }

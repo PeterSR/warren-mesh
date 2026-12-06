@@ -33,7 +33,9 @@ type observeRig struct {
 	token string
 }
 
-func newObserveRig(t *testing.T) *observeRig {
+func newObserveRig(t *testing.T) *observeRig { return newObserveRigWith(t, nil) }
+
+func newObserveRigWith(t *testing.T, onStatus func([]supervisor.Status)) *observeRig {
 	t.Helper()
 	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "s.sock"))
 	if err != nil {
@@ -41,7 +43,7 @@ func newObserveRig(t *testing.T) *observeRig {
 	}
 	token := supervisor.Nonce()
 	clock := &fakeClock{t: time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)}
-	s := New(Config{Mesh: "mesh", Token: token, Launch: supervisor.Nonce(), Now: clock.now})
+	s := New(Config{Mesh: "mesh", Token: token, Launch: supervisor.Nonce(), Now: clock.now, OnStatus: onStatus})
 	s.SetDesired(nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -379,38 +381,49 @@ func TestInstanceSignalAndSpecAreBounded(t *testing.T) {
 	}
 }
 
-func TestInstancesPerProgramAreCapped(t *testing.T) {
-	r := newObserveRig(t)
+// Nothing in an accepted report is dropped: Warren tracks every live
+// instance and cleans up every ended one, so it must see all of them, however
+// many there are and whatever Current and Since say.
+func TestReportKeepsEveryInstance(t *testing.T) {
+	var got []supervisor.Status
+	r := newObserveRigWith(t, func(st []supervisor.Status) { got = st })
 	base := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
-	var report []supervisor.Status
-	const n = MaxInstances + 8
-	for i := 0; i < n; i++ {
-		st := run(100+i, base.Add(time.Duration(i)*time.Second), "")
-		st.Instance, st.Current, st.State = fmt.Sprintf("i%d", i+1), false, supervisor.StateStopped
-		report = append(report, st)
+	// A running instance that says neither Current nor Since, among many
+	// stopped ones with a Since, and 40 ended ones (Warren was away).
+	report := []supervisor.Status{{ID: "web", Instance: "i100", Launch: supervisor.Nonce(), State: supervisor.StateRunning, Spec: specD1}}
+	for i := 1; i <= 40; i++ {
+		report = append(report, supervisor.Status{ID: "web", Instance: fmt.Sprintf("i%d", i), Launch: supervisor.Nonce(), State: supervisor.StateStopped, Since: base.Add(time.Duration(i) * time.Second)})
+		report = append(report, supervisor.Status{ID: "web", Instance: fmt.Sprintf("i%d", 1000+i), Launch: supervisor.Nonce(), State: supervisor.StateEnded})
 	}
-	// The oldest is the current one: it stays.
-	report[0].Current, report[0].State = true, supervisor.StateRunning
-	other := run(9, base, "")
-	other.ID = "db"
-	report = append(report, other)
 	r.pass(0, 100*time.Millisecond, report...)
-	got := map[string]bool{}
-	web := 0
-	for _, st := range r.s.Instances() {
-		if st.ID == "web" {
-			web++
-			got[st.Instance] = true
-		}
+	if len(got) != len(report) {
+		t.Fatalf("Warren was told of %d of %d entries", len(got), len(report))
 	}
-	if web != MaxInstances || !got["i1"] || !got[fmt.Sprintf("i%d", n)] || got["i2"] {
-		t.Fatalf("%d web instances kept, current %v, newest %v, an old one %v", web, got["i1"], got[fmt.Sprintf("i%d", n)], got["i2"])
+	if n := len(r.s.Instances()); n != 41 {
+		t.Fatalf("%d instances that have not ended, want 41", n)
 	}
-	if o := r.s.Omitted(); o["web"] != 8 || len(o) != 1 {
-		t.Fatalf("omitted %v", o)
+	if rep := r.s.Status()["web"]; rep.Instance != "i100" {
+		t.Fatalf("the program is represented by %s, not by its running instance", rep.Instance)
 	}
-	if len(r.s.Instances()) != MaxInstances+1 {
-		t.Fatalf("another program lost entries: %d", len(r.s.Instances()))
+}
+
+func TestReportOverTheEntryLimitIsRefused(t *testing.T) {
+	r := newObserveRig(t)
+	var report []supervisor.Status
+	for i := 0; i <= MaxReportEntries; i++ {
+		report = append(report, supervisor.Status{ID: fmt.Sprintf("p%d", i), State: supervisor.StateStopped})
+	}
+	if validStatus(report) || !validStatus(report[:MaxReportEntries]) {
+		t.Fatal("the entry limit is not the bound of a valid report")
+	}
+	if err := r.c.Do(r.ctx, http.MethodPut, "status", supervisor.StatusReport{Instances: report}, nil); err == nil {
+		t.Fatal("an over-long report was accepted")
+	}
+}
+
+func TestShortTextWithInvalidBytesIsSanitized(t *testing.T) {
+	if got := cutText("a\xffb"); got != "a\uFFFDb" {
+		t.Fatalf("%q", got)
 	}
 }
 

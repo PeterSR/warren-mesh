@@ -636,7 +636,7 @@ func (e *Engine) SetShrunkNote(f func(name string, was int)) {
 }
 
 func (e *Engine) publishAs(o object.Object, deleted bool, principal string) (*object.Version, error) {
-	if o.Kind == object.KindStatus && !deleted && o.Metadata.Scope == e.Self() {
+	if o.Kind == object.KindStatus && !deleted && o.Metadata.Scope == e.Self() && principal == e.Self() {
 		if fitted, was := object.FitStatus(o); was > 0 {
 			o = fitted
 			if e.onShrunk != nil {

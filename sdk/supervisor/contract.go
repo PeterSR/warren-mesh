@@ -502,8 +502,8 @@ var ErrImageMismatch = errors.New("executable hash mismatch")
 // UnverifiableReason is the reason a program's process at path was ended
 // because its executable could not be checked.
 func UnverifiableReason(path string) string {
-	return path + " made its process unreadable to Warren (it is not dumpable: it called prctl(PR_SET_DUMPABLE, 0), " +
-		"or is a setuid or file-capability binary), so Warren cannot confirm that it runs the executable it checked by hash"
+	return "the program made its process unreadable to Warren (it is not dumpable: it called prctl(PR_SET_DUMPABLE, 0), " +
+		"or is a setuid or file-capability binary), so Warren cannot confirm that it runs the executable it checked by hash: " + path
 }
 
 // ErrUnverifiable is wrapped by a Backend's Inspect error for a launch's own

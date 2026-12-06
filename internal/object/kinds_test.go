@@ -878,3 +878,62 @@ func TestFitStatusShrinksInOrder(t *testing.T) {
 		t.Fatalf("%v %q", err, three.State)
 	}
 }
+
+func TestFitStatusAddsToAnOmittedCount(t *testing.T) {
+	links := make([]map[string]any, 250)
+	for i := range links {
+		links[i] = map[string]any{"name": "l", "address": strings.Repeat("a", 1200)}
+	}
+	raw, _ := json.Marshal(map[string]any{"state": "running", "links": links, "linksOmitted": 50})
+	o, was := FitStatus(Object{APIVersion: GroupWarren, Kind: KindStatus, Metadata: Metadata{Scope: "s", Name: "node.summary"}, Body: raw})
+	var b struct {
+		Links   []any `json:"links"`
+		Omitted int   `json:"linksOmitted"`
+	}
+	if err := json.Unmarshal(o.Body, &b); was == 0 || err != nil || len(b.Links) != shrunkListLen || b.Omitted != 50+250-shrunkListLen {
+		t.Fatalf("%v: %d links, %d omitted", err, len(b.Links), b.Omitted)
+	}
+}
+
+// Every step ends in a body that checks as a Status; one that does not falls
+// through to the next, and the size is the one signing encodes.
+func TestFitStatusResultAlwaysChecks(t *testing.T) {
+	check := func(name string, o Object) {
+		t.Helper()
+		var b StatusBody
+		if err := json.Unmarshal(o.Body, &b); err != nil || checkStatus(&o, &b) != nil || signedSize(o.Body) > StatusBodyBudget {
+			t.Fatalf("%s: %q does not check (%v)", name, o.Body[:min(len(o.Body), 80)], err)
+		}
+	}
+	st := func(raw []byte) Object {
+		return Object{APIVersion: GroupWarren, Kind: KindStatus, Metadata: Metadata{Scope: "s", Name: "program.web"}, Body: raw}
+	}
+	inst := make([]map[string]any, 100)
+	for i := range inst {
+		inst[i] = map[string]any{"instance": "i", "state": "running", "current": i == 0, "error": strings.Repeat("e", 3000)}
+	}
+	raw, _ := json.Marshal(map[string]any{"state": "running", "since": strings.Repeat("9", 100), "instances": inst})
+	o, _ := FitStatus(st(raw))
+	check("long since", o)
+	o, _ = FitStatus(st([]byte(`"` + strings.Repeat("z", 200<<10) + `"`)))
+	check("not an object", o)
+	// Step 1 keeps the current mark.
+	raw, _ = json.Marshal(map[string]any{"state": "running", "instances": inst})
+	o, _ = FitStatus(st(raw))
+	var kept struct {
+		Instances []map[string]any `json:"instances"`
+	}
+	if json.Unmarshal(o.Body, &kept); len(kept.Instances) != 100 || kept.Instances[0]["current"] != true {
+		t.Fatalf("the current mark was dropped: %v", kept.Instances[0])
+	}
+	// Raw '<' is six bytes once signing escapes it.
+	raw = []byte(`{"state":"running","x":"` + strings.Repeat("<", 100<<10) + `"}`)
+	if len(raw) > StatusBodyBudget {
+		t.Fatal("the probe is over the budget as written")
+	}
+	o, was := FitStatus(st(raw))
+	check("escaped", o)
+	if was == 0 {
+		t.Fatal("a body that signs over the limit was left as it was")
+	}
+}

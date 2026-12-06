@@ -1034,35 +1034,43 @@ const MaxStatusDetail = 4096
 // It is well under MaxPayload, which also holds the object's metadata.
 const StatusBodyBudget = MaxPayload / 4 * 3
 
-// FitStatus is the last guard before Warren signs a Status of its own. If the
-// encoded body is over StatusBodyBudget it is shrunk, in this order, until it
-// fits:
+// FitStatus is the last guard before Warren signs a Status of its own (never
+// one a program wrote: that is published as written or refused). If the body,
+// as signing encodes it, is over StatusBodyBudget it is shrunk, in this order,
+// until it fits and still checks as a Status:
 //
 //  1. every instance entry loses its detail (error, exit, spec, problem) and
-//     keeps only its identity, state and restart count; the count of
-//     instances stays;
+//     keeps only its identity, state, current mark and restart count; the
+//     count of instances stays;
 //  2. every list, at the top or one object down, is cut to shrunkListLen
-//     entries, and "<field>Omitted" says how many went;
+//     entries, and "<field>Omitted" says how many went (added to a count the
+//     body already has);
 //  3. only the state, since and subject are kept, with a short detail that
 //     says the Status was shrunk.
 //
-// The result is always signable and carries the true state, so a peer never
-// keeps seeing an old state because Warren could not sign a new one. It
-// returns the size the body was, or 0 when it fits and o is unchanged.
+// The result is always signable and carries the state it had, when that is a
+// valid one (a state that is empty or over 64 bytes becomes "unknown"), so a
+// peer never keeps seeing an old state because Warren could not sign a new
+// one. It returns the size the body was, or 0 when it fits and o is
+// unchanged.
 func FitStatus(o Object) (Object, int) {
-	if o.Kind != KindStatus || len(o.Body) <= StatusBodyBudget {
+	if o.Kind != KindStatus || signedSize(o.Body) <= StatusBodyBudget {
 		return o, 0
 	}
-	was := len(o.Body)
+	was := signedSize(o.Body)
+	fits := func(raw []byte) bool {
+		var b StatusBody
+		return signedSize(raw) <= StatusBodyBudget && json.Unmarshal(raw, &b) == nil && checkStatus(&o, &b) == nil
+	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(o.Body, &m) == nil {
 		shrinkInstances(m)
-		if raw, _ := json.Marshal(m); len(raw) <= StatusBodyBudget {
+		if raw, _ := json.Marshal(m); fits(raw) {
 			o.Body = raw
 			return o, was
 		}
 		cutLists(m, 1)
-		if raw, _ := json.Marshal(m); len(raw) <= StatusBodyBudget {
+		if raw, _ := json.Marshal(m); fits(raw) {
 			o.Body = raw
 			return o, was
 		}
@@ -1086,7 +1094,17 @@ func FitStatus(o Object) (Object, int) {
 // shrunkListLen is how many entries of a list a shrunk Status keeps.
 const shrunkListLen = 16
 
-var instanceKeep = map[string]bool{"program": true, "instance": true, "state": true, "launch": true, "restarts": true}
+var instanceKeep = map[string]bool{"program": true, "instance": true, "state": true, "launch": true, "restarts": true, "current": true}
+
+// signedSize is the size of a body as signing encodes it (compacted, with
+// HTML escaped), which is what the payload limit applies to.
+func signedSize(raw []byte) int {
+	enc, err := json.Marshal(json.RawMessage(raw))
+	if err != nil {
+		return len(raw)
+	}
+	return len(enc)
+}
 
 func shrinkInstances(m map[string]json.RawMessage) {
 	delete(m, "lastExit")
@@ -1109,7 +1127,12 @@ func cutLists(m map[string]json.RawMessage, depth int) {
 		var list []json.RawMessage
 		if json.Unmarshal(v, &list) == nil && len(list) > shrunkListLen {
 			m[k], _ = json.Marshal(list[:shrunkListLen])
-			m[k+"Omitted"], _ = json.Marshal(len(list) - shrunkListLen)
+			more := len(list) - shrunkListLen
+			var had int
+			if json.Unmarshal(m[k+"Omitted"], &had) == nil && had > 0 {
+				more += had
+			}
+			m[k+"Omitted"], _ = json.Marshal(more)
 			continue
 		}
 		var sub map[string]json.RawMessage

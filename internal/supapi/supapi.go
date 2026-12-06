@@ -38,9 +38,6 @@ type Server struct {
 	desired []supervisor.Program
 	ready   bool
 	status  []supervisor.Status
-	// omitted is, per program, how many of the newest report's instances
-	// were dropped for being over MaxInstances.
-	omitted map[string]int
 	// observed is what the server itself has seen of running instances,
 	// from the reports it received (see observe).
 	observed map[obsKey]*obs
@@ -222,12 +219,19 @@ func (s *Server) Status() map[string]supervisor.Status {
 	return Representatives(s.Instances())
 }
 
+func isLive(st supervisor.Status) bool {
+	return st.State == supervisor.StateStarting || st.State == supervisor.StateRunning || st.State == supervisor.StateStopping
+}
+
 // Representatives picks each program's entry from instances (see Status).
 func Representatives(instances []supervisor.Status) map[string]supervisor.Status {
 	out := map[string]supervisor.Status{}
 	for _, st := range instances {
 		old, exists := out[st.ID]
-		if !exists || st.Current || (!old.Current && st.Since.After(old.Since)) {
+		// A live instance represents the program over one that is not,
+		// whatever either says of Current or Since.
+		better := isLive(st) != isLive(old) && isLive(st) || isLive(st) == isLive(old) && st.Since.After(old.Since)
+		if !exists || st.Current || (!old.Current && better) {
 			out[st.ID] = st
 		}
 	}
@@ -343,8 +347,7 @@ func (s *Server) routes() *upgrade.Mux {
 			upgrade.WriteError(w, 400, "status", "invalid instance status")
 			return
 		}
-		var omitted map[string]int
-		req.Instances, omitted = boundStatus(req.Instances)
+		boundStatus(req.Instances)
 		conn, _ := r.Context().Value(connKey{}).(net.Conn)
 		s.mu.Lock()
 		// The clock is read under the lock so that reports are stamped in
@@ -365,7 +368,7 @@ func (s *Server) routes() *upgrade.Mux {
 		if _, ok := s.sessions[conn]; ok {
 			s.sessions[conn] = sess
 		}
-		s.status, s.omitted = req.Instances, omitted
+		s.status = req.Instances
 		s.observe(req.Instances, recv, lower)
 		s.mu.Unlock()
 		if s.cfg.OnStatus != nil {
@@ -439,26 +442,28 @@ const MaxStatusText = 512
 // MaxSignalText bounds an exit's signal, which is a name such as SIGKILL.
 const MaxSignalText = 32
 
-// MaxInstances bounds the instances Warren keeps per program. A supervisor
-// with more has the newest kept (the current one always) and the number it
-// dropped recorded (see Omitted).
-const MaxInstances = 32
+// MaxReportEntries bounds the entries of one report. A report over it is
+// refused (400), so the supervisor keeps what it holds and reports again:
+// nothing in a report that is accepted is ever dropped, because what Warren
+// tracks (live instances, ended ones to clean up) is judged from all of it.
+const MaxReportEntries = 4096
 
 const cutMarker = "..."
 
-// cutText is s cut to MaxStatusText on a character boundary with a marker.
+// cutText is s as valid UTF-8, cut to MaxStatusText on a character boundary
+// with a marker when it is longer. Invalid bytes become U+FFFD in every text.
 func cutText(s string) string {
-	if len(s) <= MaxStatusText || (len(s) <= MaxStatusText+len(cutMarker) && strings.HasSuffix(s, cutMarker)) {
-		return s
+	if len(s) > MaxStatusText && !(len(s) <= MaxStatusText+len(cutMarker) && strings.HasSuffix(s, cutMarker)) {
+		return object.CutUTF8(s, MaxStatusText-len(cutMarker)) + cutMarker
 	}
-	return object.CutUTF8(s, MaxStatusText-len(cutMarker)) + cutMarker
+	return object.CutUTF8(s, MaxStatusText+len(cutMarker))
 }
 
-// boundStatus cuts and drops what Warren cannot publish: texts over the
-// bound, a signal that is not a short name, a digest that is not a digest
-// (the entry then has no spec) and instances over MaxInstances per program.
-// It cuts rather than refuses, so one odd entry never hides the report.
-func boundStatus(status []supervisor.Status) ([]supervisor.Status, map[string]int) {
+// boundStatus cuts what Warren cannot publish: texts over the bound, a
+// signal that is not a short name, and a digest that is not a digest (the
+// entry then has no spec). It cuts rather than refuses, so one odd entry never
+// hides the report, and it drops no entry.
+func boundStatus(status []supervisor.Status) {
 	for i := range status {
 		st := &status[i]
 		st.Error = cutText(st.Error)
@@ -470,66 +475,12 @@ func boundStatus(status []supervisor.Status) ([]supervisor.Status, map[string]in
 			st.LastExit.Signal = object.CutUTF8(st.LastExit.Signal, MaxSignalText)
 		}
 	}
-	count := map[string]int{}
-	for _, st := range status {
-		if st.Instance != "" {
-			count[st.ID]++
-		}
-	}
-	over := map[string]int{}
-	for id, n := range count {
-		if n > MaxInstances {
-			over[id] = n - MaxInstances
-		}
-	}
-	if len(over) == 0 {
-		return status, nil
-	}
-	// Newest first within a program; the current one leads.
-	order := make([]int, 0, len(status))
-	for i := range status {
-		order = append(order, i)
-	}
-	slices.SortStableFunc(order, func(a, b int) int {
-		x, y := status[a], status[b]
-		if x.Current != y.Current {
-			if x.Current {
-				return -1
-			}
-			return 1
-		}
-		return y.Since.Compare(x.Since)
-	})
-	drop := map[int]bool{}
-	left := map[string]int{}
-	for id, n := range over {
-		left[id] = n
-	}
-	for k := len(order) - 1; k >= 0; k-- {
-		st := status[order[k]]
-		if st.Instance != "" && left[st.ID] > 0 {
-			left[st.ID]--
-			drop[order[k]] = true
-		}
-	}
-	kept := make([]supervisor.Status, 0, len(status))
-	for i, st := range status {
-		if !drop[i] {
-			kept = append(kept, st)
-		}
-	}
-	return kept, over
-}
-
-// Omitted is, per program, how many instances the last report had beyond
-// MaxInstances and Warren dropped.
-func (s *Server) Omitted() map[string]int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return maps.Clone(s.omitted)
 }
 
 func validStatus(status []supervisor.Status) bool {
+	if len(status) > MaxReportEntries {
+		return false
+	}
 	seen, current := map[[2]string]bool{}, map[string]bool{}
 	for _, st := range status {
 		switch st.State {

@@ -191,15 +191,19 @@ report, the sightings that health is judged from included):
   as it is).
 - `lastExit.signal` is cut to 32 bytes.
 - A `digest` that is not a `sha256:` digest is dropped: the entry has no spec.
-- Warren keeps at most 32 instances per program, the current one and the
-  newest, and publishes how many it dropped as `instancesOmitted`.
+- A report of more than 4096 entries is refused (400), so the supervisor
+  keeps what it holds and reports again. Warren drops no entry of an accepted
+  report: it tracks every live instance and cleans up every ended one.
+- A program's published Status lists at most 32 instances (the live ones
+  first, then the current one, then the newest) and says how many it left
+  out as `instancesOmitted`.
 
-If a Status of Warren's own is still too large to sign, Warren shrinks it
+If a Status of Warren's own (never one a program wrote, which is published as written or refused) is still too large to sign, Warren shrinks it
 before signing, in this order: each instance keeps only its identity, state
 and restart count (the count of instances stays); lists are cut to 16 entries
 with a `<field>Omitted` count; at last only the state, start and subject stay,
 with a detail that says the Status was shrunk. It logs that at warning level.
-The Status always carries the true state.
+The Status always carries its state (when that is a valid one).
 
 ### Observing a launch's process
 
