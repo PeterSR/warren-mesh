@@ -264,6 +264,11 @@ func (c *Client) connect(ctx context.Context, w *own.Conn) {
 		return nil
 	})
 	if err != nil {
+		// A cancel is answered with nothing. So is a request that did not
+		// arrive in time, with no code for it: Step interrupts the
+		// connection when it runs out of time, so the write below fails, and
+		// a peer that sent nothing has not asked for an answer. A request
+		// that arrived and does not parse gets its 400.
 		if ctx.Err() == nil {
 			reply(w, http.StatusBadRequest, "bad-request", "want CONNECT <address>")
 		}
@@ -288,6 +293,14 @@ func (c *Client) connect(ctx context.Context, w *own.Conn) {
 	nc, err := c.Net.Dial(dctx, address)
 	timedOut := dctx.Err() == context.DeadlineExceeded
 	cancel()
+	if ctx.Err() != nil {
+		// Cancelled while dialing: nothing is answered, whatever the dial
+		// returned, as for a cancel while the request was read.
+		if err == nil {
+			nc.Close()
+		}
+		return
+	}
 	if err != nil {
 		status := http.StatusBadGateway
 		if timedOut {
@@ -301,12 +314,14 @@ func (c *Client) connect(ctx context.Context, w *own.Conn) {
 	// once Warren asks. Warren sends nothing before the answer, so nothing
 	// read here is left behind. nc stays the plugin's own socket, never
 	// wrapped: closing it through own would shut it down for Warren too.
-	if req.Header.Get(handover.Header) == handover.Value && w.Buffered() == 0 && handover.Possible(w, nc) {
+	// (Possible refuses a connection that holds buffered bytes, which a
+	// hand over could not carry.)
+	if req.Header.Get(handover.Header) == handover.Value && handover.Possible(w, nc) {
 		if _, err := io.WriteString(w, "HTTP/1.1 200 OK\r\n"+handover.Header+": "+handover.Value+"\r\n\r\n"); err != nil {
 			nc.Close()
 			return
 		}
-		c.handOver(ctx, w, nc)
+		c.handOver(ctx, w.Keep(), nc)
 		return
 	}
 	n := adopt(nc)
@@ -317,12 +332,13 @@ func (c *Client) connect(ctx context.Context, w *own.Conn) {
 	own.Pipe(ctx, w.Keep(), n.Keep())
 }
 
-// adopt is the *own.Conn of nc: nc itself if the network gave one (a link
-// that tunnels through a Warren stream), else nc wrapped. The caller gives nc
-// up either way.
+// adopt is the *own.Conn of nc: the handle moved to the caller if the network
+// gave an *own.Conn (a link that tunnels through a Warren stream), so that a
+// handle the network kept can no longer close it, else nc wrapped. The caller
+// gives nc up either way.
 func adopt(nc net.Conn) *own.Conn {
 	if oc, ok := nc.(*own.Conn); ok {
-		return oc
+		return oc.Keep()
 	}
 	return own.Wrap(nc) // own:ok Incoming and Network.Dial give the connection up, as documented
 }
@@ -369,13 +385,17 @@ func (c *Client) Incoming(ctx context.Context, nc net.Conn, remote string, past 
 		return err
 	})
 	if err != nil {
-		c.log().Debug("channel refused", "err", err)
+		if ctx.Err() != nil {
+			c.log().Debug("channel cancelled", "err", err)
+		} else {
+			c.log().Debug("channel refused", "err", err)
+		}
 		nc.Close()
 		return
 	}
 	lease.Drop()
 	if offer && resp.Header.Get(handover.Header) == handover.Value {
-		c.handOver(ctx, w, nc)
+		c.handOver(ctx, w.Keep(), nc)
 		return
 	}
 	n := adopt(nc)
@@ -385,16 +405,25 @@ func (c *Client) Incoming(ctx context.Context, nc net.Conn, remote string, past 
 // handOver is the plugin's side of the exchange in internal/handover, after
 // an HTTP message that confirmed it: wait for the ask on w (which holds any
 // bytes read past the message), send nc's socket, and keep nc until Warren
-// acknowledges or the connection ends, then close it. w is its owner's to
-// close. A failure ends the channel; the stream is no longer plain HTTP.
+// acknowledges or the connection ends, then close it. It owns w and nc. A
+// failure ends the channel; the stream is no longer plain HTTP.
+//
 // nc is the plugin's own socket and is closed here, never through own: that
-// would shut the socket down for Warren's copy as well.
+// would shut the socket down for Warren's copy as well. It is closed after
+// w, so that once the plugin lets go, Warren's acknowledgement can no longer
+// succeed while the socket in flight has no other reference: on macOS such a
+// socket can lose its pending data. For the same reason a cancel does not cut
+// the wait for the acknowledgement short: the wait ends with the
+// acknowledgement, the end of the connection or the hand over wait, as it did
+// before contexts reached it.
 func (c *Client) handOver(ctx context.Context, w *own.Conn, nc net.Conn) {
 	defer nc.Close()
+	defer w.CloseUnlessKept()
 	wait := c.handoverWait
 	if wait <= 0 {
 		wait = 10 * time.Second
 	}
+	until := time.Now().Add(wait)
 	stage := ""
 	err := w.Step(ctx, wait, func() error {
 		if err := handover.ReadAsk(w); err != nil {
@@ -405,10 +434,6 @@ func (c *Client) handOver(ctx context.Context, w *own.Conn, nc net.Conn) {
 			stage = "socket not handed over"
 			return err
 		}
-		// Whatever ends this read (the acknowledgement, the end of the
-		// connection, the timeout) lets nc go: Warren either holds its own
-		// copy by now or has given up.
-		_ = handover.ReadAck(w)
 		return nil
 	})
 	if err != nil {
@@ -416,6 +441,13 @@ func (c *Client) handOver(ctx context.Context, w *own.Conn, nc net.Conn) {
 			stage = "hand over cancelled"
 		}
 		c.log().Debug(stage, "err", err)
+		return
+	}
+	// Whatever ends this read (the acknowledgement, the end of the
+	// connection, the timeout) lets nc go: Warren either holds its own copy
+	// by now or has given up.
+	if left := time.Until(until); left > 0 {
+		_ = w.Step(context.WithoutCancel(ctx), left, func() error { return handover.ReadAck(w) })
 	}
 }
 

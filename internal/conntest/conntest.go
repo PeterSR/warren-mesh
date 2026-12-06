@@ -300,10 +300,13 @@ func socketOf(t testing.TB, c net.Conn) syscall.Conn {
 	}
 }
 
-// parked reports whether a goroutine running a function with marker in its
+// Parked reports whether a goroutine running a function with marker in its
 // name is waiting for something: not running and not runnable. A Read that
 // has been started but has not reached the system yet is one of those two.
-func parked(marker string) bool {
+// A test uses it to wait until the code under test is blocked at a known
+// call (marker "handover.ReadAck(" for the one function), so that what it
+// then asserts about the state it is blocked in is the state it will stay in.
+func Parked(marker string) bool {
 	for _, g := range goroutines() {
 		head, _, _ := strings.Cut(g.text, "\n")
 		if strings.Contains(g.text, marker) && !strings.Contains(head, "[running") && !strings.Contains(head, "[runnable") {
@@ -324,7 +327,7 @@ func readBlocked(t testing.TB, c net.Conn, size int) <-chan result {
 		n, err := c.Read(make([]byte, size))
 		ch <- result{n, err}
 	}()
-	testwait.For(t, "the Read to block", func() bool { return parked("conntest.readBlocked.func1") })
+	testwait.For(t, "the Read to block", func() bool { return Parked("conntest.readBlocked.func1") })
 	return ch
 }
 
