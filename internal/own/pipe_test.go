@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -375,4 +376,121 @@ func TestPipeWithAnEndedContextAndAnEndThatCannotBeInterrupted(t *testing.T) {
 	default:
 		t.Fatal("Pipe left the opaque end open")
 	}
+}
+
+// halfClosingNoDeadlines is noDeadlines with a half close that works and a
+// Write that fails once failWrite is set: the shape of an ssh channel conn
+// whose far side was reset.
+type halfClosingNoDeadlines struct {
+	noDeadlines
+	failWrite chan struct{}
+}
+
+func (h halfClosingNoDeadlines) CloseWrite() error { return nil }
+func (h halfClosingNoDeadlines) Write(p []byte) (int, error) {
+	select {
+	case <-h.failWrite:
+		return 0, errors.New("write refused")
+	default:
+		return h.noDeadlines.Write(p)
+	}
+}
+
+// Whatever aborts a Pipe, an end that an interrupt cannot wake (it is neither
+// a socket nor takes deadlines) is closed by Pipe at once: nothing waits for
+// that end's own peer to act. This is what v0.1.0 did, which closed both ends
+// when a copy ended. Each end is closed exactly once, and the other end's
+// peer sees the abort.
+func TestPipeFreesAnEndItCannotWake(t *testing.T) {
+	// start pipes a socket end against an opaque one and returns what the
+	// triggers need. The opaque end's peer is farB, the socket end's farA.
+	type rig struct {
+		ctx              context.Context
+		cancel           context.CancelFunc
+		ca, cb           *Conn
+		farA, farB       net.Conn
+		failWrite        chan struct{}
+		closedA, closedB *atomic.Int32
+		done             chan [2]int64
+	}
+	start := func(t *testing.T) *rig {
+		t.Helper()
+		a, farA := conntest.SocketPair(t)
+		opaque, farB := net.Pipe()
+		t.Cleanup(func() { farB.Close() })
+		r := &rig{farA: farA, farB: farB, failWrite: make(chan struct{}),
+			closedA: new(atomic.Int32), closedB: new(atomic.Int32), done: make(chan [2]int64, 1)}
+		r.ctx, r.cancel = context.WithCancel(context.Background())
+		t.Cleanup(r.cancel)
+		r.ca = Wrap(a)
+		r.cb = Wrap(halfClosingNoDeadlines{noDeadlines{opaque}, r.failWrite})
+		r.ca.OnClose(func() { r.closedA.Add(1) })
+		r.cb.OnClose(func() { r.closedB.Add(1) })
+		go func() { ab, ba := Pipe(r.ctx, r.ca, r.cb); r.done <- [2]int64{ab, ba} }()
+		return r
+	}
+	// finish asserts the opaque end was freed without its peer doing
+	// anything, that Pipe returned, and that each end was closed once.
+	finish := func(t *testing.T, r *rig) {
+		t.Helper()
+		testwait.ForUpTo(t, 3*time.Second, "Pipe to close the end it could not wake", func() bool { return r.closedB.Load() > 0 })
+		if _, ok := testwait.Recv(t, r.done, "Pipe to return"); !ok {
+			t.Fatal("no result")
+		}
+		if a, b := r.closedA.Load(), r.closedB.Load(); a != 1 || b != 1 {
+			t.Fatalf("close hooks ran %d and %d times, want 1 and 1", a, b)
+		}
+		_ = r.farB.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the connection
+		if _, err := r.farB.Read(make([]byte, 1)); err == nil {
+			t.Fatal("the opaque end's peer read data after the abort")
+		}
+	}
+	// synced moves one byte through, so both copies are running.
+	synced := func(t *testing.T, r *rig) {
+		t.Helper()
+		if _, err := r.farA.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 1)
+		_ = r.farB.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the data
+		if _, err := io.ReadFull(r.farB, buf); err != nil {
+			t.Fatal(err)
+		}
+		_ = r.farB.SetReadDeadline(time.Time{})
+	}
+
+	t.Run("a clean end where the other end has no half close", func(t *testing.T) {
+		a, farA := conntest.SocketPair(t)
+		opaque, farB := net.Pipe()
+		t.Cleanup(func() { farB.Close() })
+		var closedB atomic.Int32
+		cb := Wrap(noDeadlines{opaque}) // no CloseWrite at all
+		cb.OnClose(func() { closedB.Add(1) })
+		done := make(chan [2]int64, 1)
+		go func() { ab, ba := Pipe(context.Background(), Wrap(a), cb); done <- [2]int64{ab, ba} }()
+		farA.Close()
+		testwait.ForUpTo(t, 3*time.Second, "Pipe to close the end it could not wake", func() bool { return closedB.Load() > 0 })
+		testwait.Recv(t, done, "Pipe to return")
+		if n := closedB.Load(); n != 1 {
+			t.Fatalf("the opaque end's close hook ran %d times", n)
+		}
+		_ = farB.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety net on a read that ends with the connection
+		if _, err := farB.Read(make([]byte, 1)); err == nil {
+			t.Fatal("the opaque end's peer was not told")
+		}
+	})
+	t.Run("a copy error", func(t *testing.T) {
+		r := start(t)
+		close(r.failWrite)
+		if _, err := r.farA.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		finish(t, r)
+	})
+	t.Run("a cancel mid-copy", func(t *testing.T) {
+		r := start(t)
+		synced(t, r)
+		r.cancel()
+		finish(t, r)
+	})
 }
