@@ -28,13 +28,14 @@ import (
 // one program's Status.
 var programStatusInterval = 10 * time.Second
 
-// maxSummaryList bounds each list in node.summary; the body stays far below
-// 128 KiB and says how many entries it left out.
+// maxSummaryList bounds each list in node.summary; the body says how many
+// entries it left out (and publishing shrinks it if it is still too large).
 const maxSummaryList = 200
 
-// maxSummaryAddress bounds the address of a Link in node.summary, text a link
-// program supplies, so that 200 of them stay far below the payload limit.
-const maxSummaryAddress = 256
+// maxSummaryPolicyBytes bounds the policy rules node.summary carries, by their
+// encoded size: a NodePolicy may be up to the payload limit, and the summary
+// must still be signable when it grows or goes stale.
+const maxSummaryPolicyBytes = 64 << 10
 
 type published struct {
 	body string
@@ -57,6 +58,9 @@ type ProgramStatus struct {
 	External   bool                `json:"external,omitempty"`
 	Roles      []string            `json:"roles,omitempty"`
 	Instances  []supervisor.Status `json:"instances"`
+	// InstancesOmitted counts the instances Warren dropped from the
+	// supervisor's report for being over supapi.MaxInstances.
+	InstancesOmitted int `json:"instancesOmitted,omitempty"`
 
 	// ran is how long Warren has itself seen this run of the program going,
 	// on its own clock, firstSeen when it first saw it, and observed says it
@@ -204,11 +208,12 @@ func (d *Daemon) Programs() []ProgramStatus {
 	instances, observed := d.sup.Report()
 	st := supapi.Representatives(instances)
 	sup := d.sup.Supervisor()
+	omitted := d.sup.Omitted()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := []ProgramStatus{}
 	for _, p := range d.programs {
-		ps := ProgramStatus{Name: p.Name, Enabled: p.Enabled, External: p.External, Roles: p.Roles, Instances: []supervisor.Status{}}
+		ps := ProgramStatus{Name: p.Name, Enabled: p.Enabled, External: p.External, Roles: p.Roles, Instances: []supervisor.Status{}, InstancesOmitted: omitted[p.Name]}
 		for _, instance := range instances {
 			if instance.ID == p.Name && instance.Instance != "" {
 				instance.Launch = ""
@@ -369,7 +374,7 @@ func (d *Daemon) Summary() Summary {
 		l := SummaryLink{Name: id, Program: prog}
 		if srv := servers[id]; srv != nil {
 			self, up := srv.Up()
-			l.Up, l.Address = up, object.CutUTF8(self.Address, maxSummaryAddress)
+			l.Up, l.Address = up, self.Address
 		}
 		s.Links = append(s.Links, l)
 	}
@@ -392,6 +397,14 @@ func (d *Daemon) Summary() Summary {
 	}
 	if n := len(s.Policy.Accept) - maxSummaryList; n > 0 {
 		s.Policy.Accept, s.Policy.AcceptMore = s.Policy.Accept[:maxSummaryList], n
+	}
+	size := 0
+	for i, rule := range s.Policy.Accept {
+		if size += len(rule); size > maxSummaryPolicyBytes {
+			s.Policy.AcceptMore += len(s.Policy.Accept) - i
+			s.Policy.Accept = s.Policy.Accept[:i]
+			break
+		}
 	}
 	if stale, err := d.node.Engine().StaleBy(); err == nil && stale != nil {
 		s.Policy.StaleBy = stale

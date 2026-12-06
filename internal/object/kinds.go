@@ -1030,6 +1030,96 @@ type StatusBody struct {
 // MaxStatusDetail bounds a Status detail in bytes.
 const MaxStatusDetail = 4096
 
+// StatusBodyBudget is the largest body a Warren-published Status may have.
+// It is well under MaxPayload, which also holds the object's metadata.
+const StatusBodyBudget = MaxPayload / 4 * 3
+
+// FitStatus is the last guard before Warren signs a Status of its own. If the
+// encoded body is over StatusBodyBudget it is shrunk, in this order, until it
+// fits:
+//
+//  1. every instance entry loses its detail (error, exit, spec, problem) and
+//     keeps only its identity, state and restart count; the count of
+//     instances stays;
+//  2. every list, at the top or one object down, is cut to shrunkListLen
+//     entries, and "<field>Omitted" says how many went;
+//  3. only the state, since and subject are kept, with a short detail that
+//     says the Status was shrunk.
+//
+// The result is always signable and carries the true state, so a peer never
+// keeps seeing an old state because Warren could not sign a new one. It
+// returns the size the body was, or 0 when it fits and o is unchanged.
+func FitStatus(o Object) (Object, int) {
+	if o.Kind != KindStatus || len(o.Body) <= StatusBodyBudget {
+		return o, 0
+	}
+	was := len(o.Body)
+	var m map[string]json.RawMessage
+	if json.Unmarshal(o.Body, &m) == nil {
+		shrinkInstances(m)
+		if raw, _ := json.Marshal(m); len(raw) <= StatusBodyBudget {
+			o.Body = raw
+			return o, was
+		}
+		cutLists(m, 1)
+		if raw, _ := json.Marshal(m); len(raw) <= StatusBodyBudget {
+			o.Body = raw
+			return o, was
+		}
+	}
+	var b StatusBody
+	_ = json.Unmarshal(o.Body, &b)
+	if b.State == "" || len(b.State) > 64 {
+		b.State = "unknown"
+	}
+	b.Detail = fmt.Sprintf("status shrunk: it was %d bytes, over the limit of %d; the state is kept", was, StatusBodyBudget)
+	if len(b.Since) > 64 {
+		b.Since = ""
+	}
+	if _, err := ParseDigest(b.Subject); err != nil {
+		b.Subject = ""
+	}
+	o.Body, _ = json.Marshal(b)
+	return o, was
+}
+
+// shrunkListLen is how many entries of a list a shrunk Status keeps.
+const shrunkListLen = 16
+
+var instanceKeep = map[string]bool{"program": true, "instance": true, "state": true, "launch": true, "restarts": true}
+
+func shrinkInstances(m map[string]json.RawMessage) {
+	delete(m, "lastExit")
+	var list []map[string]json.RawMessage
+	if json.Unmarshal(m["instances"], &list) != nil {
+		return
+	}
+	for _, in := range list {
+		for k := range in {
+			if !instanceKeep[k] {
+				delete(in, k)
+			}
+		}
+	}
+	m["instances"], _ = json.Marshal(list)
+}
+
+func cutLists(m map[string]json.RawMessage, depth int) {
+	for k, v := range m {
+		var list []json.RawMessage
+		if json.Unmarshal(v, &list) == nil && len(list) > shrunkListLen {
+			m[k], _ = json.Marshal(list[:shrunkListLen])
+			m[k+"Omitted"], _ = json.Marshal(len(list) - shrunkListLen)
+			continue
+		}
+		var sub map[string]json.RawMessage
+		if depth > 0 && json.Unmarshal(v, &sub) == nil {
+			cutLists(sub, depth-1)
+			m[k], _ = json.Marshal(sub)
+		}
+	}
+}
+
 // CutUTF8 is s as valid UTF-8 of at most max bytes, cut on a character
 // boundary. Bytes that are not UTF-8 become U+FFFD first, as JSON would
 // make them, so the result survives a JSON round trip unchanged and keeps

@@ -3,6 +3,7 @@ package object
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -816,5 +817,64 @@ func TestCapStatusDetailSurvivesAJSONRoundTrip(t *testing.T) {
 	}
 	if got := CapStatusDetail(strings.Repeat("a", 4095) + "\u00e9"); len(got) != 4095 {
 		t.Errorf("a character that does not fit stays out whole: %d bytes", len(got))
+	}
+}
+
+// FitStatus shrinks in a fixed order and always leaves a Status that checks.
+func TestFitStatusShrinksInOrder(t *testing.T) {
+	status := func(body any) Object {
+		raw, _ := json.Marshal(body)
+		return Object{APIVersion: GroupWarren, Kind: KindStatus, Metadata: Metadata{Scope: "s", Name: "program.web"}, Body: raw}
+	}
+	big := strings.Repeat("x", 4000)
+	small := map[string]any{"state": "running", "instances": []map[string]any{{"instance": "i1", "state": "running", "error": "e"}}}
+	if o, was := FitStatus(status(small)); was != 0 || !strings.Contains(string(o.Body), `"error":"e"`) {
+		t.Fatalf("a small Status was changed: %d %s", was, o.Body)
+	}
+	// 1: instance detail goes, the instances stay.
+	many := make([]map[string]any, 100)
+	for i := range many {
+		many[i] = map[string]any{"program": "web", "instance": fmt.Sprint("i", i), "state": "running", "restarts": i, "error": big, "digest": "d"}
+	}
+	o, was := FitStatus(status(map[string]any{"state": "running", "lastExit": map[string]any{"reason": big}, "instances": many}))
+	var one struct {
+		Instances []map[string]any `json:"instances"`
+		LastExit  any              `json:"lastExit"`
+	}
+	if err := json.Unmarshal(o.Body, &one); was == 0 || err != nil || len(one.Instances) != 100 || one.Instances[7]["error"] != nil || one.Instances[7]["instance"] != "i7" || one.LastExit != nil {
+		t.Fatalf("step 1: %d %v %d", was, err, len(o.Body))
+	}
+	// 2: a list is cut and says how many went.
+	lists := make([]string, 200)
+	for i := range lists {
+		lists[i] = strings.Repeat("y", 2000)
+	}
+	o, _ = FitStatus(status(map[string]any{"state": "running", "policy": map[string]any{"accept": lists}}))
+	var two struct {
+		Policy struct {
+			Accept  []string `json:"accept"`
+			Omitted int      `json:"acceptOmitted"`
+		} `json:"policy"`
+	}
+	if err := json.Unmarshal(o.Body, &two); err != nil || len(two.Policy.Accept) != shrunkListLen || two.Policy.Omitted != 200-shrunkListLen {
+		t.Fatalf("step 2: %v %d %d", err, len(two.Policy.Accept), two.Policy.Omitted)
+	}
+	// 3: a field that cannot be cut leaves the state and a note.
+	o, _ = FitStatus(status(map[string]any{"state": "failed", "since": "t", "blob": strings.Repeat("z", 300<<10)}))
+	var three StatusBody
+	if err := json.Unmarshal(o.Body, &three); err != nil || three.State != "failed" || !strings.Contains(three.Detail, "shrunk") {
+		t.Fatalf("step 3: %v %+v", err, three)
+	}
+	for _, f := range []Object{o} {
+		var b StatusBody
+		_ = json.Unmarshal(f.Body, &b)
+		if err := checkStatus(&f, &b); err != nil || len(f.Body) > StatusBodyBudget {
+			t.Fatalf("a shrunk Status does not check: %v", err)
+		}
+	}
+	// Not a state, not a Status: nothing to keep, still signable.
+	o, _ = FitStatus(status(map[string]any{"state": strings.Repeat("q", 300<<10)}))
+	if err := json.Unmarshal(o.Body, &three); err != nil || three.State != "unknown" {
+		t.Fatalf("%v %q", err, three.State)
 	}
 }

@@ -544,8 +544,9 @@ The interpreter as the path with the script as an argument is accepted.
 For the same reason a program must not exec another binary (a wrapper such as
 `sh -c "exec app"`, `env` or `nice`): the supervisor stops a process whose
 image is not the checked executable, counts it as a failed start and shows
-`<path> ran an executable other than the one Warren checked by hash` as the
-program's detail, with the fix: point the path at the real executable.
+`the program ran an executable other than the one Warren checked by hash` as
+the program's detail, with the fix (point the path at the real executable) and
+the path last.
 
 A **peer rule** ([sdk/selector](../sdk/selector/peer.go)) is either a string,
 an address glob such as `chat@*` or `*@server`, or a map whose set fields must

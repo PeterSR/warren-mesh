@@ -275,6 +275,10 @@ func TestLongDistributionStatusDetailIsPublishedOnce(t *testing.T) {
 	if err := json.Unmarshal(v.Object.Body, &body); err != nil || len(body.Detail) > object.MaxStatusDetail || !utf8.ValidString(body.Detail) {
 		t.Fatalf("%v: %d bytes", err, len(body.Detail))
 	}
+	// The detail is cut, not dropped: it starts with what the result said.
+	if body.State != "conflict" || !strings.HasPrefix(body.Detail, "conflict: x, ") || len(body.Detail) < object.MaxStatusDetail-4 {
+		t.Fatalf("state %q, detail of %d bytes", body.State, len(body.Detail))
+	}
 	for range 3 {
 		a.d.publishDistStatus(res)
 	}

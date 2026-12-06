@@ -500,16 +500,16 @@ components:
         pid: {type: integer, minimum: 0}
         since: {type: string, format: date-time}
         restarts: {type: integer, minimum: 0}
-        digest: {type: string}
+        digest: {type: string, description: "The digest of the spec the instance runs. Anything that is not a sha256 digest is dropped, and the entry has no spec."}
         problem: {type: string, description: Warren's refusal of this instance's registration, if any.}
-        error: {type: string, description: "Why the supervisor could not supervise the program on its last pass (a backend error), set on each of the program's entries, its instances keeping their last reported status. The other programs are supervised as usual."}
+        error: {type: string, description: "Why the supervisor could not supervise the program on its last pass (a backend error), set on each of the program's entries, its instances keeping their last reported status. The other programs are supervised as usual. At most 512 bytes: a longer text is cut on a character boundary and ends in `...`, not refused."}
         lastExit:
           type: object
           properties:
             code: {type: integer}
-            signal: {type: string}
+            signal: {type: string, description: "A signal name. At most 32 bytes; a longer one is cut on a character boundary."}
             at: {type: string, format: date-time}
-            reason: {type: string, description: "Set when the supervisor ended the process for a cause of its own, or when the process exited while no supervisor watched it and its status is unknown (no code and no signal then)."}
+            reason: {type: string, description: "Set when the supervisor ended the process for a cause of its own, or when the process exited while no supervisor watched it and its status is unknown (no code and no signal then). At most 512 bytes: a longer text is cut on a character boundary and ends in `...`, not refused."}
     Intent:
       type: object
       required: [digest, binary, preGen]

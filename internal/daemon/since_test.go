@@ -57,7 +57,7 @@ func newSupervisorRig(t *testing.T) *supervisorRig {
 	if _, err := r.c.Handshake(r.ctx, supervisor.Handshake{Name: "exec", Backend: "exec", Contract: supervisor.Contract, Token: token}); err != nil {
 		t.Fatal(err)
 	}
-	r.d = &Daemon{sup: s, programs: map[string]program{"web": {Name: "web", Enabled: true, Digest: "d1"}}}
+	r.d = &Daemon{sup: s, programs: map[string]program{"web": {Name: "web", Enabled: true, Digest: specD1}}}
 	return r
 }
 
@@ -93,7 +93,7 @@ func (r *supervisorRig) web() ProgramStatus {
 }
 
 func webRun(since time.Time, errText string) supervisor.Status {
-	return webProc(7, "d1", since, errText)
+	return webProc(7, specD1, since, errText)
 }
 
 func webProc(pid int, spec string, since time.Time, errText string) supervisor.Status {
@@ -274,9 +274,9 @@ func TestExplainAttemptNotApplied(t *testing.T) {
 // under the same instance is known by its spec: the replacement is new.
 func TestProcessWithoutPidOrStartIsKnownBySpec(t *testing.T) {
 	r := newSupervisorRig(t)
-	r.pass(-5100, -5000, webProc(0, "d0", time.Time{}, ""))
-	r.pass(600, 700, webProc(0, "d1", time.Time{}, ""))
-	r.pass(60_000, 60_100, webProc(0, "d1", time.Time{}, ""))
+	r.pass(-5100, -5000, webProc(0, specD0, time.Time{}, ""))
+	r.pass(600, 700, webProc(0, specD1, time.Time{}, ""))
+	r.pass(60_000, 60_100, webProc(0, specD1, time.Time{}, ""))
 	key := object.Identity{Kind: object.KindProgram, Scope: "node", Name: "web"}.Key()
 	if !ownedProgramsRan(map[string]ProgramStatus{"web": r.web()}, map[string]string{key: "x"}, time.Second, map[string]bool{key: true}, at(400)) {
 		t.Fatalf("the replacement of a process that names no PID or start was taken for the old one: %+v", r.web())
@@ -288,9 +288,9 @@ func TestProcessWithoutPidOrStartIsKnownBySpec(t *testing.T) {
 func TestRelabelledOldProcessIsNotTheCandidate(t *testing.T) {
 	r := newSupervisorRig(t)
 	since := at(-3_600_000)
-	r.pass(-5100, -5000, webProc(7, "d0", since, "")) // the old version, seen before the commit
-	r.pass(600, 700, webProc(7, "d1", since, ""))     // the same process, now labelled d1
-	r.pass(6000, 6100, webProc(7, "d1", since, ""))
+	r.pass(-5100, -5000, webProc(7, specD0, since, "")) // the old version, seen before the commit
+	r.pass(600, 700, webProc(7, specD1, since, ""))     // the same process, now labelled d1
+	r.pass(6000, 6100, webProc(7, specD1, since, ""))
 	p := r.web()
 	if !p.observed || p.ran < 5*time.Second {
 		t.Fatalf("setup: %+v", p)
@@ -317,8 +317,8 @@ func TestChangedProgramNeedsAProcessFirstSeenAfterTheCommit(t *testing.T) {
 	if healthy() {
 		t.Fatal("the run from before the commit counted")
 	}
-	r.pass(2200, 2300, webProc(9, "d1", at(2200), ""))
-	r.pass(6000, 6100, webProc(9, "d1", at(2200), ""))
+	r.pass(2200, 2300, webProc(9, specD1, at(2200), ""))
+	r.pass(6000, 6100, webProc(9, specD1, at(2200), ""))
 	if !healthy() {
 		t.Fatalf("a new process first seen after the commit did not count: %+v", r.web())
 	}
@@ -345,9 +345,9 @@ func TestRelabelledProcessWithPartialIdentity(t *testing.T) {
 		since time.Time
 	}{"pid without a start": {7, time.Time{}}, "start without a pid": {0, at(-3_600_000)}} {
 		r := newSupervisorRig(t)
-		r.pass(-5100, -5000, webProc(id.pid, "d0", id.since, ""))
-		r.pass(600, 700, webProc(id.pid, "d1", id.since, ""))
-		r.pass(6000, 6100, webProc(id.pid, "d1", id.since, ""))
+		r.pass(-5100, -5000, webProc(id.pid, specD0, id.since, ""))
+		r.pass(600, 700, webProc(id.pid, specD1, id.since, ""))
+		r.pass(6000, 6100, webProc(id.pid, specD1, id.since, ""))
 		if ownedProgramsRan(map[string]ProgramStatus{"web": r.web()}, map[string]string{key: "x"}, time.Second, map[string]bool{key: true}, at(400)) {
 			t.Errorf("%s: a process seen before the commit counted as the candidate", name)
 		}
@@ -375,10 +375,14 @@ func TestReasonTextIsFlattenedAndBounded(t *testing.T) {
 func TestProgramDetailIsBounded(t *testing.T) {
 	r := newSupervisorRig(t)
 	long := strings.Repeat("a", object.MaxStatusDetail-1) + "\u00e9" + strings.Repeat("b", 100)
-	r.d.programs["web"] = program{Name: "web", Enabled: true, Digest: "d1", Problem: long}
+	r.d.programs["web"] = program{Name: "web", Enabled: true, Digest: specD1, Problem: long}
 	p := r.web()
 	if len(p.Detail) > object.MaxStatusDetail || !utf8.ValidString(p.Detail) || p.State != "failed" {
 		t.Fatalf("%s detail of %d bytes, valid %v", p.State, len(p.Detail), utf8.ValidString(p.Detail))
+	}
+	// The cut keeps the start of the text, up to the room there is.
+	if !strings.HasPrefix(long, p.Detail) || len(p.Detail) < object.MaxStatusDetail-3 {
+		t.Fatalf("the detail was not kept: %d bytes", len(p.Detail))
 	}
 	raw, _ := json.Marshal(p)
 	var body object.StatusBody
@@ -386,3 +390,10 @@ func TestProgramDetailIsBounded(t *testing.T) {
 		t.Fatalf("%v, %d bytes", err, len(body.Detail))
 	}
 }
+
+// Specs are digests: a report with anything else is cut to no spec.
+const (
+	specD0 = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	specD1 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	specD2 = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+)

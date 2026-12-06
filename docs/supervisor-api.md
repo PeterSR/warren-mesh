@@ -180,6 +180,27 @@ still be stopped because its identity rests on what stays readable: for
 exec, for `warren-systemd` the launch's own unit. A process that left its
 process group is signalled alone.
 
+### Bounds on a status report
+
+Warren shows a report in Statuses the whole mesh reads, so it cuts rather
+than refuses what is too large (one odd entry must not hide the rest of the
+report, the sightings that health is judged from included):
+
+- `error` and `lastExit.reason` are cut to 512 bytes on a character
+  boundary and end in `...` (the SDK's own cut, 512 bytes and `...`, is kept
+  as it is).
+- `lastExit.signal` is cut to 32 bytes.
+- A `digest` that is not a `sha256:` digest is dropped: the entry has no spec.
+- Warren keeps at most 32 instances per program, the current one and the
+  newest, and publishes how many it dropped as `instancesOmitted`.
+
+If a Status of Warren's own is still too large to sign, Warren shrinks it
+before signing, in this order: each instance keeps only its identity, state
+and restart count (the count of instances stays); lists are cut to 16 entries
+with a `<field>Omitted` count; at last only the state, start and subject stay,
+with a detail that says the Status was shrunk. It logs that at warning level.
+The Status always carries the true state.
+
 ### Observing a launch's process
 
 Both first-party backends answer "is this launch's process running?" with

@@ -2,6 +2,7 @@ package supapi
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -86,7 +87,7 @@ func (r *observeRig) ran(st supervisor.Status) (time.Duration, bool) {
 
 func run(pid int, since time.Time, errText string) supervisor.Status {
 	return supervisor.Status{ID: "web", Instance: "i1", Launch: supervisor.Nonce(), Current: true, State: supervisor.StateRunning,
-		PID: pid, Since: since, Spec: "d1", Error: errText}
+		PID: pid, Since: since, Spec: specD1, Error: errText}
 }
 
 func TestObservedRunsCountOnlyWhatTheServerSaw(t *testing.T) {
@@ -143,7 +144,7 @@ func TestObservedRunsStartOverWhenTheRunChanges(t *testing.T) {
 		t.Fatal("the old run was kept")
 	}
 	// Not running in a report, then running again: a new run, from scratch.
-	r.pass(6000*ms, 6100*ms, supervisor.Status{ID: "web", Instance: "i1", Launch: supervisor.Nonce(), State: supervisor.StateFailed, Spec: "d1"})
+	r.pass(6000*ms, 6100*ms, supervisor.Status{ID: "web", Instance: "i1", Launch: supervisor.Nonce(), State: supervisor.StateFailed, Spec: specD1})
 	if _, ok := r.ran(again); ok {
 		t.Fatal("a failed report kept the run")
 	}
@@ -184,7 +185,7 @@ func TestObservedRunIdentityIsEveryField(t *testing.T) {
 	other.Since = since.Add(time.Second)
 	changes["start"] = other
 	other = base
-	other.Spec = "d2"
+	other.Spec = specD2
 	changes["spec"] = other
 	other = base
 	other.PID = 8
@@ -293,9 +294,9 @@ func TestObservedProcessFirstSeenSurvivesASpecChange(t *testing.T) {
 	r := newObserveRig(t)
 	base := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	old := run(7, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC), "")
-	old.Spec = "d0"
+	old.Spec = specD0
 	relabelled := old
-	relabelled.Spec = "d1"
+	relabelled.Spec = specD1
 	r.pass(900*ms, 1000*ms, old)
 	r.pass(2900*ms, 3000*ms, relabelled)
 	r.pass(4900*ms, 5000*ms, relabelled)
@@ -319,8 +320,12 @@ func TestObservedProcessFirstSeenSurvivesASpecChange(t *testing.T) {
 // of the report: it is cut to MaxStatusText on a character boundary.
 func TestInstanceStatusTextIsCutNotRefused(t *testing.T) {
 	r := newObserveRig(t)
-	web := run(7, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC), strings.Repeat("a", MaxStatusText-1)+"\u00e9 and then some")
-	web.LastExit = &supervisor.Exit{Reason: strings.Repeat("\u00e9", 5000)}
+	// A character straddles the bound in both texts: the cut must back off
+	// to a boundary, keep the start of the text and end in the marker.
+	longErr := strings.Repeat("a", MaxStatusText-3) + "\u00e9 and then some"
+	longReason := strings.Repeat("b", MaxStatusText-4) + strings.Repeat("\u00e9", 5000)
+	web := run(7, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC), longErr)
+	web.LastExit = &supervisor.Exit{Reason: longReason}
 	other := run(8, web.Since, "")
 	other.ID = "db"
 	r.pass(0, 100*time.Millisecond, web, other)
@@ -328,14 +333,90 @@ func TestInstanceStatusTextIsCutNotRefused(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("the report was refused: %d instances", len(got))
 	}
-	for _, st := range got {
-		if len(st.Error) > MaxStatusText || !utf8.ValidString(st.Error) {
-			t.Fatalf("error %d bytes, valid %v", len(st.Error), utf8.ValidString(st.Error))
+	if MaxStatusText != 512 {
+		t.Fatalf("the documented bound is 512 bytes, it is %d", MaxStatusText)
+	}
+	for _, c := range []struct{ name, got, in string }{
+		{"error", got[0].Error, longErr},
+		{"reason", got[0].LastExit.Reason, longReason},
+	} {
+		if len(c.got) > MaxStatusText || !utf8.ValidString(c.got) || !strings.HasSuffix(c.got, "...") {
+			t.Fatalf("%s: %d bytes, valid %v, ends %q", c.name, len(c.got), utf8.ValidString(c.got), c.got[len(c.got)-3:])
+		}
+		// What is kept is the start of the text, nearly all the room.
+		if kept := strings.TrimSuffix(c.got, "..."); !strings.HasPrefix(c.in, kept) || len(kept) < MaxStatusText-3-3 {
+			t.Fatalf("%s: kept %d bytes, which are not the start of the text", c.name, len(kept))
 		}
 	}
-	for _, st := range got {
-		if st.LastExit != nil && (len(st.LastExit.Reason) > MaxStatusText || !utf8.ValidString(st.LastExit.Reason)) {
-			t.Fatalf("exit reason %d bytes", len(st.LastExit.Reason))
-		}
+	// The SDK's own cut (512 bytes and its marker) is kept as it is.
+	sdk := strings.Repeat("x", MaxStatusText) + "..."
+	if cutText(sdk) != sdk || cutText("short") != "short" || cutText("") != "" {
+		t.Fatal("a text within the bound, or the SDK's cut, was changed")
 	}
 }
+
+func TestInstanceSignalAndSpecAreBounded(t *testing.T) {
+	r := newObserveRig(t)
+	web := run(7, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC), "")
+	web.LastExit = &supervisor.Exit{Signal: strings.Repeat("\u00e9", 150000)}
+	web.Spec = strings.Repeat("s", 300<<10)
+	ok := run(8, web.Since, "")
+	ok.ID, ok.Instance = "db", "i1"
+	ok.LastExit = &supervisor.Exit{Signal: "SIGKILL"}
+	r.pass(0, 100*time.Millisecond, web, ok)
+	got := r.s.Instances()
+	if len(got) != 2 {
+		t.Fatalf("the report was refused: %d instances", len(got))
+	}
+	if sig := got[0].LastExit.Signal; len(sig) == 0 || len(sig) > MaxSignalText || !utf8.ValidString(sig) {
+		t.Fatalf("signal of %d bytes", len(sig))
+	}
+	if got[0].Spec != "" {
+		t.Fatalf("a spec that is no digest was kept (%d bytes)", len(got[0].Spec))
+	}
+	if got[1].LastExit.Signal != "SIGKILL" || got[1].Spec != specD1 {
+		t.Fatalf("a good entry was changed: %+v", got[1])
+	}
+}
+
+func TestInstancesPerProgramAreCapped(t *testing.T) {
+	r := newObserveRig(t)
+	base := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	var report []supervisor.Status
+	const n = MaxInstances + 8
+	for i := 0; i < n; i++ {
+		st := run(100+i, base.Add(time.Duration(i)*time.Second), "")
+		st.Instance, st.Current, st.State = fmt.Sprintf("i%d", i+1), false, supervisor.StateStopped
+		report = append(report, st)
+	}
+	// The oldest is the current one: it stays.
+	report[0].Current, report[0].State = true, supervisor.StateRunning
+	other := run(9, base, "")
+	other.ID = "db"
+	report = append(report, other)
+	r.pass(0, 100*time.Millisecond, report...)
+	got := map[string]bool{}
+	web := 0
+	for _, st := range r.s.Instances() {
+		if st.ID == "web" {
+			web++
+			got[st.Instance] = true
+		}
+	}
+	if web != MaxInstances || !got["i1"] || !got[fmt.Sprintf("i%d", n)] || got["i2"] {
+		t.Fatalf("%d web instances kept, current %v, newest %v, an old one %v", web, got["i1"], got[fmt.Sprintf("i%d", n)], got["i2"])
+	}
+	if o := r.s.Omitted(); o["web"] != 8 || len(o) != 1 {
+		t.Fatalf("omitted %v", o)
+	}
+	if len(r.s.Instances()) != MaxInstances+1 {
+		t.Fatalf("another program lost entries: %d", len(r.s.Instances()))
+	}
+}
+
+// Specs are digests: a report with anything else is cut to no spec.
+const (
+	specD0 = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	specD1 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	specD2 = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+)

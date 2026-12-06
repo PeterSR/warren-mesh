@@ -102,6 +102,7 @@ type Engine struct {
 	cachedPolicy    policy
 	requestHold     string
 	refuseRequest   func(object.Object) string
+	onShrunk        func(name string, was int)
 	refusalsChanged bool
 	requestCutoff   int64
 	revokedThrough  map[string]int64
@@ -626,7 +627,23 @@ func (e *Engine) publish(o object.Object, deleted bool) (*object.Version, error)
 	return e.publishAs(o, deleted, e.Self())
 }
 
+// SetShrunkNote sets what is told when a Status of this node had to be
+// shrunk to be signed (see object.FitStatus).
+func (e *Engine) SetShrunkNote(f func(name string, was int)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.onShrunk = f
+}
+
 func (e *Engine) publishAs(o object.Object, deleted bool, principal string) (*object.Version, error) {
+	if o.Kind == object.KindStatus && !deleted && o.Metadata.Scope == e.Self() {
+		if fitted, was := object.FitStatus(o); was > 0 {
+			o = fitted
+			if e.onShrunk != nil {
+				e.onShrunk(o.Metadata.Name, was)
+			}
+		}
+	}
 	if o.Kind == object.KindLeave || (e.genesis != nil && o.Identity().Key() == e.genesis.Key()) {
 		return nil, fmt.Errorf("receive: reserved identity %s", o.Identity())
 	}

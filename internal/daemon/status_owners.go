@@ -16,6 +16,9 @@ import (
 // `rollout` and `refused`; the daemon owns `program`, `distribution` and `x`.
 func (d *Daemon) registerStatusOwners() {
 	e := d.node.Engine()
+	e.SetShrunkNote(func(name string, was int) {
+		d.log.Warn("status shrunk to be signed", "name", name, "bytes", was, "limit", object.StatusBodyBudget)
+	})
 	e.SetStatusOwner("program", receive.StatusOwnerFunc(d.wantedProgramStatus))
 	e.SetStatusOwner("distribution", receive.StatusOwnerFunc(d.wantedDistStatus))
 	e.SetStatusOwner("x", receive.StatusOwnerFunc(d.wantedOwnProgramStatus))
