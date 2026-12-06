@@ -47,11 +47,10 @@ type Network interface {
 	// plugin keeps stops working: its Close answers ErrMoved and closes
 	// nothing.
 	//
-	// Cancelling the link's context ends a copy through the connection only
-	// if the connection is a socket or takes deadlines. One that is neither
-	// (a user-space channel that refuses deadlines) is closed when its copy
-	// ends, that is when either end closes, not by the cancel; a context that
-	// has already ended when copying starts closes it at once.
+	// Cancelling the link's context ends a copy through the connection. A
+	// connection that is neither a socket nor takes deadlines cannot be
+	// woken, so the link closes it when its copy aborts, whatever the cause;
+	// a context that has already ended when copying starts closes it at once.
 	Dial(ctx context.Context, address string) (net.Conn, error)
 }
 
@@ -369,7 +368,8 @@ func reply(w io.Writer, status int, code, detail string) {
 // before its 200 reaches this client, so checking Up here would close a
 // connection Warren was ready to take.
 //
-// Cancelling ctx ends the channel, in its handshake and afterwards.
+// Cancelling ctx ends the channel, in its handshake and afterwards, and
+// closes nc even if it is neither a socket nor takes deadlines.
 //
 // The link owns nc from the call on, and closes it. If nc is a Warren stream
 // (an *own.Conn from the client SDK) it is taken over, and the handle the

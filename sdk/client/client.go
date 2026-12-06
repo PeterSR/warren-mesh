@@ -375,11 +375,12 @@ func refuse(w http.ResponseWriter, status int, code, detail string) {
 }
 
 // CloseWrite half-closes a stream (or any conn that supports it), and closes
-// a conn that cannot half-close. A stream is an internal connection whose
+// a conn that cannot half close. A stream is an internal connection whose
 // CloseWrite answers an error that wraps errors.ErrUnsupported when its
-// socket cannot half-close (the connection is not a socket); that closes it
-// here, as a conn with no CloseWrite does, so a caller that half-closes to
-// say "I am done writing" is never left with a stream that stays open.
+// connection cannot half close (it is not a socket, or its layer has no half
+// close); that closes it here, as a conn with no CloseWrite does, so a caller
+// that half-closes to say "I am done writing" is never left with a stream that
+// stays open.
 func CloseWrite(c net.Conn) error {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		err := cw.CloseWrite()
