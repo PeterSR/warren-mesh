@@ -93,15 +93,21 @@ func keyOf(st supervisor.Status) obsKey {
 }
 
 // procKey identifies one process: a run without its spec. A supervisor that
-// reports the same process under another spec has not started anything.
+// reports a process it already reported under another spec has not started
+// anything. A report with neither a PID nor a start names nothing about the
+// process, so only the spec tells one from the next there.
 type procKey struct {
-	id, instance string
-	pid          int
-	since        int64
+	id, instance, spec string
+	pid                int
+	since              int64
 }
 
 func procOf(st supervisor.Status) procKey {
-	return procKey{id: st.ID, instance: st.Instance, pid: st.PID, since: st.Since.UnixNano()}
+	k := procKey{id: st.ID, instance: st.Instance, pid: st.PID, since: st.Since.UnixNano()}
+	if st.PID == 0 && st.Since.IsZero() {
+		k.spec = st.Spec
+	}
+	return k
 }
 
 // obs is what the server saw of one run: first is a time by which it had

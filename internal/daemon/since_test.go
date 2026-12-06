@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/supapi"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
@@ -115,7 +116,7 @@ func TestProgramHealthFollowsWhatWarrenSaw(t *testing.T) {
 	r := newSupervisorRig(t)
 	old := at(-60_000)
 	r.pass(0, 100, webRun(old, ""))
-	if p := r.web(); !p.observed || p.ran != 0 {
+	if p := r.web(); !p.observed || p.ran != 0 || !p.firstRun.Equal(at(100)) || !p.firstSeen.Equal(at(100)) {
 		t.Fatalf("first sighting: %+v", p)
 	}
 	r.pass(2000, 2100, webRun(old, ""))
@@ -215,23 +216,57 @@ func TestUnhealthyProgramsSaysWhy(t *testing.T) {
 	now := at(100_000)
 	progs := map[string]ProgramStatus{
 		"once":    {Name: "once", Enabled: true, State: "running", observed: true, ran: 0, firstRun: at(0)},
+		"fresh":   {Name: "fresh", Enabled: true, State: "running", observed: true, ran: time.Second, firstRun: at(99_000)},
 		"looping": {Name: "looping", Enabled: true, State: "running", observed: true, ran: 1500 * time.Millisecond, firstRun: at(98_500), Restarts: 9},
-		"good":    {Name: "good", Enabled: true, State: "running", observed: true, ran: time.Minute, firstRun: at(0), firstSeen: at(0)},
+		"stale":   {Name: "stale", Enabled: true, State: "running", observed: true, ran: 2 * time.Second, firstRun: at(0), Restarts: 1},
+		"good":    {Name: "good", Enabled: true, State: "running", observed: true, ran: time.Minute, firstRun: at(0), firstSeen: at(50_000)},
 		"old":     {Name: "old", Enabled: true, State: "running", observed: true, ran: time.Minute, firstRun: at(0), firstSeen: at(0)},
-		"down":    {Name: "down", Enabled: true, State: "failed", Restarts: 3},
+		"down":    {Name: "down", Enabled: true, State: "failed", Restarts: 3, Detail: "exit 1"},
+		"waiting": {Name: "waiting", Enabled: true, State: "pending", Detail: "no supervisor is connected"},
 		"errors":  {Name: "errors", Enabled: true, State: "running"},
 		"off":     {Name: "off"},
 	}
-	objects := map[string]string{key("once"): "", key("looping"): "", key("good"): "", key("old"): "", key("down"): "", key("errors"): "", key("off"): "", key("gone"): ""}
+	objects := map[string]string{}
+	for n := range progs {
+		objects[key(n)] = ""
+	}
+	objects[key("gone")] = ""
 	changed := map[string]bool{key("old"): true, key("good"): true}
-	progs["good"] = ProgramStatus{Name: "good", Enabled: true, State: "running", observed: true, ran: time.Minute, firstRun: at(0), firstSeen: at(50_000)}
 	got := unhealthyPrograms(progs, objects, 30*time.Second, now, changed, at(40_000))
-	want := "down: failed (restarted 3 times); errors: not seen running in a status without an error; gone: unknown to the supervisor; " +
-		"looping: restarted 9 times, the current run seen for 1.5s of 30s; " +
+	want := "down: failed (exit 1), restarted 3 times; errors: not seen running in a status without an error; " +
+		"fresh: the current run, a new one, seen for 1s of 30s; gone: unknown to the supervisor; " +
+		"looping: the current run, a new one, restarted 9 times, seen for 1.5s of 30s; " +
 		"old: still the run from before the candidate's commit; " +
-		"once: seen running for 0s of 30s over 1m40s; a supervisor must report again every few seconds"
+		"once: seen running for 0s of 30s over 1m40s; a supervisor must report again every few seconds; " +
+		"stale: seen running for 2s of 30s over 1m40s; a supervisor must report again every few seconds; " +
+		"waiting: pending (no supervisor is connected)"
 	if got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	if one := restarts(1); one != ", restarted 1 time" {
+		t.Fatalf("%q", one)
+	}
+}
+
+// A node that has not applied the candidate yet says so.
+func TestExplainAttemptNotApplied(t *testing.T) {
+	d := &Daemon{}
+	d.recGen.Store(4)
+	if got := d.explainAttempt(receive.RolloutCheck{Generation: 5}); got != "this node had not applied the candidate yet" {
+		t.Fatalf("%q", got)
+	}
+}
+
+// A supervisor that reports neither a PID nor a start and replaces a process
+// under the same instance is known by its spec: the replacement is new.
+func TestProcessWithoutPidOrStartIsKnownBySpec(t *testing.T) {
+	r := newSupervisorRig(t)
+	r.pass(-5100, -5000, webProc(0, "d0", time.Time{}, ""))
+	r.pass(600, 700, webProc(0, "d1", time.Time{}, ""))
+	r.pass(60_000, 60_100, webProc(0, "d1", time.Time{}, ""))
+	key := object.Identity{Kind: object.KindProgram, Scope: "node", Name: "web"}.Key()
+	if !ownedProgramsRan(map[string]ProgramStatus{"web": r.web()}, map[string]string{key: "x"}, time.Second, map[string]bool{key: true}, at(400)) {
+		t.Fatalf("the replacement of a process that names no PID or start was taken for the old one: %+v", r.web())
 	}
 }
 

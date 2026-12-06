@@ -92,21 +92,30 @@ that has not ended, with its state:
 A supervisor must report again every few seconds for as long as programs
 run, whether or not anything changed (the SDK asks for the desired Programs
 and reports every 150 ms). Warren judges a program healthy for a Rollout or
-a Distribution from what its own clock saw: a run counts for the time between
-the first report that had it `running` and the start of the pass of a later
-report that had the same run `running` again. A run is the `instance`, `pid`,
-`since` and `digest` of the entry together, so these must stay the same on
-every report of one process and change when the process is replaced. The
-`since` of a running entry is otherwise only shown in `warren status`: it may
-be missing or in whole seconds and health does not depend on it. A supervisor
-that reports only on a change is never seen to have run for any time, so its
-Rollouts time out and run `onFailure`; the failure says which program was
-seen running for how long. A report whose entry carries an `error` repeats
-what was last known and is no sighting. Warren starts counting again when it
-restarts. A supervisor should begin each pass with `GET
-/v1/supervisor/desired`, which tells Warren that the report that follows was
-inspected after that time; without it, only the time of the previous report
-is known.
+a Distribution from what the supervisor reports, on its own clock: a run
+counts for the time between the first report that had it `running` and the
+start of the pass of a later report that had the same run `running` again.
+A run is the `instance`, `pid`, `since` and `digest` of the entry together.
+
+The supervisor is trusted local code and Warren does not try to catch one
+that misreports what it runs. It must report each launch as a new process:
+a new `instance`, or a new `pid` and `since` (a supervisor that reports
+neither a `pid` nor a `since` must use a new `instance` or a new `digest`),
+and it must not report an old process under a new `digest`. A Program a
+Rollout candidate changed counts only if Warren first saw its process (the
+instance, pid and since, whatever digest) at or after the second of the
+commit; this is a guard against honest mistakes, not against a lying
+supervisor. The `since` of a running entry is otherwise only shown in `warren
+status`: it may be missing or in whole seconds. A supervisor that reports only
+on a change is never seen to have run for any time, so its Rollouts time out
+and run `onFailure`; the failure names the program and how long it was seen
+running. A report whose entry carries an `error` repeats what was last known
+and is no sighting. Warren starts counting again when it restarts. A
+supervisor should begin each pass with `GET /v1/supervisor/desired`, which
+tells Warren that the report that follows was inspected after that time;
+without it, only the time of the previous report of the session is known, and
+the first report of a session without it may start a run but never extends
+one.
 
 An entry without an `instance` describes a program that has none:
 `starting`, `stopped` (disabled) or `failed` (it exited and is not

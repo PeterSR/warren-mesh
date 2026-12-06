@@ -80,13 +80,16 @@ func formatSince(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 // for a fresh window.
 //
 // A program that must be new (notBefore, the candidate's commit; zero for
-// none) counts only if Warren first saw this run at or after the second of
-// the commit: a run it saw before was the old version. The supervisor's
-// reported start is not used, since a supervisor may report it in whole
-// seconds or not at all, and the second of slack absorbs a small step of the
-// wall clock between the commit and the first report. The digest of what the
-// supervisor runs, which the status must match, already keeps an instance of
-// the old spec from counting.
+// none) counts only if Warren first saw this process (the instance, PID and
+// start the supervisor reports, whatever spec it runs under) at or after the
+// second of the commit: a process it saw before was the old version. The
+// supervisor's reported start is not used for that, since a supervisor may
+// report it in whole seconds or not at all, and the second of slack absorbs a
+// small step of the wall clock between the commit and the first report. The
+// supervisor is trusted to report each launch as a new process; the digest the
+// status must match keeps an instance of the old spec from counting, and the
+// process rule is a guard against honest mistakes, not against a supervisor
+// that misreports what it runs.
 func (p ProgramStatus) ranHealthy(window time.Duration, notBefore time.Time) bool {
 	if p.State != supervisor.StateRunning || !p.observed || p.ran < window {
 		return false
@@ -94,12 +97,31 @@ func (p ProgramStatus) ranHealthy(window time.Duration, notBefore time.Time) boo
 	return notBefore.IsZero() || !p.firstSeen.Before(notBefore.Truncate(time.Second))
 }
 
+// detail and restarts add to a reason the program's own account of itself
+// and how often it restarted, when there is something to say.
+func detail(d string) string {
+	if d == "" {
+		return ""
+	}
+	return " (" + d + ")"
+}
+
+func restarts(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return ", restarted 1 time"
+	}
+	return fmt.Sprintf(", restarted %d times", n)
+}
+
 // unhealthyPrograms says in a few words which enabled Programs among
 // objects have not run for the window and why, for the detail of an attempt
-// that failed by timeout. A program that restarts has a new, short run: it is
-// said to have restarted, not blamed on the supervisor. Only a run first seen
-// at least the window ago and still short of it is the sign of a supervisor
-// that does not report again while programs run. changed and committedAt are
+// that failed by timeout. A program whose current run is new (it restarted)
+// is said to have restarted, not blamed on the supervisor. Only a run first
+// seen at least the window ago and still short of it is the sign of a
+// supervisor that does not report again while programs run. changed and committedAt are
 // those of ownedProgramsRan.
 func unhealthyPrograms(progs map[string]ProgramStatus, objects map[string]string, window time.Duration, now time.Time, changed map[string]bool, committedAt time.Time) string {
 	var out []string
@@ -118,15 +140,15 @@ func unhealthyPrograms(progs map[string]ProgramStatus, objects map[string]string
 			out = append(out, id.Name+": unknown to the supervisor")
 		case !p.Enabled || p.ranHealthy(window, notBefore):
 		case p.State != supervisor.StateRunning:
-			out = append(out, fmt.Sprintf("%s: %s (restarted %d times)", id.Name, p.State, p.Restarts))
+			out = append(out, id.Name+": "+p.State+detail(p.Detail)+restarts(p.Restarts))
 		case !p.observed:
 			out = append(out, id.Name+": not seen running in a status without an error")
 		case p.ran >= window:
 			out = append(out, id.Name+": still the run from before the candidate's commit")
-		case p.Restarts > 0 || now.Sub(p.firstRun) < window:
-			out = append(out, fmt.Sprintf("%s: restarted %d times, the current run seen for %s of %s", id.Name, p.Restarts, p.ran.Round(time.Millisecond), window))
-		default:
+		case now.Sub(p.firstRun) >= window:
 			out = append(out, fmt.Sprintf("%s: seen running for %s of %s over %s; a supervisor must report again every few seconds", id.Name, p.ran.Round(time.Millisecond), window, now.Sub(p.firstRun).Round(time.Second)))
+		default:
+			out = append(out, fmt.Sprintf("%s: the current run, a new one%s, seen for %s of %s", id.Name, restarts(p.Restarts), p.ran.Round(time.Millisecond), window))
 		}
 	}
 	return strings.Join(out, "; ")
