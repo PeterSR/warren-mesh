@@ -1,5 +1,5 @@
 // Command notices writes THIRD_PARTY_NOTICES from the modules linked into the
-// release binaries: the mains that .goreleaser.yaml builds, on every platform
+// release binaries: the released binaries of internal/modules, on every platform
 // it builds them for. The license and notice files come from the module cache.
 // Run it from the module root:
 //
@@ -20,15 +20,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/warren-mesh/warren-mesh/internal/modules"
 )
 
 const output = "THIRD_PARTY_NOTICES"
-
-var targets = []string{
-	"linux/amd64", "linux/arm64",
-	"darwin/amd64", "darwin/arm64",
-	"windows/amd64", "windows/arm64",
-}
 
 // about gives each linked module its license and why it is linked.
 var about = map[string][2]string{
@@ -88,21 +84,16 @@ func main() {
 }
 
 func generate() ([]byte, error) {
-	mains, err := releaseMains()
-	if err != nil {
-		return nil, err
-	}
 	linked := map[string]string{}
-	for _, t := range targets {
-		goos, goarch, _ := strings.Cut(t, "/")
-		out, err := goCmd([]string{"CGO_ENABLED=0", "GOOS=" + goos, "GOARCH=" + goarch},
-			append([]string{"list", "-e", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}"}, mains...)...)
-		if err != nil {
-			return nil, err
-		}
-		for _, line := range strings.Fields(strings.ReplaceAll(out, " ", "@")) {
-			path, version, _ := strings.Cut(line, "@")
-			linked[path] = version
+	for _, b := range modules.Released() {
+		for _, t := range b.Platforms {
+			goos, goarch, _ := strings.Cut(t, "/")
+			out, err := goCmd(filepath.FromSlash(b.Module), []string{"CGO_ENABLED=0", "GOOS=" + goos, "GOARCH=" + goarch},
+				"list", "-e", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}", b.Main)
+			if err != nil {
+				return nil, err
+			}
+			collect(linked, out)
 		}
 	}
 	paths := make([]string, 0, len(linked))
@@ -120,7 +111,7 @@ func generate() ([]byte, error) {
 			missing = append(missing, p)
 			continue
 		}
-		dir, err := goCmd(nil, "list", "-m", "-f", "{{.Dir}}", p+"@"+linked[p])
+		dir, err := goCmd("", nil, "list", "-m", "-f", "{{.Dir}}", p+"@"+linked[p])
 		if err != nil {
 			return nil, err
 		}
@@ -167,25 +158,25 @@ func generate() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// releaseMains reads the main packages that .goreleaser.yaml builds.
-func releaseMains() ([]string, error) {
-	raw, err := os.ReadFile(".goreleaser.yaml")
-	if err != nil {
-		return nil, err
+// collect adds the "path version" lines of a go list run to linked. Modules
+// of this repository are skipped: they are built from source, have no license
+// entry and no resolvable version of their own. The version of any other
+// module is the one in the module's build list; gen -check makes sure that
+// every binary links one version per module.
+func collect(linked map[string]string, out string) {
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 || modules.InRepo(f[0]) {
+			continue
+		}
+		linked[f[0]] = f[1]
 	}
-	var mains []string
-	for _, m := range regexp.MustCompile(`(?m)^\s+main:\s*(\S+)\s*$`).FindAllStringSubmatch(string(raw), -1) {
-		mains = append(mains, m[1])
-	}
-	if len(mains) == 0 {
-		return nil, fmt.Errorf(".goreleaser.yaml names no main packages")
-	}
-	return mains, nil
 }
 
-func goCmd(env []string, args ...string) (string, error) {
+func goCmd(dir string, env []string, args ...string) (string, error) {
 	cmd := exec.Command("go", args...)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Dir = dir
+	cmd.Env = append(append(os.Environ(), "GOWORK=off"), env...)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {

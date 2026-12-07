@@ -21,6 +21,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
 	"github.com/warren-mesh/warren-mesh/internal/invite"
 	"github.com/warren-mesh/warren-mesh/internal/preset"
+	"github.com/warren-mesh/warren-mesh/internal/testbin"
 	"github.com/warren-mesh/warren-mesh/internal/testproc"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 	"github.com/warren-mesh/warren-mesh/sdk/version"
@@ -307,11 +308,7 @@ func newHostEnv(t *testing.T) *hostEnv {
 	if err := os.Mkdir(e.bins, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	build := exec.CommandContext(ctx, "go", "build", "-o", e.bins+string(filepath.Separator),
-		"../warren", "../warren-exec", "../warren-link-ssh", "../warren-link-tcp", "../warren-tailscale", "../warren-update")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build binaries: %v\n%s", err, out)
-	}
+	testbin.Build(t, ctx, e.bins, "warren", "warren-exec", "warren-link-ssh", "warren-link-tcp", "warren-tailscale", "warren-update")
 	sleeper := exec.CommandContext(ctx, "go", "build", "-o", filepath.Join(e.bins, "sleeper"), "./testdata/sleeper")
 	if out, err := sleeper.CombinedOutput(); err != nil {
 		t.Fatalf("build sleeper: %v\n%s", err, out)

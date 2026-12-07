@@ -21,6 +21,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/preset"
+	"github.com/warren-mesh/warren-mesh/internal/testbin"
 	"github.com/warren-mesh/warren-mesh/internal/testproc"
 	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
 	"github.com/warren-mesh/warren-mesh/sdk/version"
@@ -64,11 +65,7 @@ func newBurrowRig(t *testing.T) *burrowRig {
 	if err := os.Mkdir(bins, 0700); err != nil {
 		t.Fatal(err)
 	}
-	build := exec.CommandContext(ctx, "go", "build", "-o", bins+string(filepath.Separator),
-		"../warren", "../warren-exec", "../warren-link-ssh", "../warren-link-tcp", "../warren-tailscale", "../warren-update")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build binaries: %v\n%s", err, out)
-	}
+	testbin.Build(t, ctx, bins, "warren", "warren-exec", "warren-link-ssh", "warren-link-tcp", "warren-tailscale", "warren-update")
 	putTestFile(t, filepath.Join(bins, "systemctl"), "#!/bin/sh\nexit 0\n", 0700)
 	putTestFile(t, filepath.Join(bins, "ssh"), fakeSSH, 0700)
 	putTestFile(t, filepath.Join(bins, "scp"), fakeSCP, 0700)

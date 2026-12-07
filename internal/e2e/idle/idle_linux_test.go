@@ -118,7 +118,9 @@ func isolateHome() (string, error) {
 
 func goBuild(t *testing.T, out, pkg string) supervisor.Binary {
 	t.Helper()
-	if raw, err := exec.Command("go", "build", "-o", out, pkg).CombinedOutput(); err != nil {
+	build := exec.Command("go", "build", "-o", out, pkg)
+	build.Env = append(os.Environ(), "GOWORK=off")
+	if raw, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build %s: %v\n%s", pkg, err, raw)
 	}
 	hash, err := fsutil.SHA256File(out)

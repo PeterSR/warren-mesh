@@ -308,3 +308,48 @@ func TestFixcheckPackageFailureCounts(t *testing.T) {
 		t.Fatalf("verdicts %v:\n%s", got, res.report())
 	}
 }
+
+// A package in a nested module is tested from that module's directory, so a
+// tree split into several modules works as a single-module one does.
+func TestFixcheckPackageInNestedModule(t *testing.T) {
+	r := newRepo(t)
+	r.write("nest/go.mod", "module example.com/fx/nest\n\ngo 1.24\n")
+	r.write("nest/add/add.go", "package add\n\nfunc Add(a, b int) int { return a - b }\n")
+	r.commit("the bug")
+	r.write("nest/add/add.go", "package add\n\nfunc Add(a, b int) int { return a + b }\n")
+	r.write("nest/add/add_test.go", "package add\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal(1)\n\t}\n}\n")
+	res, err := check(context.Background(), r.root, r.commit("fix"), options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := verdicts(res)
+	if got["nest/add.TestAdd"] != fails || res.bad() {
+		t.Fatalf("verdicts %v:\n%s", got, res.report())
+	}
+}
+
+func TestModuleOf(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"go.mod", "m/go.mod", "m/n/go.mod"} {
+		p := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("module x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for dir2, want := range map[string][2]string{
+		"a/b":     {".", "./a/b"},
+		"m":       {"m", "."},
+		"m/x/y":   {"m", "./x/y"},
+		"m/n/z":   {"m/n", "./z"},
+		"m/n":     {"m/n", "."},
+		"missing": {".", "./missing"},
+	} {
+		mod, pat := moduleOf(dir, dir2)
+		if rel, _ := filepath.Rel(dir, mod); filepath.ToSlash(rel) != want[0] || pat != want[1] {
+			t.Errorf("moduleOf(%q) = %q, %q; want %q", dir2, rel, pat, want)
+		}
+	}
+}

@@ -117,7 +117,7 @@ func run(stdout, stderr io.Writer) error {
 
 	fmt.Fprintln(stdout, "== goreleaser snapshot")
 	var glog bytes.Buffer
-	env := append(os.Environ(), "WARREN_RELEASE_KEYS="+strings.Join(keys, ","))
+	env := append(os.Environ(), "GOWORK=off", "WARREN_RELEASE_KEYS="+strings.Join(keys, ","))
 	if err := command(&glog, &glog, env, goreleaser, "release", "--snapshot", "--clean", "--skip=sign,sbom"); err != nil {
 		stderr.Write(glog.Bytes())
 		return err

@@ -33,6 +33,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/modules"
 )
 
 func main() {
@@ -78,11 +80,15 @@ func run(ctx context.Context, stdout, stderr io.Writer) error {
 		stderr.Write(log.Bytes())
 		return fmt.Errorf("the dry run failed: %w", err)
 	}
+	systemd, ok := modules.Repo.Find("warren-systemd")
+	if !ok {
+		return errors.New("warren-systemd is not in the module registry")
+	}
 	// The container is Linux on the host's architecture. Its image has no Go,
 	// so the test binary and the in-container program are built here.
-	goEnv := append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+	goEnv := append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
 	for _, b := range [][]string{
-		{"test", "-c", "-o", filepath.Join(release, "systemd.test"), "./cmd/warren-systemd"},
+		{"-C", systemd.Module, "test", "-c", "-o", filepath.Join(release, "systemd.test"), systemd.Main},
 		{"build", "-o", filepath.Join(release, "inside"), "./scripts/smoke/inside"},
 	} {
 		if err := runCmd(ctx, goEnv, stderr, stderr, "go", b...); err != nil {

@@ -577,6 +577,7 @@ func TestRaceProcessPackagesFitAgentCap(t *testing.T) {
 		bin := filepath.Join(t.TempDir(), filepath.Base(pkg)+".test")
 		build := exec.Command("go", "test", "-race", "-c", "-o", bin, pkg)
 		build.Dir = root
+		build.Env = append(os.Environ(), "GOWORK=off")
 		if out, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", pkg, err, out)
 		}
@@ -601,7 +602,9 @@ func tail(s string) string {
 
 func moduleRoot(t *testing.T) string {
 	t.Helper()
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}").Output()
+	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}")
+	list.Env = append(os.Environ(), "GOWORK=off")
+	out, err := list.Output()
 	if err != nil {
 		t.Fatal(err)
 	}

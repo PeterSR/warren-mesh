@@ -12,6 +12,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/warren-mesh/warren-mesh/internal/testbin"
 	"github.com/warren-mesh/warren-mesh/sdk/version"
 )
 
@@ -60,7 +61,7 @@ func TestTemplatesMatchPresets(t *testing.T) {
 		preset[o.Kind+"/"+o.Metadata.Name] = normal(t, o.Spec)
 	}
 	for binary, program := range plugins {
-		file := filepath.Join("..", "..", "cmd", binary, binary+".warren.yaml")
+		file := testbin.Template(t, binary)
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

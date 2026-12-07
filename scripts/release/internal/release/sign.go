@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/warren-mesh/warren-mesh/internal/modules"
 )
 
 var versionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
@@ -15,11 +17,15 @@ var versionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
 // ValidVersion reports whether s is a release version, without a leading v.
 func ValidVersion(s string) bool { return versionRe.MatchString(s) }
 
-// binaries are the programs of a platform that presets and bundles name.
-var binaries = []string{
-	"warren", "warren-exec", "warren-systemd", "warren-link-tcp",
-	"warren-link-ssh", "warren-tailscale", "warren-update",
-}
+// binaries are the programs of a platform that presets and bundles name: the
+// released binaries of the module registry.
+var binaries = func() []string {
+	var names []string
+	for _, b := range modules.Released() {
+		names = append(names, b.Name)
+	}
+	return names
+}()
 
 // SignOptions is what Sign needs.
 type SignOptions struct {

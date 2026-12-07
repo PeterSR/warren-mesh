@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
+	"github.com/warren-mesh/warren-mesh/internal/testbin"
 	"github.com/warren-mesh/warren-mesh/sdk/link"
 	"github.com/warren-mesh/warren-mesh/sdk/link/tcplink"
 
@@ -319,7 +320,7 @@ func stringify(m map[string]json.RawMessage) map[string]string {
 // The update plugin's template: a Program, a Service and a StoreAccess.
 func updateTemplate(t *testing.T) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "warren-update", "warren-update.warren.yaml"))
+	raw, err := os.ReadFile(testbin.Template(t, "warren-update"))
 	if err != nil {
 		t.Fatal(err)
 	}

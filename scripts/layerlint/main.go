@@ -38,6 +38,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/warren-mesh/warren-mesh/internal/modules"
 )
 
 // The layers, lowest first.
@@ -115,9 +117,13 @@ func run(dir string) ([]string, error) {
 	seen := map[string]bool{}
 	// Every platform builds different files, so every one is checked.
 	for _, goos := range []string{"linux", "darwin", "windows"} {
-		pkgs, err := list(dir, goos)
-		if err != nil {
-			return nil, err
+		var pkgs []Package
+		for _, m := range modules.Repo.Modules {
+			ps, err := list(filepath.Join(dir, filepath.FromSlash(m.Dir)), goos)
+			if err != nil {
+				return nil, err
+			}
+			pkgs = append(pkgs, ps...)
 		}
 		for _, p := range pkgs {
 			if !seen[p.Path] {
@@ -141,12 +147,10 @@ func union(a, b []string) []string {
 }
 
 // list asks go list for the packages of the module in dir, built for goos.
+// Paths are relative to modules.Root, so a package of any module of the
+// repository has one name.
 func list(dir, goos string) ([]Package, error) {
-	modOut, err := goCmd(dir, goos, "list", "-m")
-	if err != nil {
-		return nil, err
-	}
-	module := strings.TrimSpace(string(modOut))
+	module := modules.Root
 	out, err := goCmd(dir, goos, "list", "-e", "-json=ImportPath,Imports,TestImports,XTestImports", "./...")
 	if err != nil {
 		return nil, err
@@ -185,7 +189,7 @@ func list(dir, goos string) ([]Package, error) {
 func goCmd(dir, goos string, args ...string) ([]byte, error) {
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOOS="+goos, "CGO_ENABLED=0")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

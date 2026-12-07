@@ -96,6 +96,7 @@ func buildBinaries(t *testing.T) (supervisor.Binary, supervisor.Binary) {
 		build := func(tag string) (supervisor.Binary, error) {
 			path := filepath.Join(dir, tag)
 			cmd := exec.Command("go", "build", "-tags", tag, "-o", path, "../../../cmd/warren")
+			cmd.Env = append(os.Environ(), "GOWORK=off")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return supervisor.Binary{}, fmt.Errorf("%w: %s", err, out)
 			}

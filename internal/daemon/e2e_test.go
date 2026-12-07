@@ -7,9 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/warren-mesh/warren-mesh/internal/svc"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 	"net"
 	"net/http"
 	"os"
@@ -19,6 +16,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/svc"
+	"github.com/warren-mesh/warren-mesh/internal/testbin"
+	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/internal/upgrade"
 
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/object"
@@ -78,8 +80,11 @@ func TestMain(m *testing.M) {
 	sleeperExe = build("sleeper", "./testdata/sleeper")
 	napperExe = build("napper", "./testdata/napper", "-trimpath", "-ldflags=-s -w")
 	crasherExe = build("crasher", "./testdata/crasher")
-	supervisorExe = build("warren-exec", "../../cmd/warren-exec")
-	updateExe = build("warren-update", "../../cmd/warren-update")
+	supervisorExe = filepath.Join(dir, "warren-exec")
+	updateExe = filepath.Join(dir, "warren-update")
+	if err := testbin.BuildTo(context.Background(), dir, "warren-exec", "warren-update"); err != nil {
+		buildErr = err
+	}
 	// Status changes must show within a test's patience.
 	programStatusInterval = 50 * time.Millisecond
 	code := m.Run()

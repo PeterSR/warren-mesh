@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/warren-mesh/warren-mesh/internal/testbin"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -18,9 +19,9 @@ import (
 // the binary), so the test gives it one.
 func TestShippedManifestsApply(t *testing.T) {
 	examples, _ := filepath.Glob("../../examples/*.yaml")
-	templates, _ := filepath.Glob("../../cmd/*/*.warren.yaml")
-	if len(examples) == 0 || len(templates) == 0 {
-		t.Fatalf("found %d examples and %d templates", len(examples), len(templates))
+	templates := testbin.Templates(t)
+	if len(examples) == 0 {
+		t.Fatal("found no examples")
 	}
 	for _, file := range append(examples, templates...) {
 		t.Run(filepath.Base(file), func(t *testing.T) {

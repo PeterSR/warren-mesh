@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -474,13 +475,38 @@ func runPackage(ctx context.Context, wt, dir string, names []string, opt options
 	if opt.race {
 		args = append(args, "-race")
 	}
-	args = append(args, "-run", "^("+strings.Join(names, "|")+")$", "./"+dir)
-	return goTest(ctx, wt, args, dir, names)
+	modDir, rel := moduleOf(wt, dir)
+	args = append(args, "-run", "^("+strings.Join(names, "|")+")$", rel)
+	return goTest(ctx, modDir, args, dir, names)
 }
 
-func goTest(ctx context.Context, wt string, args []string, pkg string, names []string) ([]testResult, error) {
+// moduleOf finds the module that holds the package directory dir of the
+// worktree wt: the nearest go.mod at or above wt/dir, inside wt. It returns
+// that module's directory and the package's pattern relative to it. A tree
+// from before a split into modules has one go.mod at its root, and one from
+// after it has several, so no registry is needed.
+func moduleOf(wt, dir string) (modDir, pattern string) {
+	d := filepath.FromSlash(dir)
+	for {
+		if _, err := os.Stat(filepath.Join(wt, d, "go.mod")); err == nil || d == "." || d == "" {
+			break
+		}
+		d = filepath.Dir(d)
+	}
+	if d == "" {
+		d = "."
+	}
+	rel, err := filepath.Rel(d, filepath.FromSlash(dir))
+	if err != nil || rel == "." {
+		return filepath.Join(wt, d), "."
+	}
+	return filepath.Join(wt, d), "./" + filepath.ToSlash(rel)
+}
+
+func goTest(ctx context.Context, modDir string, args []string, pkg string, names []string) ([]testResult, error) {
 	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = wt
+	cmd.Dir = modDir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
