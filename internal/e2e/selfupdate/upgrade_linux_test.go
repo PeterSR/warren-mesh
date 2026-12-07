@@ -198,7 +198,9 @@ func meshForUpgrade(t *testing.T) *localMesh {
 // a candidate to reach a fault point would fail on a runner too loaded to
 // start one in 5 s, whatever the test is about. So Start waits, on the
 // condition the product waits for (the launch is recorded, or it has
-// exited), for as long as the test safety net allows.
+// exited), for as long as the test safety net allows. Follow-up SUP-1 (the
+// fixed 5 s start bound and its misleading "did not start" wording) removes
+// the need for this wrapper; drop it when that lands.
 type patientBackend struct{ supervisor.Backend }
 
 func (b patientBackend) Start(ctx context.Context, l supervisor.Launch) error {
@@ -206,18 +208,20 @@ func (b patientBackend) Start(ctx context.Context, l supervisor.Launch) error {
 	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 		return err
 	}
-	deadline := time.Now().Add(testwait.Timeout())
-	for time.Now().Before(deadline) {
-		if p, err := b.Backend.Inspect(ctx, l); err == nil && (p.Running || p.Exit != nil) {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
+	var inspectErr error
+	waitErr := testwait.Until(ctx, func() bool {
+		p, err := b.Backend.Inspect(ctx, l)
+		inspectErr = err
+		return err == nil && (p.Running || p.Exit != nil)
+	})
+	switch {
+	case waitErr == nil:
+		return nil
+	case errors.Is(waitErr, testwait.ErrTimeout):
+		return fmt.Errorf("launch not recorded within the test safety net (the product's own 5 s start bound fired first: %w; last Inspect error: %v)", err, inspectErr)
+	default:
+		return fmt.Errorf("start abandoned by the caller's context while waiting for the launch (the product's own 5 s start bound fired first: %v; last Inspect error: %v): %w", err, inspectErr, waitErr)
 	}
-	return err
 }
 
 func (m *localMesh) start() {

@@ -14,6 +14,8 @@
 package testwait
 
 import (
+	"context"
+	"errors"
 	"os"
 	"strconv"
 	"testing"
@@ -93,6 +95,38 @@ func Recv[T any](t testing.TB, ch <-chan T, what string) (T, bool) {
 func Closed[T any](t testing.TB, ch <-chan T, what string) {
 	t.Helper()
 	Recv(t, ch, what)
+}
+
+// ErrTimeout is what Until returns when the scaled default timeout passes
+// before the condition holds.
+var ErrTimeout = errors.New("testwait: timed out")
+
+// Until is For for code that has no testing.TB, such as a test double's
+// method, and must return an error instead of failing the test. It polls
+// cond until it holds (nil), ctx ends (ctx.Err()) or the scaled default
+// timeout passes (ErrTimeout), so the caller can tell which bound fired.
+func Until(ctx context.Context, cond func() bool) error {
+	timer := time.NewTimer(Timeout())
+	defer timer.Stop()
+	pause := firstPoll
+	for {
+		if cond() {
+			return nil
+		}
+		wake := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			wake.Stop()
+			return ctx.Err()
+		case <-timer.C:
+			wake.Stop()
+			return ErrTimeout
+		case <-wake.C:
+		}
+		if pause < maxPoll {
+			pause = min(pause*2, maxPoll)
+		}
+	}
 }
 
 func wait(t testing.TB, limit time.Duration, what string, cond func() bool) {

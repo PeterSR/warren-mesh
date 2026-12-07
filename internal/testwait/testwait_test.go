@@ -1,6 +1,8 @@
 package testwait
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -108,5 +110,21 @@ func TestRecvTimesOut(t *testing.T) {
 	})
 	if !strings.Contains(msg, "waiting for silence") {
 		t.Fatalf("message = %q", msg)
+	}
+}
+
+func TestUntil(t *testing.T) {
+	n := 0
+	if err := Until(context.Background(), func() bool { n++; return n > 2 }); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := Until(ctx, func() bool { return false }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+	t.Setenv(scaleEnv, "0.0001")
+	if err := Until(context.Background(), func() bool { return false }); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("got %v, want ErrTimeout", err)
 	}
 }
