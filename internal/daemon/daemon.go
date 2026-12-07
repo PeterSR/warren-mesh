@@ -148,6 +148,10 @@ type Daemon struct {
 	closing   bool
 	wg        sync.WaitGroup
 	closeOnce sync.Once
+	// inflight counts requests inside their handler. It drops before the
+	// request's wg.Done, so once Close has returned it is zero exactly when
+	// Close waited for every handler.
+	inflight atomic.Int64
 
 	mu       sync.Mutex
 	programs map[string]program // the reconciled programs, for status
@@ -328,6 +332,8 @@ func (d *Daemon) tracked(h http.Handler) http.Handler {
 			return
 		}
 		defer d.wg.Done()
+		d.inflight.Add(1)
+		defer d.inflight.Add(-1) // before wg.Done
 		h.ServeHTTP(w, r)
 	})
 }

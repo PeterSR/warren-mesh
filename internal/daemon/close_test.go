@@ -50,6 +50,15 @@ func leakedAfter(before map[string]string) []string {
 		if strings.Contains(creator, "_test.go") {
 			continue // the test's own goroutines (still unwinding after their Done) are not the daemon's
 		}
+		if strings.Contains(frames, "(*Daemon).tracked.func1") {
+			// A request goroutine is the server's, not the daemon's: the
+			// daemon's part of it is the tracked closure, and a handler
+			// still running is caught by the inflight check, which does not
+			// depend on when this snapshot lands. What is left of such a
+			// goroutine after Close is only it unwinding past its Done.
+			// Anything a handler started has its own stack and is checked.
+			continue
+		}
 		for _, pkg := range []string{"internal/daemon.", "internal/mesh.", "internal/peer."} {
 			if strings.Contains(frames, "warren-mesh/"+pkg) {
 				out = append(out, block)
@@ -115,6 +124,9 @@ func TestCloseJoinsEverythingTheDaemonStarted(t *testing.T) {
 	close(stopRequests)
 	requests.Wait()
 	client.CloseIdleConnections()
+	if n := d.inflight.Load(); n != 0 {
+		t.Fatalf("%d requests still inside their handler when Close returned", n)
+	}
 	if left := leakedAfter(before); len(left) > 0 {
 		t.Fatalf("%d goroutines outlived Close:\n%s", len(left), strings.Join(left, "\n\n"))
 	}
