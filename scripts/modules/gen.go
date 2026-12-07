@@ -45,7 +45,7 @@ func genBuilds(r modules.Registry) string {
 		}
 		fmt.Fprintf(&sb, "    main: %s\n", b.Main)
 		fmt.Fprintf(&sb, "    binary: %s\n", b.Name)
-		sb.WriteString("    env:\n      - CGO_ENABLED=0\n")
+		sb.WriteString("    env:\n      - CGO_ENABLED=0\n      - GOWORK=off\n")
 		fmt.Fprintf(&sb, "    goos: [%s]\n", strings.Join(goos, ", "))
 		fmt.Fprintf(&sb, "    goarch: [%s]\n", strings.Join(goarch, ", "))
 		sb.WriteString("    flags:\n      - -trimpath\n")

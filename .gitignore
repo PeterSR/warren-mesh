@@ -5,6 +5,9 @@
 /testlint
 /layerlint
 /dist/
+# A workspace lets a plugin compile an import of the core; the modules are built alone (GOWORK=off).
+go.work
+go.work.sum
 /cmd/*/warren
 /cmd/*/warren-*
 !/cmd/*/warren-*.warren.yaml

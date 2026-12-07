@@ -2,17 +2,33 @@
 
 Thanks for considering a contribution. You need Go 1.26 or newer.
 
+The repository has several Go modules, built alone with the workspace off.
+`go run ./scripts/modules` runs a go command in every module (the command line
+CI uses), so every command below goes through it:
+
 ```
-go test -race -short ./...           # the fast run, CI on pull requests and main
-go test -race -timeout 40m ./...     # the full run, end-to-end meshes included
-gofmt -l .                           # must print nothing
-go vet ./...
-GOOS=darwin go vet ./... && GOOS=windows go vet ./...
+go run ./scripts/modules go test -race -short ./...        # the fast run, CI on pull requests and main
+go run ./scripts/modules go test -race -timeout 40m ./...  # the full run, end-to-end meshes included
+gofmt -l .                                                 # must print nothing
+go run ./scripts/modules gen -check                        # module rules and generated files
+go run ./scripts/modules go mod tidy -diff
+go run ./scripts/modules go vet ./...
+go run ./scripts/modules -goos darwin go vet ./... && go run ./scripts/modules -goos windows go vet ./...
 go run ./scripts/xbuild              # all six release platforms build
 go run ./scripts/notices -check      # THIRD_PARTY_NOTICES covers every linked module
 go run ./scripts/testlint            # no sleeps or fixed deadlines in tests
 go run ./scripts/layerlint           # packages import only their own layer or lower
 ```
+
+To test some packages only, name them after `--`:
+`go run ./scripts/modules go test -race -- ./internal/daemon/...`. The tool
+sends each pattern to the module that owns it.
+
+There is no committed `go.work`: a workspace lets a plugin compile an import of
+the core, which CI refuses. For an editor or an ad hoc command you can opt in
+with `go work init && go work use -r .`; `go.work` and `go.work.sum` are
+ignored by git. Check with the commands above (they set `GOWORK=off`) before
+you push.
 
 A new package has to be placed in a layer (`scripts/layerlint/layers.txt`; see
 the Layers section of `docs/architecture.md`).

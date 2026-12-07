@@ -14,6 +14,8 @@ permissions:
   contents: read
 
 env:
+  # Every module is built alone: a workspace would let a plugin compile an import of the core.
+  GOWORK: "off"
   # The jobs run the process tests without a scope (the fallback limits a helper's
   # threads); the scope job below turns the scope on and requires it.
   WARREN_TEST_SANDBOX: fallback
@@ -32,11 +34,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go }}
-      - run: go test -race -short ./...
+          cache-dependency-path: "**/go.sum"
+      - run: go run ./scripts/modules go test -race -short ./...
       - name: own primitives, and under every order of their racing events (owntest build)
-        run: go test -race -count=1 -tags owntest ./internal/own/
+        run: go run ./scripts/modules go test -race -count=1 -tags owntest -- ./internal/own/
       - name: the SDK's dial under a cancel at a named point (owntest build)
-        run: go test -race -count=1 -tags owntest -run 'TestDialCancelAsTheAnswerArrives' ./sdk/client/
+        run: go run ./scripts/modules go test -race -count=1 -tags owntest -run 'TestDialCancelAsTheAnswerArrives' -- ./sdk/client/
 
   full:
     # Every test at full length, including the end-to-end meshes and the
@@ -50,7 +53,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-      - run: go test -race -timeout 40m ./...
+          cache-dependency-path: "**/go.sum"
+      - run: go run ./scripts/modules go test -race -timeout 40m ./...
 
   one-cpu:
     # The process-heavy packages on one CPU, without -race, because the races
@@ -66,12 +70,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
+          cache-dependency-path: "**/go.sum"
       - name: build the test binaries on all CPUs
-        run: go test -count=1 -run '^$' ./internal/procobs/... ./sdk/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/... > /dev/null
+        run: go run ./scripts/modules go test -count=1 -run '^$' -- ./internal/procobs/... ./sdk/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/... > /dev/null
       - name: the process-heavy packages on one CPU
         env:
           WARREN_TEST_TIMEOUT_SCALE: "4"
-        run: GOMAXPROCS=1 taskset -c 0 go test -short -count=1 -shuffle=on -timeout 25m ./internal/procobs/... ./sdk/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/...
+        run: GOMAXPROCS=1 taskset -c 0 go run ./scripts/modules go test -short -count=1 -shuffle=on -timeout 25m -- ./internal/procobs/... ./sdk/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/...
 
   scope:
     # The path a developer machine takes: the test binaries re-exec into a
@@ -88,6 +93,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
+          cache-dependency-path: "**/go.sum"
       - name: start a user systemd manager
         run: |
           uid=$(id -u)
@@ -108,12 +114,12 @@ jobs:
         env:
           WARREN_TEST_SLICE_RESET: "1"
         run: |
-          go test -race -count=1 -v -timeout 20m ./internal/warrentest/... | tee scope.log
+          go run ./scripts/modules go test -race -count=1 -v -timeout 20m -- ./internal/warrentest/... | tee scope.log
           if grep -E -- '--- SKIP: ' scope.log | grep -vE -- '--- SKIP: TestNested'; then
             echo "a test that is not a nested inner test was skipped"
             exit 1
           fi
-      - run: go test -race -count=1 -timeout 25m ./sdk/supervisor/... ./internal/procobs/... ./cmd/warren-systemd/... ./internal/daemon/...
+      - run: go run ./scripts/modules go test -race -count=1 -timeout 25m -- ./sdk/supervisor/... ./internal/procobs/... ./cmd/warren-systemd/... ./internal/daemon/...
 
   macos:
     # macOS has no MSG_CMSG_CLOEXEC and treats a message whose descriptors do
@@ -128,10 +134,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-      - run: go test -race -count=1 ./internal/handover ./internal/linkapi ./sdk/link ./sdk/link/tcplink ./internal/testfd ./internal/fsutil ./internal/peer ./internal/warrentest
+          cache-dependency-path: "**/go.sum"
+      - run: go run ./scripts/modules go test -race -count=1 -- ./internal/handover ./internal/linkapi ./sdk/link ./sdk/link/tcplink ./internal/testfd ./internal/fsutil ./internal/peer ./internal/warrentest
       # The own package has darwin code of its own (reset, send queue, TCP state):
       # the whole package runs here, with the order suites of the owntest build.
-      - run: go test -race -count=1 -tags owntest ./internal/own
+      - run: go run ./scripts/modules go test -race -count=1 -tags owntest -- ./internal/own
 
   windows:
     # The harness's parent check reads the parent's image path through the
@@ -145,7 +152,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-      - run: go test -count=1 ./internal/warrentest/...
+          cache-dependency-path: "**/go.sum"
+      - run: go run ./scripts/modules go test -count=1 -- ./internal/warrentest/...
 
   lint:
     runs-on: ubuntu-latest
@@ -160,10 +168,13 @@ jobs:
           # golangci-lint must be able to read the export data of the Go
           # it runs with, so the lint tools follow the release toolchain.
           go-version: "1.26.11"
+          cache-dependency-path: "**/go.sum"
       - name: gofmt
         run: test -z "$(gofmt -l .)"
+      - name: module rules and generated files
+        run: go run ./scripts/modules gen -check
       - name: go mod tidy
-        run: go mod tidy -diff
+        run: go run ./scripts/modules go mod tidy -diff
       - name: test waits
         run: go run ./scripts/testlint
       - name: lint baselines only shrink
@@ -191,29 +202,28 @@ jobs:
           go run ./scripts/testlint -since "$base"
       - name: package layers
         run: go run ./scripts/layerlint
-      - run: go vet ./...
+      - run: go run ./scripts/modules go vet ./...
       - name: go vet with the owntest build, and for darwin and windows
         run: |
-          go vet -tags owntest ./internal/own/
-          GOOS=darwin go vet ./... && GOOS=windows go vet ./...
-          GOOS=darwin go vet -tags owntest ./internal/own/
+          go run ./scripts/modules go vet -tags owntest -- ./internal/own/
+          go run ./scripts/modules -goos darwin go vet ./... && go run ./scripts/modules -goos windows go vet ./...
+          go run ./scripts/modules -goos darwin go vet -tags owntest -- ./internal/own/
       - name: build all six platforms
         run: go run ./scripts/xbuild
       - name: third-party notices cover every linked module
         run: go run ./scripts/notices -check
       - name: staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+        run: go run ./scripts/modules tool staticcheck ./...
       - name: staticcheck with the owntest build, and for darwin
         run: |
-          # installed first: with GOOS=darwin, go run would build the tool for darwin
-          GOBIN="$RUNNER_TEMP/bin" go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
-          "$RUNNER_TEMP/bin/staticcheck" -tags owntest ./internal/own/
-          GOOS=darwin "$RUNNER_TEMP/bin/staticcheck" ./internal/own/
-          GOOS=darwin "$RUNNER_TEMP/bin/staticcheck" -tags owntest ./internal/own/
+          # the tool is built for the host, and the target applies to its runs only
+          go run ./scripts/modules tool staticcheck -tags owntest -- ./internal/own/
+          go run ./scripts/modules -goos darwin tool staticcheck -- ./internal/own/
+          go run ./scripts/modules -goos darwin tool staticcheck -tags owntest -- ./internal/own/
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+        run: go run ./scripts/modules tool govulncheck ./...
       - name: golangci-lint
-        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2 run ./...
+        run: go run ./scripts/modules tool golangci-lint run ./...
       - name: actionlint
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: shellcheck the install script

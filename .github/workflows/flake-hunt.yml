@@ -13,6 +13,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GOWORK: "off"
+
 jobs:
   hunt:
     strategy:
@@ -28,10 +31,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
+          cache-dependency-path: "**/go.sum"
       - name: the full suite three times, in a shuffled order
         run: |
           set -o pipefail
-          go test -race -count=3 -shuffle=on -timeout 110m ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+          go run ./scripts/modules go test -race -count=3 -shuffle=on -timeout 110m ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
       - name: failures
         if: failure()
         run: |
@@ -64,10 +68,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
+          cache-dependency-path: "**/go.sum"
       - name: build the test binaries on all CPUs
         # Compiling on one CPU is slow and tests nothing; only the runs below
         # are pinned. The test cache is not used for the runs (-count).
-        run: go test -count=1 -run '^$' ./... > /dev/null
+        run: go run ./scripts/modules go test -count=1 -run '^$' ./... > /dev/null
       - name: this shard's packages on one CPU, three times, in a shuffled order
         env:
           WARREN_TEST_TIMEOUT_SCALE: "4"
@@ -75,10 +80,10 @@ jobs:
           set -eo pipefail
           # Listed first, so that a go list failure fails the step: a process
           # substitution would hide its exit status.
-          listed="$(go list ./...)"
+          listed="$(go run ./scripts/modules go list ./...)"
           mapfile -t packages < <(printf '%s\n' "$listed" | awk -v shard=${{ matrix.shard }} 'NR % 3 == shard')
           test "${#packages[@]}" -gt 0
-          GOMAXPROCS=1 taskset -c 0 go test -count=3 -shuffle=on -timeout 100m "${packages[@]}" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          GOMAXPROCS=1 taskset -c 0 go run ./scripts/modules go test -count=3 -shuffle=on -timeout 100m -- "${packages[@]}" 2>&1 | tee "$RUNNER_TEMP/test.log"
       - name: failures
         if: failure()
         run: |
