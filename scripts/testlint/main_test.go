@@ -701,7 +701,7 @@ import (
 	"os"
 	"time"
 
-	"example.com/warren/internal/own"
+	"example.com/warren/@OWN@"
 )
 
 func deadlines(c net.Conn) {
@@ -811,7 +811,7 @@ type NamedField struct{ connIface connIface }
 
 func TestConnectionRules(t *testing.T) {
 	root := t.TempDir()
-	write(t, root, "internal/x/x.go", connSource)
+	write(t, root, "internal/x/x.go", strings.ReplaceAll(connSource, "@OWN@", ownDir))
 	found, err := scan(root)
 	if err != nil {
 		t.Fatal(err)
@@ -903,7 +903,7 @@ func TestWrapOfAParameter(t *testing.T) {
 import (
 	"net"
 
-	"example.com/warren/internal/own"
+	"example.com/warren/@OWN@"
 )
 
 func adopts(c net.Conn) *own.Conn { return own.Wrap(c) }
@@ -956,7 +956,7 @@ func fresh(c net.Conn) *own.Conn {
 	return own.Wrap(x.(*net.TCPConn))
 }
 `
-	got := lintRoot(t, map[string]string{"internal/x/x.go": src})
+	got := lintRoot(t, map[string]string{"internal/x/x.go": strings.ReplaceAll(src, "@OWN@", ownDir)})
 	var lines []int
 	for _, g := range got {
 		n, _ := strconv.Atoi(strings.Split(g, ":")[1])

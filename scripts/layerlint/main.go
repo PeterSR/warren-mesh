@@ -55,10 +55,27 @@ const (
 
 var rank = map[string]int{Lib: 0, Framework: 1, Vocabulary: 2, Engine: 3, Composition: 4, Cmd: 5}
 
-// pluginTestMayUse is the set of internal packages a plugin's tests may
-// import. Its members import (outside their test files) only lib packages
-// and each other, so they cannot quietly start importing Warren's nouns.
-var pluginTestMayUse = []string{"internal/testwait", "internal/warrentest"}
+// Shape holds the path shapes the rules key on. The repository's is
+// repoShape; the unit tests use a synthetic one.
+type Shape struct {
+	Internal string            // prefix of the core's internal packages, with a trailing slash
+	IsSDK    func(string) bool // the public SDK
+	IsPlugin func(string) bool // a first-party plugin
+	// PluginTestMayUse is the set of internal packages a plugin's tests may
+	// import. Its members import (outside their test files) only lib
+	// packages and each other, so they cannot quietly start importing
+	// Warren's nouns.
+	PluginTestMayUse []string
+}
+
+var repoShape = Shape{
+	Internal: "internal/",
+	IsSDK:    func(p string) bool { return p == "sdk" || strings.HasPrefix(p, "sdk/") },
+	IsPlugin: func(p string) bool {
+		return strings.HasPrefix(p, "cmd/") && p != "cmd/warren" && !strings.HasPrefix(p, "cmd/warren/")
+	},
+	PluginTestMayUse: []string{"internal/testwait", "internal/warrentest"},
+}
 
 // Package is the part of go list's answer the checker reads. Paths are
 // relative to the module.
@@ -139,7 +156,7 @@ func run(dir string) ([]string, error) {
 			}
 		}
 	}
-	return Check(layers, baseline, all), nil
+	return Check(repoShape, layers, baseline, all), nil
 }
 
 func union(a, b []string) []string {
@@ -205,7 +222,7 @@ func violation(from, to string) string { return from + " -> " + to }
 // Check returns the problems: unplaced packages, imports the layer rules
 // forbid that the baseline does not list, and baseline entries that no
 // longer occur.
-func Check(layers Layers, baseline map[string]bool, pkgs []Package) []string {
+func Check(shape Shape, layers Layers, baseline map[string]bool, pkgs []Package) []string {
 	var problems []string
 	found := map[string]string{}
 	for _, p := range pkgs {
@@ -220,7 +237,7 @@ func Check(layers Layers, baseline map[string]bool, pkgs []Package) []string {
 		}
 		for _, imp := range slices.Concat(p.Imports, p.Tests) {
 			isTest := !slices.Contains(p.Imports, imp)
-			if why := forbidden(layers, p.Path, layer, imp, isTest); why != "" {
+			if why := forbidden(shape, layers, p.Path, layer, imp, isTest); why != "" {
 				found[violation(p.Path, imp)] = why
 			}
 		}
@@ -247,25 +264,19 @@ func sorted[V any](m map[string]V) []string {
 	return keys
 }
 
-func isSDK(p string) bool { return p == "sdk" || strings.HasPrefix(p, "sdk/") }
-
-func isPlugin(p string) bool {
-	return strings.HasPrefix(p, "cmd/") && p != "cmd/warren" && !strings.HasPrefix(p, "cmd/warren/")
-}
-
 // forbidden says why from, in layer, may not import to, or "".
-func forbidden(layers Layers, from, layer, to string, test bool) string {
+func forbidden(shape Shape, layers Layers, from, layer, to string, test bool) string {
 	toLayer, ok := layers.Of(to)
 	if !ok {
 		return "" // reported as unplaced
 	}
-	if isPlugin(from) && strings.HasPrefix(to, "internal/") {
-		if test && slices.Contains(pluginTestMayUse, to) {
+	if shape.IsPlugin(from) && strings.HasPrefix(to, shape.Internal) {
+		if test && slices.Contains(shape.PluginTestMayUse, to) {
 			return ""
 		}
-		return "a plugin imports nothing from internal/; use the SDK"
+		return fmt.Sprintf("a plugin imports nothing from %s; use the SDK", shape.Internal)
 	}
-	if !test && slices.Contains(pluginTestMayUse, from) && toLayer != Lib && !slices.Contains(pluginTestMayUse, to) {
+	if !test && slices.Contains(shape.PluginTestMayUse, from) && toLayer != Lib && !slices.Contains(shape.PluginTestMayUse, to) {
 		return fmt.Sprintf("%s may be imported by plugins' tests, so it imports only lib packages and the other members of that set, not %s", from, to)
 	}
 	if layer == TestOnly {
@@ -280,8 +291,8 @@ func forbidden(layers Layers, from, layer, to string, test bool) string {
 	if test && layer != Lib && layer != Framework {
 		return "" // a test may reach across layers (conformance tests, end to end checks)
 	}
-	if isSDK(from) && strings.HasPrefix(to, "internal/") && rank[toLayer] > rank[Framework] {
-		return fmt.Sprintf("the SDK imports internal %s package %s; only lib and framework may be used", toLayer, to)
+	if shape.IsSDK(from) && strings.HasPrefix(to, shape.Internal) && rank[toLayer] > rank[Framework] {
+		return fmt.Sprintf("the SDK imports %s %s package %s; only lib and framework may be used", shape.Internal, toLayer, to)
 	}
 	switch {
 	case layer == Lib && toLayer != Lib:

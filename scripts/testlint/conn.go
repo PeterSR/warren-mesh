@@ -10,6 +10,9 @@ import (
 // ownAnnotation allows a flagged connection site; a reason must follow.
 const ownAnnotation = "own:ok"
 
+// ownDir is the directory of the connection owner package.
+const ownDir = "internal/own"
+
 // connScope are the directories whose production code owns connections the
 // way internal/own says: the core, the SDK, and the main binary. The plugins
 // under cmd/ cannot import internal/ and are out of scope.
@@ -98,7 +101,7 @@ func checkConnections(r *reporter, f *ast.File, allowed map[int]bool) {
 		}
 		return true
 	})
-	isOwn := func(e ast.Expr) bool { return strings.HasSuffix(pkgOf(e), "/internal/own") }
+	isOwn := func(e ast.Expr) bool { return strings.HasSuffix(pkgOf(e), "/"+ownDir) }
 	// The name of each named struct type; an anonymous one is "-".
 	typeNames := map[*ast.StructType]string{}
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -184,7 +187,7 @@ func embeddedConn(e ast.Expr, pkgOf func(ast.Expr) string, ifaces map[string]boo
 		return ""
 	}
 	pkg := pkgOf(sel.X)
-	if embeddedConns[pkg][sel.Sel.Name] || strings.HasSuffix(pkg, "/internal/own") && sel.Sel.Name == "Conn" {
+	if embeddedConns[pkg][sel.Sel.Name] || strings.HasSuffix(pkg, "/"+ownDir) && sel.Sel.Name == "Conn" {
 		return prefix + sel.X.(*ast.Ident).Name + "." + sel.Sel.Name
 	}
 	return ""
