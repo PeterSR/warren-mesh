@@ -188,12 +188,44 @@ func meshForUpgrade(t *testing.T) *localMesh {
 	return m
 }
 
+// patientBackend is the process backend with a Start that does not give up
+// on a launch the product's own 5 s start bound gave up on. The process
+// backend returns from Start once the launch helper has recorded the
+// process, and fails Start if that takes more than 5 s; the supervisor then
+// abandons the attempt as "the candidate did not start" and the late
+// candidate refuses to run against the changed seed. Both are right for a
+// host that cannot start a process in time, and every test here that needs
+// a candidate to reach a fault point would fail on a runner too loaded to
+// start one in 5 s, whatever the test is about. So Start waits, on the
+// condition the product waits for (the launch is recorded, or it has
+// exited), for as long as the test safety net allows.
+type patientBackend struct{ supervisor.Backend }
+
+func (b patientBackend) Start(ctx context.Context, l supervisor.Launch) error {
+	err := b.Backend.Start(ctx, l)
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		return err
+	}
+	deadline := time.Now().Add(testwait.Timeout())
+	for time.Now().Before(deadline) {
+		if p, err := b.Backend.Inspect(ctx, l); err == nil && (p.Running || p.Exit != nil) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	return err
+}
+
 func (m *localMesh) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	m.done = make(chan error, 1)
 	done := m.done
-	cfg := supervisor.Config{ProgramConfig: supervisor.ProgramConfig{Seed: m.readSeed(), Backend: process.New(m.seed),
+	cfg := supervisor.Config{ProgramConfig: supervisor.ProgramConfig{Seed: m.readSeed(), Backend: patientBackend{process.New(m.seed)},
 		Name: "exec", BackendName: "exec", Version: "test", Log: slog.New(slog.NewTextHandler(m.log, nil))}, ReadyWindow: m.ready, ConfirmWindow: m.confirm, Probation: m.probation,
 		CheckTimeout: 30 * time.Second, PromotionFault: m.promotionFault}
 	go func() { done <- supervisor.Run(ctx, cfg) }()
@@ -282,7 +314,10 @@ func (m *localMesh) control(method, path string, body any) ([]byte, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
 	defer transport.CloseIdleConnections()
-	client := http.Client{Transport: transport, Timeout: 3 * time.Second}
+	// A request to Warren waits like every other wait here: for as long as
+	// the safety net allows. A private bound shorter than that failed a
+	// stage on a loaded runner while the daemon was still handling it.
+	client := http.Client{Transport: transport, Timeout: testwait.Timeout()}
 	req, _ := http.NewRequest(method, "http://warren/v1/control/"+path, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
