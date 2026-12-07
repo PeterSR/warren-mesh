@@ -5,6 +5,14 @@ updates:
     schedule:
       interval: monthly
   - package-ecosystem: gomod
-    directory: "/"
+    directories:
+      - "/"
     schedule:
       interval: monthly
+    # One pull request bumps a module shared by several go.mod files.
+    groups:
+      go:
+        patterns: ["*"]
+    # The repository's own modules are never versioned from outside.
+    ignore:
+      - dependency-name: "github.com/warren-mesh/warren-mesh/*"

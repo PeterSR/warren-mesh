@@ -10,6 +10,7 @@ internal/fsutil lib
 internal/handover lib
 internal/h2c lib
 internal/hlc lib
+internal/modules lib
 internal/httpx lib
 internal/openapitest lib
 internal/own lib
