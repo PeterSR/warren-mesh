@@ -48,7 +48,10 @@ func (o Op) Key() string { return o.Method + " " + o.Path }
 
 var methods = []string{"get", "put", "post", "delete", "patch", "head", "options"}
 
-// Load reads docs/openapi/<name> from the repository root.
+// Load reads docs/openapi/<name> from the nearest directory above the test
+// that holds docs/openapi. A test run outside a checkout (from a module cache)
+// skips, unless CI is set, then it fails: a missing document must not pass
+// quietly where the documents are expected.
 func Load(t testing.TB, name string) *Doc {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -56,12 +59,15 @@ func Load(t testing.TB, name string) *Doc {
 		t.Fatal(err)
 	}
 	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+		if fi, err := os.Stat(filepath.Join(dir, "docs", "openapi")); err == nil && fi.IsDir() {
 			break
 		}
 		up := filepath.Dir(dir)
 		if up == dir {
-			t.Fatal("openapitest: no go.mod above the test directory")
+			if os.Getenv("CI") != "" {
+				t.Fatal("openapitest: no docs/openapi above the test directory")
+			}
+			t.Skip("openapitest: no docs/openapi above the test directory (not a checkout)")
 		}
 		dir = up
 	}
