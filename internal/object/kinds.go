@@ -499,6 +499,7 @@ type storeAccessSpec struct {
 	Write    []string `json:"write,omitempty"`
 	Apply    bool     `json:"apply,omitempty"`
 	Children bool     `json:"children,omitempty"`
+	Keys     bool     `json:"keys,omitempty"`
 }
 
 func checkStoreAccess(o *Object, s *storeAccessSpec) error {

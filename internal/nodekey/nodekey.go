@@ -11,11 +11,14 @@ package nodekey
 import (
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -134,6 +137,47 @@ func (k *Key) X25519() (*ecdh.PrivateKey, error) {
 	seed := k.priv.Seed()
 	defer seal.Zero(seed)
 	return seal.PrivateKey(seed)
+}
+
+// DeriveSalt separates program key derivation from every other use of the
+// node key's seed.
+const DeriveSalt = "warren-program-key/v1"
+
+// ErrPurpose is a derivation purpose that is not 1 to 64 bytes of [a-z0-9.-]
+// starting with a letter.
+var ErrPurpose = errors.New("nodekey: purpose must be 1 to 64 bytes of a-z, 0-9, '.' and '-', starting with a letter")
+
+// ValidPurpose checks a derivation purpose.
+func ValidPurpose(purpose string) error {
+	if purpose == "" || len(purpose) > 64 || purpose[0] < 'a' || purpose[0] > 'z' {
+		return ErrPurpose
+	}
+	for i := 0; i < len(purpose); i++ {
+		c := purpose[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '-' {
+			return ErrPurpose
+		}
+	}
+	return nil
+}
+
+// Derive is a 32-byte key for one program and purpose in one mesh, made with
+// HKDF-SHA256 from the ed25519 seed. The same key, mesh id, program and
+// purpose always give the same bytes; nothing from which the seed could be
+// recovered leaves. The caller owns the result and should zero it after use.
+func (k *Key) Derive(mesh, program, purpose string) []byte {
+	seed := k.priv.Seed()
+	defer seal.Zero(seed)
+	var info []byte
+	for _, part := range []string{mesh, program, purpose} {
+		info = binary.BigEndian.AppendUint32(info, uint32(len(part)))
+		info = append(info, part...)
+	}
+	out, err := hkdf.Key(sha256.New, seed, []byte(DeriveSalt), string(info), 32)
+	if err != nil {
+		panic(err) // unreachable: 32 bytes is far below the HKDF limit
+	}
+	return out
 }
 
 // Verify checks sig over b against the key with fingerprint fp.

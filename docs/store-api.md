@@ -16,6 +16,7 @@ spec:
   read: [Child, ServiceName, Status]
   write: [Status]
   children: true
+  keys: true
 ```
 
 ## Read and watch
@@ -38,6 +39,41 @@ that have left the view.
 seconds for the visible snapshot to change. A change to an object outside
 the view leaves the cursor unchanged. Revoking the role ends an outstanding
 watch and denies access through connections using its old uid.
+
+## Who am I
+
+`GET /v1/store/self` answers
+`{"mesh":"<32-character mesh id>","node":"ed25519:<...>","program":"<name>","state":"active"}`
+for any committed role. The mesh id is the mesh's global id, never the local
+install name. `state` is `leaving` once the node has begun to leave.
+
+## Derived keys
+
+A role with `keys: true` may ask for a key derived from the node key.
+`POST /v1/store/keys/derive` takes `{"purpose":"wireguard"}` (1 to 64 bytes
+of `[a-z0-9.-]`, starting with a letter) and answers
+`{"purpose":"wireguard","key":"<base64url, no padding, 32 bytes>"}`. The key
+is HKDF-SHA256 over the node key's ed25519 seed (salt
+`warren-program-key/v1`; info the length-prefixed mesh id, program name and
+purpose), so it differs by mesh, program and purpose, and is the same every
+time: nothing is stored, and a reinstall, a reboot or a database rollback
+keeps it. Renaming a Program changes its keys. The program is the one behind
+the socket, never a request value; that separates sockets, not processes, as
+any process of the user can connect to any `store.sock`. Warren never returns
+the node key or anything it can be recovered from, and never logs a derived
+key. A role without `keys: true` is `403 refused`; `503 not-available` means
+no node key is loaded. The Go client has `Self` and `DeriveKey`.
+
+## While the node is leaving
+
+From the moment the node has begun to leave (its departure is set) until
+Warren wipes the mesh and stops its programs, every read keeps answering
+from the node's own view: `objects`, `watch`, `self` (with `state:
+"leaving"`), `keys/derive` and `GET /v1/store/artifacts/...`. Every write
+is `403 refused`: Status and Child writes, `apply` and the artifact upload.
+A link plugin that restarts in that window can rebuild its peers and routes,
+so the Leave gets out. After a restored backup taken after the Leave (the
+node's key has left and there is no departure) everything is `403 refused`.
 
 ## Publish Status
 

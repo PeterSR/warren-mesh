@@ -65,8 +65,8 @@ func (d *Daemon) storeApply(digest string) (ApplyResult, error) {
 	return out, nil
 }
 
-func (d *Daemon) artifactRef(w http.ResponseWriter, r *http.Request, role receive.StoreRole) (string, bool) {
-	if err := d.node.Engine().StoreCanApply(role); err != nil {
+func (d *Daemon) artifactRef(w http.ResponseWriter, r *http.Request, role receive.StoreRole, mode receive.StoreMode) (string, bool) {
+	if err := d.node.Engine().StoreCanApply(role, mode); err != nil {
 		writeStoreError(w, err)
 		return "", false
 	}
@@ -84,7 +84,7 @@ func (d *Daemon) artifactRef(w http.ResponseWriter, r *http.Request, role receiv
 // gets the answer of an absent one, before the store is looked at, so the
 // answer never tells whether another mesh on this machine holds it.
 func (d *Daemon) serveArtifact(w http.ResponseWriter, r *http.Request, role receive.StoreRole) {
-	h, ok := d.artifactRef(w, r, role)
+	h, ok := d.artifactRef(w, r, role, receive.StoreRead)
 	if !ok {
 		return
 	}
@@ -123,7 +123,7 @@ func (d *Daemon) serveArtifact(w http.ResponseWriter, r *http.Request, role rece
 // putArtifact stores an uploaded artifact that this node wants. The bytes
 // must hash to the name; anything else is refused and nothing is kept.
 func (d *Daemon) putArtifact(w http.ResponseWriter, r *http.Request, role receive.StoreRole) {
-	h, ok := d.artifactRef(w, r, role)
+	h, ok := d.artifactRef(w, r, role, receive.StoreWrite)
 	if !ok {
 		return
 	}

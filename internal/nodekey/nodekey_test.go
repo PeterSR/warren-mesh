@@ -1,14 +1,19 @@
 package nodekey
 
 import (
+	"bytes"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -94,5 +99,72 @@ func TestHandshakeRefusesACertificateNotSelfSigned(t *testing.T) {
 	c2.Close()
 	if err := <-errc; err == nil {
 		t.Fatal("the server accepted a certificate its key did not sign")
+	}
+}
+
+func derivedKey(t *testing.T) *Key {
+	t.Helper()
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = byte(i)
+	}
+	k, err := New(ed25519.NewKeyFromSeed(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// The literals are the design's test vector, computed outside this code.
+func TestDeriveVector(t *testing.T) {
+	const mesh = "abcdefghijklmnopqrstuvwxyz234567"
+	okm := derivedKey(t).Derive(mesh, "wireguard-netstack", "wireguard")
+	if got := hex.EncodeToString(okm); got != "21bb5f677287f1936c5402481a572cf8fc44ee25188a996436b1a5c66f8a41fa" {
+		t.Fatalf("okm %s", got)
+	}
+	clamped := slices.Clone(okm)
+	clamped[0] &= 248
+	clamped[31] = clamped[31]&127 | 64
+	if got := hex.EncodeToString(clamped); got != "20bb5f677287f1936c5402481a572cf8fc44ee25188a996436b1a5c66f8a417a" {
+		t.Fatalf("clamped %s", got)
+	}
+	priv, err := ecdh.X25519().NewPrivateKey(clamped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hex.EncodeToString(priv.PublicKey().Bytes()); got != "b251e351f1cda3b47c3a1fb71677d956beb3f2c6e604e2ac084bd8484d3b9b5b" {
+		t.Fatalf("public %s", got)
+	}
+}
+
+func TestDeriveSeparates(t *testing.T) {
+	k := derivedKey(t)
+	base := k.Derive("m", "p", "wireguard")
+	for name, other := range map[string][]byte{
+		"program": k.Derive("m", "q", "wireguard"),
+		"purpose": k.Derive("m", "p", "other"),
+		"mesh":    k.Derive("n", "p", "wireguard"),
+		// Length prefixes keep field boundaries apart.
+		"shifted": k.Derive("mp", "", "wireguard"),
+	} {
+		if bytes.Equal(base, other) {
+			t.Errorf("%s did not change the key", name)
+		}
+	}
+	if !bytes.Equal(base, k.Derive("m", "p", "wireguard")) {
+		t.Error("derivation is not stable")
+	}
+}
+
+func TestValidPurpose(t *testing.T) {
+	for _, ok := range []string{"wireguard", "a", "a1.b-c", strings.Repeat("a", 64)} {
+		if err := ValidPurpose(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "1a", "-a", ".a", "A", "a_b", "a b", "a/b", strings.Repeat("a", 65)} {
+		if ValidPurpose(bad) == nil {
+			t.Errorf("%q accepted", bad)
+		}
 	}
 }

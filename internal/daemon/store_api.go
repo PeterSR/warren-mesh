@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/nodekey"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
@@ -109,6 +111,17 @@ func (d *Daemon) storeMux(ctx context.Context, role receive.StoreRole) *upgrade.
 	mux.HandleFunc("GET /v1/store/watch", func(w http.ResponseWriter, r *http.Request) {
 		d.storeView(ctx, w, r, role, true)
 	})
+	mux.HandleFunc("GET /v1/store/self", func(w http.ResponseWriter, r *http.Request) {
+		self, err := d.node.Engine().StoreSelf(role)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		upgrade.WriteJSON(w, 200, self)
+	})
+	mux.HandleFunc("POST /v1/store/keys/derive", func(w http.ResponseWriter, r *http.Request) {
+		d.storeDerive(w, r, role)
+	})
 	mux.HandleFunc("PUT /v1/store/objects", func(w http.ResponseWriter, r *http.Request) {
 		var req statusPut
 		if err := upgrade.ReadJSONLenient(r, object.MaxPayload, &req); err != nil {
@@ -133,7 +146,7 @@ func (d *Daemon) storeMux(ctx context.Context, role receive.StoreRole) *upgrade.
 			upgrade.WriteBodyError(w, err)
 			return
 		}
-		if err := d.node.Engine().StoreCanApply(role); err != nil {
+		if err := d.node.Engine().StoreCanApply(role, receive.StoreWrite); err != nil {
 			writeStoreError(w, err)
 			return
 		}
@@ -160,6 +173,29 @@ func (d *Daemon) storeMux(ctx context.Context, role receive.StoreRole) *upgrade.
 		upgrade.WriteError(w, 404, "unknown", "no such endpoint")
 	})
 	return mux
+}
+
+type deriveRequest struct {
+	Purpose string `json:"purpose"`
+}
+
+func (q *deriveRequest) Validate() error { return nodekey.ValidPurpose(q.Purpose) }
+
+// storeDerive answers a key for the program behind the socket. The key is
+// zeroed once encoded; the encoded copies cannot be, and nothing is logged.
+func (d *Daemon) storeDerive(w http.ResponseWriter, r *http.Request, role receive.StoreRole) {
+	var req deriveRequest
+	if err := upgrade.ReadJSONLenient(r, 4<<10, &req); err != nil {
+		upgrade.WriteBodyError(w, err)
+		return
+	}
+	key, err := d.node.Engine().StoreDerive(role, req.Purpose)
+	defer clear(key)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	upgrade.WriteJSON(w, 200, map[string]string{"purpose": req.Purpose, "key": base64.RawURLEncoding.EncodeToString(key)})
 }
 
 func (d *Daemon) storeView(ctx context.Context, w http.ResponseWriter, r *http.Request, role receive.StoreRole, watch bool) {
@@ -249,6 +285,8 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, receive.ErrStoreAccess):
 		fail(w, 403, "refused", err)
+	case errors.Is(err, receive.ErrNoKey):
+		fail(w, 503, "not-available", err)
 	case errors.Is(err, store.ErrNotFound):
 		fail(w, 404, "no-target", err)
 	case errors.Is(err, object.ErrInvalid), errors.Is(err, object.ErrUnknownField):

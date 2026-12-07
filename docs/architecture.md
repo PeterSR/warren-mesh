@@ -684,7 +684,12 @@ A Program with a **StoreAccess** role gets `store.sock`
 in `read` (valid mesh objects and this node's committed ones), publishes its
 own Status objects (`x.<program>.*`) when `write: [Status]`, manages Children
 with `children: true`, and with `apply: true` applies Distributions and moves
-artifacts (what the update plugin uses).
+artifacts (what the update plugin uses), and with `keys: true` asks for keys
+derived from the node key, one per mesh, program and purpose (what a link
+plugin uses for its own key). Any role may ask `store.sock` which mesh, node
+and program it is. A node that has begun to leave still answers reads (and
+derivations) to its programs, so a link that restarts mid-leave can carry the
+Leave out; every write stays refused.
 
 ## Secrets
 

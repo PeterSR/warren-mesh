@@ -55,6 +55,61 @@ paths:
         '200': {$ref: '#/components/responses/View'}
         '400': {$ref: '#/components/responses/BadView'}
         '403': {$ref: '#/components/responses/Refused'}
+  /v1/store/self:
+    get:
+      operationId: storeSelf
+      summary: Say which mesh, node and program this socket belongs to.
+      description: >-
+        Needs any committed StoreAccess role. `state` is `leaving` exactly
+        when the node has begun to leave (reads still answer, writes are
+        refused), else `active`. Once the node has left without a departure
+        (a restored backup taken after its Leave) the answer is 403.
+      responses:
+        '200':
+          description: The node behind the socket.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Self'}
+              example: {mesh: abcdefghijklmnopqrstuvwxyz234567, node: "ed25519:AAAA", program: wireguard-netstack, state: active}
+        '403': {$ref: '#/components/responses/Refused'}
+  /v1/store/keys/derive:
+    post:
+      operationId: storeDeriveKey
+      summary: Derive a key for this program from the node key.
+      description: >-
+        Requires `keys: true`. The key is HKDF-SHA256 of the node key's seed,
+        separated by mesh id, the program behind the socket (never a request
+        value) and the purpose. Nothing is stored: the same inputs always
+        give the same key. Warren never returns the node key or anything it
+        can be recovered from. Answers while the node is leaving.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              required: [purpose]
+              properties:
+                purpose: {type: string, minLength: 1, maxLength: 64, pattern: '^[a-z][a-z0-9.-]*$'}
+            example: {purpose: wireguard}
+      responses:
+        '200':
+          description: The derived key.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [purpose, key]
+                properties:
+                  purpose: {type: string}
+                  key: {type: string, description: "base64url without padding, 32 bytes."}
+              example: {purpose: wireguard, key: IbtfZ3KH8ZNsVAJIG1cs-PxE7iUYipk2sbWlxm-KQfo}
+        '400': {description: "The purpose is not 1 to 64 bytes of [a-z0-9.-] starting with a letter (code bad-request)."}
+        '403':
+          $ref: '#/components/responses/Refused'
+          description: "The committed StoreAccess does not grant `keys: true`, was revoked, or the node has left (code refused)."
+        '503': {description: "No node key is loaded (code not-available)."}
   /v1/store/apply:
     post:
       operationId: storeApply
@@ -276,6 +331,14 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
   schemas:
+    Self:
+      type: object
+      required: [mesh, node, program, state]
+      properties:
+        mesh: {type: string, description: The 32-character mesh id, not the local install name.}
+        node: {type: string, description: "This node's key, `ed25519:...`."}
+        program: {type: string, description: The program behind the socket.}
+        state: {type: string, enum: [active, leaving]}
     Error:
       type: object
       required: [error, detail]

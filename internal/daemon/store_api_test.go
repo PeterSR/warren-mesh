@@ -133,6 +133,7 @@ func TestStoreMatchesOpenAPI(t *testing.T) {
 		"PUT /v1/store/objects":         check("PUT", "/v1/store/objects", func() any { return &statusPut{} }),
 		"PUT /v1/store/children/{name}": check("PUT", "/v1/store/children/{name}", func() any { return &childPut{} }),
 		"POST /v1/store/apply":          check("POST", "/v1/store/apply", func() any { return &distributionApply{} }),
+		"POST /v1/store/keys/derive":    check("POST", "/v1/store/keys/derive", func() any { return &deriveRequest{} }),
 	})
 }
 

@@ -21,14 +21,41 @@ type storeAccess struct {
 	Program         string
 	Read, Write     []string
 	Apply, Children bool
+	Keys            bool
 }
 
-func (e *Engine) storeGrant(role StoreRole) (storeAccess, error) {
+// StoreMode is what a store call does. A node that is leaving still serves
+// reads from its own view; every write is refused.
+type StoreMode int
+
+const (
+	StoreRead StoreMode = iota
+	StoreWrite
+)
+
+// ErrNoKey is a derivation asked of an engine whose key cannot derive.
+var ErrNoKey = errors.New("no node key is loaded")
+
+// deriver is what a signing key offers to make program keys; *nodekey.Key
+// does.
+type deriver interface {
+	Derive(mesh, program, purpose string) []byte
+}
+
+func (e *Engine) storeGrant(role StoreRole, mode StoreMode) (storeAccess, error) {
 	var grant storeAccess
 	if e.fault != nil {
 		return grant, e.fault
 	}
-	if e.departure != "" || !e.view.Active(e.Self()) {
+	// A departure comes first: PrepareLeave stores this node's own Leave at
+	// once, so the view already counts it as left, yet its programs must
+	// keep their reads until the wipe (they run the link that carries the
+	// Leave out).
+	if e.departure != "" {
+		if mode != StoreRead {
+			return grant, ErrStoreAccess
+		}
+	} else if !e.view.Active(e.Self()) {
 		return grant, ErrStoreAccess
 	}
 	v, err := e.committedVersion(object.KindStoreAccess, role.Name)
@@ -77,7 +104,7 @@ func (e *Engine) committedVersion(kind, name string) (*object.Version, error) {
 func (e *Engine) StoreView(role StoreRole, kind, scope string) ([]*object.Version, <-chan struct{}, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	grant, err := e.storeGrant(role)
+	grant, err := e.storeGrant(role, StoreRead)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -146,11 +173,12 @@ func (e *Engine) visibleStoreObject(v *object.Version) (bool, error) {
 }
 
 // StoreCanApply checks the permission separately from distribution apply,
-// whose implementation is supplied by the bundle reconciler.
-func (e *Engine) StoreCanApply(role StoreRole) error {
+// whose implementation is supplied by the bundle reconciler. The caller says
+// whether it writes (apply, artifact upload) or reads (artifact download).
+func (e *Engine) StoreCanApply(role StoreRole, mode StoreMode) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	grant, err := e.storeGrant(role)
+	grant, err := e.storeGrant(role, mode)
 	if err == nil && !grant.Apply {
 		err = ErrStoreAccess
 	}
@@ -160,7 +188,7 @@ func (e *Engine) StoreCanApply(role StoreRole) error {
 func (e *Engine) StorePublish(role StoreRole, o object.Object, deleted bool) (*object.Version, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	grant, err := e.storeGrant(role)
+	grant, err := e.storeGrant(role, StoreWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -196,4 +224,46 @@ func (e *Engine) StorePublish(role StoreRole, o object.Object, deleted bool) (*o
 		return nil, err
 	}
 	return e.publishAs(o, deleted, "local:"+role.Program)
+}
+
+// StoreSelf is what a program may know about the node behind its socket.
+type StoreSelf struct {
+	Mesh    string `json:"mesh"`
+	Node    string `json:"node"`
+	Program string `json:"program"`
+	State   string `json:"state"` // active or leaving
+}
+
+// StoreSelf answers for any committed role, while active or leaving.
+func (e *Engine) StoreSelf(role StoreRole) (StoreSelf, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, err := e.storeGrant(role, StoreRead); err != nil {
+		return StoreSelf{}, err
+	}
+	state := "active"
+	if e.departure != "" {
+		state = "leaving"
+	}
+	return StoreSelf{Mesh: e.mesh, Node: e.Self(), Program: role.Program, State: state}, nil
+}
+
+// StoreDerive is a key for the role's program and a purpose, from the node
+// key. It needs a role with keys: true. The program is the one behind the
+// socket, never a request value. The caller zeroes the result.
+func (e *Engine) StoreDerive(role StoreRole, purpose string) ([]byte, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	grant, err := e.storeGrant(role, StoreRead)
+	if err != nil {
+		return nil, err
+	}
+	if !grant.Keys {
+		return nil, ErrStoreAccess
+	}
+	d, ok := e.key.(deriver)
+	if !ok {
+		return nil, ErrNoKey
+	}
+	return d.Derive(e.mesh, role.Program, purpose), nil
 }
