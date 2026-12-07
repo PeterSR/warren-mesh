@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/warren-mesh/warren-mesh/internal/linkapi"
 )
 
 // Listen retries a busy port, but gives up as soon as its context ends, so
@@ -34,9 +32,6 @@ func TestListenStopsWaitingWhenCancelled(t *testing.T) {
 // Connections not yet handed to Warren are limited per address group and
 // in all, and the limits come back with the hand-over.
 func TestPendingLimits(t *testing.T) {
-	if want := linkapi.MaxUnprovenPerAddress + linkapi.MaxUnprovenWaiting; maxPendingPerHost != want {
-		t.Fatalf("maxPendingPerHost is %d, Warren lets one address have %d", maxPendingPerHost, want)
-	}
 	l := &Link{perHost: map[string]int{}}
 	var releases []func()
 	for i := range maxPendingPerHost {

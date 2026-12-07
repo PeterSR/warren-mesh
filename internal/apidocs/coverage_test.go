@@ -1,4 +1,4 @@
-package openapitest_test
+package apidocs_test
 
 import (
 	"os"
@@ -22,7 +22,7 @@ var covered = map[string]string{
 	"service.yaml":      "internal/svc",
 	"store.yaml":        "internal/daemon (store API)",
 	"supervisor.yaml":   "internal/supapi and sdk/supervisor",
-	"update.yaml":       "internal/openapitest TestUpdateProtocolDocument",
+	"update.yaml":       "internal/apidocs TestUpdateProtocolDocument",
 }
 
 func TestEveryDocumentIsChecked(t *testing.T) {

@@ -23,8 +23,14 @@ import (
 // (32), so connections Warren would refuse anyway are dropped here, before
 // they cost Warren a request.
 const (
-	maxPending        = 256
-	maxPendingPerHost = 8 + 32
+	// MaxPending and MaxPendingPerHost are the limits, exported so Warren's
+	// own tests can hold them to what the core allows (and so a plugin that
+	// builds on this link can read them).
+	MaxPending        = 256
+	MaxPendingPerHost = 8 + 32
+
+	maxPending        = MaxPending
+	maxPendingPerHost = MaxPendingPerHost
 )
 
 // Link is a running TCP link.

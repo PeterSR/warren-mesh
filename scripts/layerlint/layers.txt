@@ -74,6 +74,7 @@ scripts/... cmd
 # test files and other test-only packages.
 internal/conntest test-only
 internal/testbin test-only
+internal/apidocs test-only
 internal/testwait test-only
 internal/e2e/... test-only
 internal/warrentest/... test-only

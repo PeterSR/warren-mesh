@@ -1,4 +1,4 @@
-package admission_test
+package sdkcore_test
 
 import (
 	"context"

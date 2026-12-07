@@ -1,4 +1,4 @@
-package openapitest_test
+package apidocs_test
 
 import (
 	"strings"
