@@ -78,6 +78,14 @@ func TestSweepTakesDeadOwnersProcesses(t *testing.T) {
 		}
 		go func() { _ = cmd.Wait() }()
 		t.Cleanup(func() { _ = cmd.Process.Kill() })
+		// Start returns while the child is still inside exec: its
+		// environment and executable are not yet readable from /proc, and
+		// Sweep would not see it as running under dir. Sweep is a scan of
+		// what already runs, so the test makes the precondition hold first.
+		testwait.For(t, "child visible under its directory", func() bool {
+			env, _ := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/environ")
+			return strings.Contains(string(env), "HOME="+dir)
+		})
 		return cmd
 	}
 	orphan, kept := start(dead), start(live)
