@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -154,8 +155,10 @@ func TestStopEndsAGroupThatKeepsForking(t *testing.T) {
 			// zombie) and frozen.
 			pids, _ := procobs.GroupMembers(record.PID)
 			for _, pid := range pids {
-				if pid != record.PID && pid != record.HelperPID && stoppedState(procState(pid)) && parentOf(pid) == record.PID {
-					forker = pid
+				if pid != record.PID && pid != record.HelperPID && parentOf(pid) == record.PID {
+					if frozen, alive := processFrozen(pid); frozen && alive {
+						forker = pid
+					}
 				}
 			}
 		}
@@ -207,28 +210,72 @@ func stoppedState(st byte) bool { return st == 'T' || st == 't' }
 // child execs or exits: the child is frozen too, so the thread cannot run on,
 // and it shows as D (Go starts every program that way). Any other D (a write
 // on a lock, say) ends by itself, so it is waited out. The syscall file reads
-// "nr arg0 ...", in hex.
+// "nr arg0 ..." with the number in decimal and the arguments in hex. The
+// numbers are the ones of the architectures named; on any other nothing is
+// recognised, so the wait is longer and never wrong.
 func vforkWait(pid int, task string) bool {
 	raw, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/syscall", pid, task))
 	f := strings.Fields(string(raw))
 	if len(f) < 2 {
 		return false
 	}
-	nr, _ := strconv.ParseUint(strings.TrimPrefix(f[0], "0x"), 0, 64)
+	nr, _ := strconv.ParseUint(f[0], 10, 64)
 	flags, _ := strconv.ParseUint(f[1], 0, 64)
 	const cloneVfork = 0x4000
+	var vfork, clone uint64
+	switch runtime.GOARCH {
+	case "amd64":
+		vfork, clone = 58, 56
+	case "arm64", "riscv64", "loong64":
+		clone = 220
+	default:
+		return false
+	}
 	switch nr {
-	case 58, 435: // vfork, clone3 (x86-64)
+	case 435: // clone3, on every architecture
 		return true
-	case 56, 220: // clone (x86-64, arm64)
+	case vfork:
+		return vfork != 0
+	case clone:
 		return flags&cloneVfork != 0
 	}
 	return false
 }
 
-// waitGroupStopped waits until every thread of every member of the group is
-// stopped, a zombie or gone: the group's main threads are not enough, since a
-// thread can still be finishing a write when the main one has stopped.
+// processFrozen reports, for a process, whether it is alive (some thread is
+// not a zombie) and whether it is frozen: every one of its threads is stopped,
+// a zombie, or asleep in a vfork wait. A process that is gone is frozen and
+// not alive. The main thread alone is not enough: a thread can still be
+// finishing a write when the main one has stopped, and the main one can be in
+// a vfork wait while the freeze lands.
+func processFrozen(pid int) (frozen, alive bool) {
+	tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	if err != nil {
+		return true, false
+	}
+	frozen = true
+	for _, task := range tasks {
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/stat", pid, task.Name()))
+		if err != nil {
+			continue
+		}
+		i := strings.LastIndexByte(string(raw), ')')
+		if i < 0 || i+2 >= len(raw) {
+			continue
+		}
+		st := raw[i+2]
+		if st != 'Z' {
+			alive = true
+		}
+		if !stoppedState(st) && st != 'Z' && !(st == 'D' && vforkWait(pid, task.Name())) {
+			frozen = false
+		}
+	}
+	return frozen, alive
+}
+
+// waitGroupStopped waits until every member of the group is frozen (see
+// processFrozen).
 func waitGroupStopped(t *testing.T, pgid int) {
 	t.Helper()
 	testwait.For(t, "the group's members to be stopped", func() bool {
@@ -237,22 +284,8 @@ func waitGroupStopped(t *testing.T, pgid int) {
 			return false
 		}
 		for _, pid := range pids {
-			tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
-			if err != nil {
-				continue // gone
-			}
-			for _, task := range tasks {
-				raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/stat", pid, task.Name()))
-				if err != nil {
-					continue
-				}
-				i := strings.LastIndexByte(string(raw), ')')
-				if i < 0 || i+2 >= len(raw) {
-					continue
-				}
-				if st := raw[i+2]; !stoppedState(st) && st != 'Z' && !(st == 'D' && vforkWait(pid, task.Name())) {
-					return false
-				}
+			if frozen, _ := processFrozen(pid); !frozen {
+				return false
 			}
 		}
 		return true
