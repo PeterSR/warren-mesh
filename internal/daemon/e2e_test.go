@@ -562,7 +562,7 @@ func TestStoreViewSeparatesRemoteKinds(t *testing.T) {
 		names, _ := a.d.Objects("ServiceName", "echo", "server")
 		return len(objects) == 1 && len(names) == 1
 	})
-	objects, _, err := a.d.Node().Engine().StoreView(role, "", "")
+	objects, _, err := a.d.Node().Engine().StoreView(role, "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,4 +164,99 @@ func TestStoreChildrenOwnOnly(t *testing.T) {
 	if c := code("DELETE", "mine"); c != 200 {
 		t.Fatalf("delete own Child: %d", c)
 	}
+}
+
+func TestStoreViewNameFilter(t *testing.T) {
+	d := start(t, tmp(t))
+	if err := d.Node().Init("host"); err != nil {
+		t.Fatal(err)
+	}
+	role := storeFixture(t, d, "Status")
+	mux := d.storeMux(context.Background(), role)
+	put := func(name, state string) {
+		t.Helper()
+		body := `{"apiVersion":"warren/v1","kind":"Status","metadata":{"name":"` + name + `"},"body":{"state":"` + state + `"}}`
+		if w := request(mux, "PUT", "/v1/store/objects", body); w.Code != 200 {
+			t.Fatalf("publish %s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	view := func(query string, status int) viewAnswer {
+		t.Helper()
+		w := request(mux, "GET", "/v1/store/objects?kind=Status"+query, "")
+		if w.Code != status {
+			t.Fatalf("%s: %d %s", query, w.Code, w.Body)
+		}
+		var v viewAnswer
+		if status == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return v
+	}
+	names := func(v viewAnswer) []string {
+		var out []string
+		for _, o := range v.Objects {
+			out = append(out, o.Object.Metadata.Name)
+		}
+		slices.Sort(out)
+		return out
+	}
+	put("x.runner.a", "one")
+	put("x.runner.b", "one")
+	put("x.runner.c", "one")
+
+	if got := names(view("&name=x.runner.b", 200)); !slices.Equal(got, []string{"x.runner.b"}) {
+		t.Fatalf("one name: %v", got)
+	}
+	if got := names(view("&name=x.runner.c&name=x.runner.a&name=x.runner.a", 200)); !slices.Equal(got, []string{"x.runner.a", "x.runner.c"}) {
+		t.Fatalf("two names: %v", got)
+	}
+	if got := names(view("&name=x.runner.nope", 200)); len(got) != 0 {
+		t.Fatalf("an absent name matched: %v", got)
+	}
+	if got := names(view("", 200)); len(got) != 4 {
+		t.Fatalf("no filter: %v", got)
+	}
+
+	// The names are part of the cursor: one filter's is no other's, and
+	// their order and repeats do not matter.
+	a := view("&name=x.runner.a", 200)
+	if v := view("&name=x.runner.a&since="+a.Version, 200); v.Reset {
+		t.Fatal("the same filter did not resume")
+	}
+	if v := view("&name=x.runner.b&since="+a.Version, 200); !v.Reset {
+		t.Fatal("a cursor of one name was taken for another")
+	}
+	if v := view("&since="+a.Version, 200); !v.Reset {
+		t.Fatal("a cursor of a filtered view was taken for the whole view")
+	}
+	ab := view("&name=x.runner.a&name=x.runner.b", 200)
+	if v := view("&name=x.runner.b&name=x.runner.a&name=x.runner.b&since="+ab.Version, 200); v.Reset {
+		t.Fatal("order and repeats changed the cursor")
+	}
+
+	// A change to another object leaves the filtered cursor alone, which is
+	// what keeps a watch asleep; the unfiltered one moves.
+	whole := view("", 200)
+	put("x.runner.b", "two")
+	if v := view("&name=x.runner.a&since="+a.Version, 200); v.Reset {
+		t.Fatal("a change to another name moved the cursor")
+	}
+	if v := view("&since="+whole.Version, 200); !v.Reset {
+		t.Fatal("the unfiltered cursor did not move")
+	}
+	put("x.runner.a", "two")
+	if v := view("&name=x.runner.a&since="+a.Version, 200); !v.Reset || len(v.Objects) != 1 {
+		t.Fatalf("a change to the name did not move the cursor: %+v", v)
+	}
+
+	view("&name=", 400)
+	view("&name="+strings.Repeat("a", 129), 400)
+	many := ""
+	for i := 0; i < 9; i++ {
+		many += "&name=x.runner." + string(rune('a'+i))
+	}
+	view(many, 400)
+	view(many[:len(many)-len("&name=x.runner.i")], 200)
 }

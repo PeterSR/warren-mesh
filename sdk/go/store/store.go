@@ -152,10 +152,11 @@ type Entry struct {
 	Seq    uint64 `json:"seq"`
 }
 
-// Filter narrows a view to a kind and a full key scope; empty fields do
-// not narrow.
+// Filter narrows a view to a kind, a full key scope and exact object names
+// (at most 8); empty fields do not narrow.
 type Filter struct {
 	Kind, Scope string
+	Names       []string
 }
 
 func (f Filter) query(since string) string {
@@ -165,6 +166,9 @@ func (f Filter) query(since string) string {
 	}
 	if f.Scope != "" {
 		q.Set("scope", f.Scope)
+	}
+	for _, n := range f.Names {
+		q.Add("name", n)
 	}
 	if since != "" {
 		q.Set("since", since)

@@ -9,7 +9,9 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
@@ -198,23 +200,48 @@ func (d *Daemon) storeDerive(w http.ResponseWriter, r *http.Request, role receiv
 	upgrade.WriteJSON(w, 200, map[string]string{"purpose": req.Purpose, "key": base64.RawURLEncoding.EncodeToString(key)})
 }
 
+// Limits of the name filter of the store view.
+const (
+	maxViewNames   = 8
+	maxViewNameLen = 128
+)
+
+// viewNames reads the repeated name parameter: sorted, without duplicates.
+func viewNames(q url.Values) ([]string, bool) {
+	names := slices.Clone(q["name"])
+	if len(names) > maxViewNames {
+		return nil, false
+	}
+	for _, n := range names {
+		if n == "" || len(n) > maxViewNameLen {
+			return nil, false
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), true
+}
+
 func (d *Daemon) storeView(ctx context.Context, w http.ResponseWriter, r *http.Request, role receive.StoreRole, watch bool) {
 	q := r.URL.Query()
 	kind, scope, since := q.Get("kind"), q.Get("scope"), q.Get("since")
-	if (kind != "" && !object.Known(kind)) || (scope != "" && object.CanonicalKey(scope) != nil) || len(since) > 64 {
-		upgrade.WriteError(w, 400, "bad-request", "invalid kind, scope or cursor")
+	names, namesOK := viewNames(q)
+	if (kind != "" && !object.Known(kind)) || (scope != "" && object.CanonicalKey(scope) != nil) || len(since) > 64 || !namesOK {
+		upgrade.WriteError(w, 400, "bad-request", "invalid kind, scope, name or cursor")
 		return
 	}
 	wait := time.NewTimer(25 * time.Second)
 	defer wait.Stop()
 	for {
-		items, changed, err := d.node.Engine().StoreView(role, kind, scope)
+		items, changed, err := d.node.Engine().StoreView(role, kind, scope, names)
 		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
 		h := sha256.New()
 		h.Write([]byte(role.UID + "\n" + kind + "\n" + scope + "\n"))
+		for _, n := range names {
+			h.Write([]byte(n + "\x00"))
+		}
 		for _, v := range items {
 			h.Write(v.Digest[:])
 		}

@@ -101,7 +101,8 @@ func (e *Engine) committedVersion(kind, name string) (*object.Version, error) {
 
 // StoreView is the current view of live objects for this role. The signal
 // is obtained in the same critical section, so watches cannot miss a change.
-func (e *Engine) StoreView(role StoreRole, kind, scope string) ([]*object.Version, <-chan struct{}, error) {
+// A non-empty names keeps only objects with one of those exact names.
+func (e *Engine) StoreView(role StoreRole, kind, scope string, names []string) ([]*object.Version, <-chan struct{}, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	grant, err := e.storeGrant(role, StoreRead)
@@ -127,6 +128,9 @@ func (e *Engine) StoreView(role StoreRole, kind, scope string) ([]*object.Versio
 			v, err := e.db.Blob(row.Digest)
 			if err != nil {
 				return nil, nil, err
+			}
+			if len(names) > 0 && !slices.Contains(names, v.Object.Metadata.Name) {
+				continue
 			}
 			visible, err := e.visibleStoreObject(v)
 			if err != nil {

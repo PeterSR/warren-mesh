@@ -27,6 +27,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A StoreAccess role with `keys: true` may ask `store.sock` for a key derived from the node key (`POST /v1/store/keys/derive`), separated by mesh id, program and purpose; and any role may read `GET /v1/store/self` (mesh id, node key, program, `active` or `leaving`). `sdk/store` gains `Self` and `DeriveKey`. An older Warren refuses the new `keys` field ([store API](docs/store-api.md#derived-keys)).
 
+- `GET /v1/store/objects` and `/watch` accept `name=<exact object name>`, repeated up to 8 times, and `sdk/store.Filter` gains `Names`, so a watcher is woken only for the objects it cares about ([store API](docs/store-api.md#read-and-watch)).
+
 ### Changed
 
 - A node that has begun to leave keeps answering reads on `store.sock` (view, watch, `self`, derive, artifact download) to its programs until the wipe, and refuses every write. Before, every call was refused from that moment, so a link plugin that restarted during a leave could not rebuild its routes and the Leave stayed stranded ([store API](docs/store-api.md#while-the-node-is-leaving)).

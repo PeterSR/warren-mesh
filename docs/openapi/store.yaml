@@ -14,6 +14,7 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/Kind'}
         - {$ref: '#/components/parameters/Scope'}
+        - {$ref: '#/components/parameters/Name'}
         - {$ref: '#/components/parameters/Since'}
       responses:
         '200': {$ref: '#/components/responses/View'}
@@ -50,6 +51,7 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/Kind'}
         - {$ref: '#/components/parameters/Scope'}
+        - {$ref: '#/components/parameters/Name'}
         - {$ref: '#/components/parameters/Since'}
       responses:
         '200': {$ref: '#/components/responses/View'}
@@ -273,6 +275,16 @@ components:
       in: query
       description: Exact full scope key.
       schema: {type: string}
+    Name:
+      name: name
+      in: query
+      description: >-
+        An exact object name. Repeat it up to 8 times to keep objects with
+        any of those names; narrows the view like `kind` and `scope`.
+        Each name is 1 to 128 bytes.
+      style: form
+      explode: true
+      schema: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 128}}
     Since:
       name: since
       in: query
@@ -299,7 +311,7 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
     BadView:
-      description: "An unknown kind, a scope that is not a key, or a cursor over 64 bytes (code bad-request)."
+      description: "An unknown kind, a scope that is not a key, more than 8 names or an empty or over-long one, or a cursor over 64 bytes (code bad-request)."
       headers:
         X-Warren-Error:
           schema: {type: string}
