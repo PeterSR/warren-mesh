@@ -1,0 +1,1 @@
+internal/a/a.go:5: "internal/fsutil" -> "sdk/go/lib/fsutil"

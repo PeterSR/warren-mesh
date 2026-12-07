@@ -74,6 +74,11 @@ func (t *tool) run(args []string) error {
 		return t.build(rest)
 	case "gen":
 		return t.gen(rest)
+	case "mv":
+		if len(rest) != 2 {
+			return fmt.Errorf("usage: mv <old> <new>")
+		}
+		return mv(t.root, rest[0], rest[1], t.stdout)
 	}
 	return fmt.Errorf("unknown command %q", cmd)
 }

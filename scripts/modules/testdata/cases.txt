@@ -1,0 +1,6 @@
+# <old> <new> <fixture>; fixtures are <fixture>/in, <fixture>/want
+sdk sdk/go f01
+internal/own sdk/go/lib/own f02
+internal/procobs sdk/go/internal/procobs f03
+internal/fsutil sdk/go/lib/fsutil f04
+a/b/c x/c f05

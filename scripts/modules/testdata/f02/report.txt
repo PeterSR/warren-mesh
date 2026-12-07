@@ -1,0 +1,1 @@
+scripts/testlint/conn.go:3: "internal/own" -> "sdk/go/lib/own"

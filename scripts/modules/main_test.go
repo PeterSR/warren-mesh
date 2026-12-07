@@ -21,7 +21,7 @@ func synth() modules.Registry {
 			{Dir: "bin/p-y", Kind: modules.KindPlugin},
 		},
 		Binaries: []modules.Binary{
-			{Name: "core-bin", Module: ".", Main: "./cmd/core-bin", Platforms: modules.Platforms, Released: true, Ldflags: "-X extra.v=1"},
+			{Name: "core-bin", Module: ".", Main: "./app/core-bin", Platforms: modules.Platforms, Released: true, Ldflags: "-X extra.v=1"},
 			{Name: "p-x", Module: "bin/p-x", Main: ".", Platforms: []string{"linux/amd64", "linux/arm64"}, Released: true},
 			{Name: "p-y", Module: "bin/p-y", Main: ".", Platforms: modules.Platforms},
 		},
@@ -52,7 +52,7 @@ func TestListAndBinaries(t *testing.T) {
 	if err := tl.run([]string{"binaries", "-released"}); err != nil {
 		t.Fatal(err)
 	}
-	want := "core-bin\t.\t./cmd/core-bin\tlinux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,windows/arm64\n" +
+	want := "core-bin\t.\t./app/core-bin\tlinux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,windows/arm64\n" +
 		"p-x\tbin/p-x\t.\tlinux/amd64,linux/arm64\n"
 	if got := out.String(); got != want {
 		t.Errorf("binaries -released: %q", got)
@@ -134,7 +134,7 @@ func TestBuildSpecs(t *testing.T) {
 	if len(specs) != 2 || specs[0].Module != "." || specs[1].Module != "bin/p-y" {
 		t.Fatalf("specs %+v", specs)
 	}
-	want := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags", "-X a=b", "-o", filepath.Join("/o", "core-bin"), "./cmd/core-bin"}
+	want := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags", "-X a=b", "-o", filepath.Join("/o", "core-bin"), "./app/core-bin"}
 	if !slices.Equal(specs[0].Args, want) {
 		t.Errorf("args %v", specs[0].Args)
 	}
@@ -157,7 +157,7 @@ func TestGenBuilds(t *testing.T) {
 		t.Error("an unreleased binary is in the block")
 	}
 	for _, want := range []string{
-		"  - id: core-bin\n    main: ./cmd/core-bin\n    binary: core-bin\n",
+		"  - id: core-bin\n    main: ./app/core-bin\n    binary: core-bin\n",
 		"    goos: [linux, darwin, windows]\n    goarch: [amd64, arm64]\n",
 		"  - id: p-x\n    dir: bin/p-x\n    main: .\n    binary: p-x\n",
 		"    goos: [linux]\n    goarch: [amd64, arm64]\n",

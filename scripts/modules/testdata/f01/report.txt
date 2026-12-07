@@ -1,0 +1,4 @@
+scripts/layerlint/shape.go:5: "sdk" -> "sdk/go"
+scripts/layerlint/shape.go:5: "sdk/" -> "sdk/go/"
+scripts/testlint/conn.go:3: "sdk" -> "sdk/go"
+scripts/testlint/prod.go:5: "sdk/" -> "sdk/go/"
