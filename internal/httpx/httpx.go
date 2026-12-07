@@ -84,7 +84,11 @@ func ServeOne(ctx context.Context, srv *http.Server, c *own.Conn) error {
 	// srv.Close has reached the connection itself: close the server again
 	// here, which is safe to repeat and returns once the connection is closed.
 	_ = srv.Close()
-	// And wait for the closer ctx started, as Serve does.
+	// And wait for the closer ctx started, as Serve does. That is all it
+	// waits for: when the client closes first, net/http's own goroutine closes
+	// c, and the hooks the caller put on c run there, which ServeOne does not
+	// wait for (a second Close of c returns at once). A caller that must know
+	// they have finished waits for them itself.
 	if !stop() {
 		<-closed
 	}

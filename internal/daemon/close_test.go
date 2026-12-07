@@ -59,7 +59,7 @@ func leakedAfter(before map[string]string) []string {
 			// Anything a handler started has its own stack and is checked.
 			continue
 		}
-		for _, pkg := range []string{"internal/daemon.", "internal/mesh.", "internal/peer."} {
+		for _, pkg := range []string{"internal/daemon.", "internal/mesh.", "internal/peer.", "internal/httpx."} {
 			if strings.Contains(frames, "warren-mesh/"+pkg) {
 				out = append(out, block)
 				break

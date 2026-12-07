@@ -409,7 +409,7 @@ func (h halfClosingNoDeadlines) Write(p []byte) (int, error) {
 
 // Whatever aborts a Pipe, an end that an interrupt cannot wake (it is neither
 // a socket nor takes deadlines) is closed by Pipe at once: nothing waits for
-// that end's own peer to act. This is what v0.1.0 did, which closed both ends
+// that end's own peer to act. This is what v0.1.1 and earlier did, which closed both ends
 // when a copy ended. Each end is closed exactly once, and the other end's
 // peer sees the abort.
 func TestPipeFreesAnEndItCannotWake(t *testing.T) {
