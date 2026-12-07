@@ -15,15 +15,15 @@ import (
 // that takes deadlines) is closed by the abort itself, as any abort of an
 // owner that ends the connection for good must, so no copy waits for that
 // end's own peer; the far side of such an end sees it closed, not aborted,
-// and may take that for a clean end. Cancelling ctx aborts both, as an error does; a ctx that has ended
-// at entry copies nothing: both ends are interrupted and closed and Pipe
-// returns at once, whatever the ends are. What a direction that ended
-// cleanly delivered survives that abort only if the far side does not send on:
-// data that arrives after the abort on a half closed socket with a queue makes
-// the kernel reset it (see Conn.CloseWrite and Conn.Interrupt). It copies between the
-// views, so io.Copy still sees *net.TCPConn and *net.UnixConn and, on Linux,
-// splices between two TCP or unix stream sockets, one of them TCP. It returns
-// the bytes copied each way.
+// and may take that for a clean end. Cancelling ctx aborts both, as an
+// error does; a ctx that has ended at entry copies nothing: both ends are
+// interrupted and closed and Pipe returns at once, whatever the ends are.
+// What a direction that ended cleanly delivered survives that abort only if
+// the far side does not send on: data that arrives after the abort on a half
+// closed socket with a queue makes the kernel reset it (see Conn.CloseWrite
+// and Conn.Interrupt). It copies between the views, so io.Copy still sees
+// *net.TCPConn and *net.UnixConn and, on Linux, splices between two TCP or
+// unix stream sockets, one of them TCP. It returns the bytes copied each way.
 //
 // Pipe panics if either handle was moved with Keep: a moved handle is not
 // an owner, and Pipe's closes would be refused or, worse, free what its
@@ -47,18 +47,19 @@ func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
 		return 0, 0
 	}
 	if ctx.Done() != nil {
-		// Interrupt only. A close here would run an end's hooks on this
-		// goroutine, which Pipe does not wait for; the watcher below always
-		// runs once any interrupt closes Done, and it and pipeOne, both
-		// waited for, hold the close fallback for an end that cannot be woken.
+		// Interrupt only. A close here would run an end's hooks on the
+		// callback's own goroutine, which Pipe does not wait for; the watcher
+		// below, which Pipe does wait for, always runs once any interrupt
+		// closes Done, and it alone holds the close fallback for an end that
+		// cannot be woken.
 		stop := context.AfterFunc(ctx, func() { a.Interrupt(); b.Interrupt() })
 		defer stop()
 	}
 	// An end that is interrupted or closed while a copy is blocked reading
 	// the other end (a half closed stream whose service is silent) aborts
 	// both, so that copy wakes too. The watcher ends with the copies. It is
-	// the one abort site that is never bypassed: two ends that cannot be woken
-	// and an interrupt from outside Pipe reach only this close fallback.
+	// the only closer of an end that cannot be woken: everything else in Pipe
+	// interrupts, and an interrupt from outside Pipe reaches only this.
 	finished := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -85,10 +86,11 @@ func Pipe(ctx context.Context, a, b *Conn) (ab, ba int64) {
 	return ab, ba
 }
 
-// pipeOne copies src to dst and says what it did: abort both on a failure
-// or an interrupt, a half close of dst on a clean end.
+// pipeOne copies src to dst and says what it did: interrupt both on a failure
+// or an interrupt (the watcher in Pipe then closes what an interrupt cannot
+// wake), a half close of dst on a clean end.
 func pipeOne(dst, src, a, b *Conn) (n int64) {
-	abort := func() { a.abort(); b.abort() }
+	abort := func() { a.Interrupt(); b.Interrupt() }
 	if p := src.s.pending; len(p) > 0 {
 		src.s.pending = nil
 		m, err := dst.s.view.Write(p)
