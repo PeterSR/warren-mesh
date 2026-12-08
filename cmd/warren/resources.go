@@ -34,7 +34,6 @@ const (
 	verbStart    verb = "start"
 )
 
-
 type resource struct {
 	Name     string // the kind, or the view's name
 	Singular string
