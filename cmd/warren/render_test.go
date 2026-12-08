@@ -99,7 +99,7 @@ func golden(t *testing.T, name string, got []byte) {
 
 // forbidden is what a terminal would act on: C0 other than newline, DEL,
 // C1, bidi controls and format characters.
-var forbidden = regexp.MustCompile("[\x00-\x09\x0b-\x1f\x7f\u0080-\u009f​-‏‪-‮⁦-⁩]")
+var forbidden = regexp.MustCompile(`[\x00-\x09\x0b-\x1f\x7f\x{80}-\x{9f}\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]`)
 
 // Every command has a view and a fixture, every mode it takes shows the
 // fixture as golden text, and every mode it does not take is refused. What a
