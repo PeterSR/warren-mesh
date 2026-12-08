@@ -3,6 +3,7 @@ package meshtest
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,17 @@ const (
 // rootName is the length of the random name of a scratch root.
 const rootName = 6
 
+const (
+	// ownerFile records who made a scratch root.
+	ownerFile = "owner"
+	// markerFile marks a parent directory as the package's, so that the sweep
+	// never takes an unrelated directory of the same name for its own.
+	markerFile = ".meshtest"
+	// stale is how old a root without a readable owner file must be before it is
+	// swept: a root being made has none for a moment.
+	stale = time.Hour
+)
+
 // parents are the directories scratch roots are made in, in the order they
 // are tried: under the test's temporary directory, then under /tmp, which is
 // short. Each is a directory of its own per user, so that the janitor knows
@@ -44,6 +56,57 @@ func fits(parent, mesh string) bool {
 	return len(parent)+1+rootName+len("/a/")+len(mesh)+1+sockSuffix <= maxSockPath
 }
 
+func maxMesh(parent string) int {
+	return maxSockPath - (len(parent) + 1 + rootName + len("/a/") + 1 + sockSuffix)
+}
+
+// owner identifies the test process that made a root. The pid and its start
+// time name one process for good; the PID namespace and the boot id say whose
+// process ids they are, so that a test in a container that shares the
+// temporary directory, or one from before a reboot, is never taken for dead.
+type owner struct {
+	pid           int
+	start         string
+	pidNS, bootID string
+}
+
+func (o owner) String() string {
+	return fmt.Sprintf("%d %s %s %s\n", o.pid, o.start, o.pidNS, o.bootID)
+}
+
+func currentOwner() (owner, error) {
+	start, ok := startTime(os.Getpid())
+	if !ok {
+		return owner{}, errors.New("meshtest: cannot read the start time of this process")
+	}
+	ns, boot := pidNamespace(), bootID()
+	if ns == "" || boot == "" {
+		return owner{}, errors.New("meshtest: cannot read the PID namespace or the boot id")
+	}
+	return owner{pid: os.Getpid(), start: start, pidNS: ns, bootID: boot}, nil
+}
+
+// parseOwner reads an owner file; ok is false for one that is empty, short or
+// garbled.
+func parseOwner(content string) (owner, bool) {
+	f := strings.Fields(content)
+	if len(f) != 4 {
+		return owner{}, false
+	}
+	pid, err := strconv.Atoi(f[0])
+	if err != nil || pid <= 0 {
+		return owner{}, false
+	}
+	return owner{pid: pid, start: f[1], pidNS: f[2], bootID: f[3]}, true
+}
+
+// alive reports whether the process the owner names runs, with the start time
+// recorded (a reused process id does not count).
+func (o owner) alive() bool {
+	start, ok := startTime(o.pid)
+	return ok && start == o.start
+}
+
 // newRoot sweeps the roots of dead tests and makes a scratch root for a mesh of
 // this name, with its owner file. It fails the test when the mesh name leaves
 // no room for sockets anywhere.
@@ -57,46 +120,84 @@ func newRoot(t testing.TB, mesh string) string {
 		if !fits(p, mesh) {
 			continue
 		}
-		if err := os.MkdirAll(p, 0o700); err != nil {
+		root, err := createRoot(p)
+		if err != nil {
+			t.Logf("meshtest: %v", err)
 			continue
 		}
-		if !ownedByUs(p) {
-			continue
-		}
-		for try := 0; try < 100; try++ {
-			var b [rootName / 2]byte
-			if _, err := rand.Read(b[:]); err != nil {
-				t.Fatal(err)
-			}
-			root := filepath.Join(p, hex.EncodeToString(b[:]))
-			if err := os.Mkdir(root, 0o700); err != nil {
-				continue
-			}
-			start, _ := startTime(os.Getpid())
-			if err := os.WriteFile(filepath.Join(root, ownerFile), []byte(fmt.Sprintf("%d %s\n", os.Getpid(), start)), 0o600); err != nil {
-				os.RemoveAll(root)
-				t.Fatalf("meshtest: %v", err)
-			}
-			return root
-		}
+		return root
 	}
 	t.Fatalf("meshtest: the mesh name %q is too long for the socket paths of this host: sockets under %s would pass the %d byte limit; use a shorter Options.Mesh (at most %d bytes fits)",
 		mesh, cands[len(cands)-1], maxSockPath, maxMesh(cands[len(cands)-1]))
 	return ""
 }
 
-func maxMesh(parent string) int {
-	return maxSockPath - (len(parent) + 1 + rootName + len("/a/") + 1 + sockSuffix)
+// prepareParent makes the parent directory of roots if need be and reports
+// whether it is the package's: private to this user and carrying the marker. A
+// directory that exists, holds something and has no marker is somebody
+// else's and is left alone.
+func prepareParent(p string) bool {
+	_, err := os.Lstat(p)
+	existed := err == nil
+	if err := os.MkdirAll(p, 0o700); err != nil || !ownedByUs(p) {
+		return false
+	}
+	marker := filepath.Join(p, markerFile)
+	if _, err := os.Lstat(marker); err == nil {
+		return true
+	}
+	if entries, _ := os.ReadDir(p); existed && len(entries) > 0 {
+		return false
+	}
+	return os.WriteFile(marker, nil, 0o600) == nil
 }
 
-// ownerFile records who made a scratch root: "<pid> <start time>".
-const ownerFile = "owner"
+// createRoot makes a scratch root under parent. The owner file is written
+// under another name and renamed into place, so a sweep sees the whole of it or
+// none of it.
+func createRoot(parent string) (string, error) {
+	me, err := currentOwner()
+	if err != nil {
+		return "", err
+	}
+	if !prepareParent(parent) {
+		return "", fmt.Errorf("%s is not usable for scratch roots", parent)
+	}
+	for try := 0; try < 100; try++ {
+		var b [rootName / 2]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", err
+		}
+		root := filepath.Join(parent, hex.EncodeToString(b[:]))
+		if err := os.Mkdir(root, 0o700); err != nil {
+			continue
+		}
+		tmp := filepath.Join(root, ownerFile+".tmp")
+		if err := os.WriteFile(tmp, []byte(me.String()), 0o600); err == nil {
+			err = os.Rename(tmp, filepath.Join(root, ownerFile))
+		}
+		if err != nil {
+			os.RemoveAll(root)
+			return "", err
+		}
+		return root, nil
+	}
+	return "", fmt.Errorf("no free root name under %s", parent)
+}
 
 // sweep removes the scratch roots under parent whose owner is gone: it kills
-// the processes that run from under the root, then removes the root. A root
-// without an owner file is one that was being made, and goes when it is an
-// hour old.
+// the processes that run from under the root, then removes the root. It judges
+// only roots made in this PID namespace and since this boot, and leaves the
+// rest alone. A root with no readable owner file is one being made, and goes
+// only when it is an hour old.
 func sweep(parent string) {
+	me, err := currentOwner()
+	if err != nil || !ownedByUs(parent) {
+		return
+	}
+	if _, err := os.Lstat(filepath.Join(parent, markerFile)); err != nil {
+		return
+	}
 	entries, err := os.ReadDir(parent)
 	if err != nil {
 		return
@@ -106,14 +207,15 @@ func sweep(parent string) {
 		if !e.IsDir() || !ownedByUs(root) {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(root, ownerFile))
-		if err != nil {
-			if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > time.Hour {
+		raw, _ := os.ReadFile(filepath.Join(root, ownerFile))
+		o, ok := parseOwner(string(raw))
+		if !ok {
+			if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > stale {
 				removeRoot(root)
 			}
 			continue
 		}
-		if ownerAlive(string(raw)) {
+		if o.pidNS != me.pidNS || o.bootID != me.bootID || o.alive() {
 			continue
 		}
 		removeRoot(root)
@@ -127,19 +229,4 @@ func removeRoot(root string) {
 		}
 	}
 	os.RemoveAll(root)
-}
-
-// ownerAlive reports whether the process an owner file names runs, with the
-// start time the file recorded (a reused process id does not count).
-func ownerAlive(content string) bool {
-	f := strings.Fields(content)
-	if len(f) != 2 {
-		return false
-	}
-	pid, err := strconv.Atoi(f[0])
-	if err != nil {
-		return false
-	}
-	start, ok := startTime(pid)
-	return ok && start == f[1]
 }

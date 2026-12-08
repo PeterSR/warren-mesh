@@ -30,7 +30,10 @@ anything if that Go is not available). A plugin added to the registry is built
 without a change to the script, and a test that does not name the plugin list
 picks it up. The directory is built beside the target and renamed into place,
 so a failed run leaves no partial set, and `devbins.json` in it lists what was
-built. Running it again replaces the directory.
+built, with the commit of the checkout. The binaries are built with cgo off, as
+Warren's releases are, and each one's build information is checked afterwards:
+its Go must be the release Go. Running the command again replaces the
+directory.
 
 Point your tests at it:
 
@@ -58,7 +61,9 @@ func TestRelayOnTwoNodes(t *testing.T) {
 		if err := os.MkdirAll(xdg, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		out, err := n.Run([]string{"XDG_RUNTIME_DIR=" + xdg}, "myprog", "warren-service")
+		// A bare name is looked up in the node's PATH, so this is the copy
+		// of your binary that Extra put there.
+		out, err := n.Run([]string{"XDG_RUNTIME_DIR=" + xdg}, filepath.Base(myBinary), "warren-service")
 		if err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
@@ -66,20 +71,28 @@ func TestRelayOnTwoNodes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m.Nodes()[0].WaitProgram(t, "myprog", "running")
+	m.Nodes()[0].WaitProgram(t, filepath.Base(myBinary), "running")
 }
 ```
+
+This code is `ExampleNew` of `sdk/go/meshtest`, compiled with the package, so it cannot go out of date.
 
 `New` returns when every node is active and sees the others. Each node has its
 own scratch HOME, XDG, state, runtime and library directories under a short
 path (a unix socket path is limited to 107 bytes, and the mesh name counts: a
-name that does not fit anywhere is reported), a free loopback TCP port the TCP
-link listens on and advertises, an ephemeral UDP port for the WireGuard link,
-and a supervisor the test started. Nothing of the host's own Warren is read or
+name that does not fit anywhere is reported), a loopback TCP port the system
+chose for the TCP link, an ephemeral UDP port for the WireGuard link (on all
+addresses, as that link does), and a supervisor the test started. Nothing of the
+host's own Warren is read or
 written, and none of its ports (7779, 7782) are bound.
 
 `Node.Warren(args...)` runs the CLI with the node's environment and
-`Node.Run(extraEnv, prog, args...)` runs any program in it. `Apply`,
+`Node.Run(extraEnv, name, args...)` runs any program in it, for at most two
+minutes. A bare name is looked up in the node's PATH, with the artifacts
+directory first, so `warren` is the copy from the set and your `Extra` binary
+is found by its name, never the host's. `Node.Command(ctx, name, args...)`
+returns the `exec.Cmd`, with the same lookup and the node's environment, for
+a server that stays up, a streamed output or a command in the background. `Apply`,
 `StatusJSON`, `WaitProgram` and `Logs` cover the common steps. A wait that
 fails takes the `t` of the test that calls it, so a subtest can wait on a mesh
 its parent made. Waits honour `WARREN_TEST_TIMEOUT_SCALE`, and for your own
@@ -87,13 +100,21 @@ conditions `sdk/go/testkit/testwait` is the helper.
 
 ## Cleanup
 
-When the test ends the supervisors are stopped, anything left under the
-scratch directory is killed, and the directory is removed. A test binary that
+When the test ends the supervisors are stopped, every process that runs from
+under the scratch directory is killed (by its executable, or, for a Program
+that is a script, by the node directories in its environment), and the
+directory is removed. A test binary that
 is killed or that panics on its timeout cannot run cleanups, so each scratch
 root records its owner (the test's process id and start time) and the next
 `New` by the same user sweeps the roots whose owner is gone: it kills the
-processes that run from under them and removes them. Roots are under
+processes that run from under them and removes them. It judges only roots made
+in its own PID namespace and since the last boot, so a test in a container that
+shares the temporary directory is never taken for dead. Roots are under
 `$TMPDIR/mt<uid>`, or `/tmp/mt<uid>` when the name does not fit there.
+
+A mesh of two nodes takes about 330 MB under its root, because every node has
+its own copy of the binaries. When the root is under `/tmp` that may be memory
+(tmpfs), so keep the number of parallel meshes in mind.
 
 `New` runs on Linux (it skips elsewhere). `Bins` works anywhere that Warren
 builds.

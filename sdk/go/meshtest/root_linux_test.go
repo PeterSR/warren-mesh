@@ -7,10 +7,23 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
+
+// newParent makes a parent directory the sweep accepts: private and marked.
+func newParent(t *testing.T) string {
+	t.Helper()
+	parent := filepath.Join(t.TempDir(), "mt")
+	if !prepareParent(parent) {
+		t.Fatal("the parent is not accepted")
+	}
+	return parent
+}
 
 // makeRoot makes <parent>/<name> with an owner file holding content, and
 // returns it.
@@ -42,7 +55,10 @@ func TestSleeperHelper(t *testing.T) {
 
 // sleeper starts a copy of the test binary, under root, that blocks until it
 // is killed. It returns once the process says it runs.
-func sleeper(t *testing.T, root string) <-chan struct{} {
+func sleeper(t *testing.T, root string) <-chan struct{} { return sleeperWith(t, root) }
+
+// sleeperWith is sleeper with more variables in the process's environment.
+func sleeperWith(t *testing.T, root string, env ...string) <-chan struct{} {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -53,17 +69,20 @@ func sleeper(t *testing.T, root string) <-chan struct{} {
 		t.Fatal(err)
 	}
 	defer src.Close()
-	dst := filepath.Join(root, "sleeper")
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE, 0o755)
+	out, err := os.CreateTemp(root, "sleeper-*")
 	if err != nil {
 		t.Fatal(err)
 	}
+	dst := out.Name()
 	if _, err := io.Copy(out, src); err != nil {
 		t.Fatal(err)
 	}
 	out.Close()
+	if err := os.Chmod(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(dst, "-test.run=^TestSleeperHelper$")
-	cmd.Env = append(os.Environ(), helperEnv+"=1")
+	cmd.Env = append(append(os.Environ(), helperEnv+"=1"), env...)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -85,30 +104,40 @@ func sleeper(t *testing.T, root string) <-chan struct{} {
 	return gone
 }
 
+func me(t *testing.T) owner {
+	t.Helper()
+	o, err := currentOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func gone(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
 // A root whose owner is dead is swept: its processes die and it is removed. A
 // root of a live owner is left alone, and so is one whose owner's process id
 // is alive but is another process (a reused id).
 func TestSweepRemovesRootsOfDeadOwners(t *testing.T) {
-	parent := filepath.Join(t.TempDir(), "mt")
-	if err := os.Mkdir(parent, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	self := os.Getpid()
-	start, ok := startTime(self)
-	if !ok {
-		t.Fatal("no start time of this process")
-	}
-	dead := makeRoot(t, parent, "dead", "999999999 1\n")
-	reused := makeRoot(t, parent, "reused", fmt.Sprintf("%d %s\n", self, start+"0"))
-	live := makeRoot(t, parent, "live", fmt.Sprintf("%d %s\n", self, start))
-	garbage := makeRoot(t, parent, "garbage", "not an owner\n")
+	parent := newParent(t)
+	self := me(t)
+	dead := makeRoot(t, parent, "dead", owner{pid: 999999999, start: "1", pidNS: self.pidNS, bootID: self.bootID}.String())
+	reused := makeRoot(t, parent, "reused", owner{pid: self.pid, start: self.start + "0", pidNS: self.pidNS, bootID: self.bootID}.String())
+	live := makeRoot(t, parent, "live", self.String())
 	deadGone, reusedGone, liveGone := sleeper(t, dead), sleeper(t, reused), sleeper(t, live)
 
 	sweep(parent)
 
 	testwait.Closed(t, deadGone, "the process of the dead root to be killed")
 	testwait.Closed(t, reusedGone, "the process of the reused id root to be killed")
-	for _, r := range []string{dead, reused, garbage} {
+	for _, r := range []string{dead, reused} {
 		if _, err := os.Stat(r); err == nil {
 			t.Errorf("%s was not removed", r)
 		}
@@ -116,10 +145,177 @@ func TestSweepRemovesRootsOfDeadOwners(t *testing.T) {
 	if _, err := os.Stat(live); err != nil {
 		t.Errorf("the root of a live owner was removed: %v", err)
 	}
-	select {
-	case <-liveGone:
+	if gone(liveGone) {
 		t.Error("the process of a live owner's root was killed")
-	default:
+	}
+}
+
+// A root made by a test of another PID namespace or another boot is not ours to
+// judge: its owner looks dead from here and the root stays, processes and all.
+func TestSweepLeavesOtherWorldsAlone(t *testing.T) {
+	parent := newParent(t)
+	self := me(t)
+	otherNS := makeRoot(t, parent, "ns", owner{pid: 999999999, start: "1", pidNS: "pid:[1]", bootID: self.bootID}.String())
+	otherBoot := makeRoot(t, parent, "boot", owner{pid: 999999999, start: "1", pidNS: self.pidNS, bootID: "another-boot"}.String())
+	nsGone, bootGone := sleeper(t, otherNS), sleeper(t, otherBoot)
+	sweep(parent)
+	for _, r := range []string{otherNS, otherBoot} {
+		if _, err := os.Stat(r); err != nil {
+			t.Errorf("%s was removed: %v", r, err)
+		}
+	}
+	if gone(nsGone) || gone(bootGone) {
+		t.Error("a process of another world was killed")
+	}
+}
+
+// A root with no owner file, an empty one or a garbled one is one being made:
+// it stays until it is an hour old.
+func TestSweepWaitsForRootsBeingMade(t *testing.T) {
+	parent := newParent(t)
+	for name, content := range map[string]*string{"none": nil, "empty": new(string), "garbled": ptr("pid 1\n"), "short": ptr("1 2\n")} {
+		root := filepath.Join(parent, name)
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if content != nil {
+			if err := os.WriteFile(filepath.Join(root, ownerFile), []byte(*content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sweep(parent)
+	for _, name := range []string{"none", "empty", "garbled", "short"} {
+		if _, err := os.Stat(filepath.Join(parent, name)); err != nil {
+			t.Errorf("%s: a fresh root was swept: %v", name, err)
+		}
+	}
+	old := time.Now().Add(-2 * time.Hour) // testwait:ok a file time in the past, not a wait
+	for _, name := range []string{"none", "empty", "garbled", "short"} {
+		if err := os.Chtimes(filepath.Join(parent, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep(parent)
+	for _, name := range []string{"none", "empty", "garbled", "short"} {
+		if _, err := os.Stat(filepath.Join(parent, name)); err == nil {
+			t.Errorf("%s: an old root with no owner was kept", name)
+		}
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+// The sweep trusts only directories that are this user's and private: a root
+// or a parent that others can write to is left alone, and so is a parent with no
+// marker.
+func TestSweepTrustsOnlyPrivateMarkedDirectories(t *testing.T) {
+	parent := newParent(t)
+	self := me(t)
+	deadOwner := owner{pid: 999999999, start: "1", pidNS: self.pidNS, bootID: self.bootID}.String()
+	open := makeRoot(t, parent, "open", deadOwner)
+	if err := os.Chmod(open, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	sweep(parent)
+	if _, err := os.Stat(open); err != nil {
+		t.Errorf("a group writable root was swept: %v", err)
+	}
+
+	bare := filepath.Join(t.TempDir(), "mt")
+	if err := os.Mkdir(bare, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stranger := makeRoot(t, bare, "stranger", deadOwner)
+	sweep(bare)
+	if _, err := os.Stat(stranger); err != nil {
+		t.Errorf("a directory in an unmarked parent was swept: %v", err)
+	}
+	if prepareParent(bare) {
+		t.Error("an unmarked parent that holds something was accepted")
+	}
+
+	loose := filepath.Join(t.TempDir(), "mt")
+	if err := os.Mkdir(loose, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(loose, 0o777)
+	if prepareParent(loose) {
+		t.Error("a world writable parent was accepted")
+	}
+}
+
+// A root that was just made is not swept: its owner file is whole from the first
+// moment it can be seen, and names the live test.
+func TestNewRootSurvivesASweep(t *testing.T) {
+	parent := newParent(t)
+	root, err := createRoot(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, ownerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, ok := parseOwner(string(raw))
+	if !ok || o != me(t) {
+		t.Fatalf("owner file %q is not this process's (%+v)", raw, me(t))
+	}
+	// The owner file was published by rename: only the whole file is there, and
+	// no temporary one is left.
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != ownerFile {
+		t.Fatalf("the root holds %v, want only %s (%v)", entries, ownerFile, err)
+	}
+	sweep(parent)
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("a live root was swept: %v", err)
+	}
+}
+
+// Roots made while others sweep the same parent are never lost.
+func TestConcurrentCreateAndSweep(t *testing.T) {
+	parent := newParent(t)
+	rounds := 150
+	if testing.Short() {
+		rounds = 40
+	}
+	var stop atomic.Bool
+	var sweepers sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		sweepers.Add(1)
+		go func() {
+			defer sweepers.Done()
+			for !stop.Load() {
+				sweep(parent)
+			}
+		}()
+	}
+	lost := make(chan string, 1000)
+	var makers sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		makers.Add(1)
+		go func() {
+			defer makers.Done()
+			for j := 0; j < rounds; j++ {
+				root, err := createRoot(parent)
+				if err != nil {
+					lost <- err.Error()
+					return
+				}
+				if _, err := os.Stat(root); err != nil {
+					lost <- "lost " + root
+				}
+				os.RemoveAll(root)
+			}
+		}()
+	}
+	makers.Wait()
+	stop.Store(true)
+	sweepers.Wait()
+	close(lost)
+	for msg := range lost {
+		t.Error(msg)
 	}
 }
 
@@ -131,25 +327,61 @@ func TestKillUnderResolvesSymlinks(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	gone := sleeper(t, real)
+	g := sleeper(t, real)
 	if n := killUnder(link); n != 1 {
 		t.Fatalf("killed %d", n)
 	}
-	testwait.Closed(t, gone, "the process to be killed")
+	testwait.Closed(t, g, "the process to be killed")
 }
 
-func TestOwnerAlive(t *testing.T) {
-	start, _ := startTime(os.Getpid())
-	for content, want := range map[string]bool{
-		fmt.Sprintf("%d %s", os.Getpid(), start): true,
-		fmt.Sprintf("%d 1", os.Getpid()):         false,
-		"999999999 1":                            false,
-		"":                                       false,
-		"x y":                                    false,
-		"1":                                      false,
-	} {
-		if got := ownerAlive(content); got != want {
-			t.Errorf("ownerAlive(%q) = %v, want %v", content, got, want)
+// A directory whose name only begins with the root's is not under it.
+func TestKillUnderMatchesWholeDirectories(t *testing.T) {
+	parent := t.TempDir()
+	root, sibling := filepath.Join(parent, "root"), filepath.Join(parent, "rootx")
+	for _, d := range []string{root, sibling} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inRoot, inSibling := sleeper(t, root), sleeper(t, sibling)
+	if n := killUnder(root); n != 1 {
+		t.Fatalf("killed %d", n)
+	}
+	testwait.Closed(t, inRoot, "the process under the root to be killed")
+	if gone(inSibling) {
+		t.Fatal("a process under a sibling directory was killed")
+	}
+}
+
+// A Program that is a script runs from a shell outside the root; the node's
+// directories in its environment find it.
+func TestKillUnderFindsProcessesByTheirNodeEnvironment(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	byEnv := sleeperWith(t, outside, "WARREN_STATE_DIR="+filepath.Join(root, "a.d", "s"))
+	other := sleeperWith(t, outside, "WARREN_STATE_DIR="+root+"x/s")
+	unrelated := sleeperWith(t, outside, "WARREN_STATE_DIR="+filepath.Join(outside, "s"))
+	if n := killUnder(root); n != 1 {
+		t.Fatalf("killed %d", n)
+	}
+	testwait.Closed(t, byEnv, "the process with the node's environment to be killed")
+	if gone(other) || gone(unrelated) {
+		t.Fatal("a process that is not under the root was killed")
+	}
+}
+
+func TestOwnerParsing(t *testing.T) {
+	o := me(t)
+	back, ok := parseOwner(o.String())
+	if !ok || back != o || !o.alive() {
+		t.Fatalf("round trip: %+v %v alive=%v", back, ok, o.alive())
+	}
+	if (owner{pid: o.pid, start: "1"}).alive() || (owner{pid: 999999999, start: "1"}).alive() {
+		t.Error("a process that is not the owner is alive")
+	}
+	for _, bad := range []string{"", "x y z w", "1 2 3", "0 1 2 3", "1 2 3 4 5", "-1 1 2 3"} {
+		if _, ok := parseOwner(bad); ok {
+			t.Errorf("parseOwner(%q) accepted", bad)
 		}
 	}
 }
@@ -171,7 +403,7 @@ func TestSocketBudget(t *testing.T) {
 	}
 }
 
-func TestStartTimeOfACommandWithSpaces(t *testing.T) {
+func TestStartTime(t *testing.T) {
 	if _, ok := startTime(os.Getpid()); !ok {
 		t.Fatal("no start time")
 	}

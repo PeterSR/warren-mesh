@@ -32,6 +32,8 @@ const devbins = "go run ./scripts/devbins -o /absolute/path/to/bin"
 type stamp struct {
 	Version  string   `json:"version"`
 	Go       string   `json:"go"`
+	Commit   string   `json:"commit"`
+	Dirty    bool     `json:"dirty"`
 	Binaries []string `json:"binaries"`
 }
 
@@ -106,7 +108,11 @@ func bins(t tester, getenv func(string) string) string {
 		t.Fatalf("%s=%q: `warren version` failed: %v\n%s", BinEnv, dir, err, out)
 		return ""
 	}
-	t.Logf("meshtest: Warren %s (%s) from %s", st.Version, st.Go, abs)
+	commit := st.Commit
+	if commit != "" && st.Dirty {
+		commit += " (modified)"
+	}
+	t.Logf("meshtest: Warren %s (%s, commit %s) from %s", st.Version, st.Go, commit, abs)
 	return abs
 }
 

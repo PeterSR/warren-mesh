@@ -23,22 +23,29 @@
 //
 // A node of New has its own scratch HOME, XDG, state, runtime and library
 // directories under a short path (a unix socket path is limited to 107
-// bytes), listens on loopback and on ephemeral ports (the TCP link and the
-// WireGuard link both), and runs the exec supervisor started by the test. It
-// reads and writes nothing of the host's own Warren and binds none of its
-// ports.
+// bytes), and runs the exec supervisor started by the test. Its TCP link
+// listens on a loopback port the system chose, and its WireGuard link on an
+// ephemeral UDP port (on all addresses, as the link does). It reads and writes
+// nothing of the host's own Warren and binds none of its ports. A mesh of two
+// nodes takes about 330 MB under the scratch root, since every node has its own
+// copy of the binaries, and the root is under TMPDIR or, when the mesh name
+// does not leave room there, under /tmp, which is often memory.
 //
-// Everything New started is stopped when the test ends. A test binary that is
-// killed, or that panics on its timeout, cannot run cleanups, so every scratch
-// root records its owner (the test's process id and start time), and the next
-// New of any test binary of the same user sweeps the roots whose owner is
-// gone: it kills the processes that run from under the root and removes it.
+// Everything New started is stopped when the test ends: the supervisors are
+// asked to stop, and every process that runs from under the scratch root (by
+// its executable, or, for a Program that is a script, by the node directories
+// in its environment) is killed. A test binary that is killed, or that panics on
+// its timeout, cannot run cleanups, so every scratch root records its owner
+// (the test's process id and start time, its PID namespace and the boot), and
+// the next New of any test binary of the same user in the same namespace and
+// boot sweeps the roots whose owner is gone the same way. Roots of other
+// namespaces and boots are left alone.
 //
 // What is still missing, for after the first release that carries it: an
 // sdk/go module tag and a binary set among the release assets, so that a pinned
 // download (checksum verified, cached) can replace the checkout step, and a CI
 // setup action (warren-mesh/setup-warren, a repository of its own) that
-// installs that set. The download is tracked as TST-5 in Warren's follow-ups.
+// installs that set.
 //
 // This package is outside the SDK's compatibility promise until it has been
 // released; it may change in any release.

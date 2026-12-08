@@ -72,7 +72,7 @@ func writeSet(t *testing.T, dir string, names ...string) {
 			t.Fatal(err)
 		}
 	}
-	raw, _ := json.Marshal(stamp{Version: "v-test", Go: "go-test", Binaries: names})
+	raw, _ := json.Marshal(stamp{Version: "v-test", Go: "go-test", Commit: "c0ffee", Binaries: names})
 	if err := os.WriteFile(filepath.Join(dir, StampFile), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestSetDirectoryIsChecked(t *testing.T) {
 		if got := bins(f, env(map[string]string{BinEnv: dir})); got != dir || f.fatal != "" || f.skipped != "" {
 			t.Fatalf("got %q skipped=%q fatal=%q", got, f.skipped, f.fatal)
 		}
-		if len(f.logged) != 1 || !strings.Contains(f.logged[0], "v-test") {
+		if len(f.logged) != 1 || !strings.Contains(f.logged[0], "v-test") || !strings.Contains(f.logged[0], "c0ffee") {
 			t.Fatalf("logged %q, want the version", f.logged)
 		}
 	})

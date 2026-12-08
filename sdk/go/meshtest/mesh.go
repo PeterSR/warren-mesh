@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -71,7 +70,6 @@ type Node struct {
 	dir  string
 	run  string // the node's runtime directory
 	env  []string
-	port int
 }
 
 // status is the part of `warren status -o json` that New waits on.
@@ -82,6 +80,9 @@ type status struct {
 	Links   map[string]struct{ Up bool }
 	Prog    []struct{ Name, State string } `json:"programs"`
 }
+
+// programIs reports whether the status shows the program in the state.
+func (s status) programIs(name, state string) bool { return s.program(name) == state }
 
 func (s status) program(name string) string {
 	for _, p := range s.Prog {
@@ -123,7 +124,9 @@ func New(t testing.TB, opts Options) *Mesh {
 		m.stop()
 		removeRoot(root)
 	})
-	m.assemble(t, dir, opts.Extra)
+	if err := m.assemble(dir, opts.Extra); err != nil {
+		t.Fatalf("meshtest: %v", err)
+	}
 
 	setup := scratchEnv(filepath.Join(root, "setup"), m.artifacts)
 	cmdCtx := t.Context()
@@ -180,61 +183,59 @@ func runSetup(t testing.TB, ctx context.Context, env []string, what, prog string
 
 // assemble fills the artifacts directory with copies of every file of dir, the
 // extras, and a harmless systemctl.
-func (m *Mesh) assemble(t testing.TB, dir string, extra []string) {
-	t.Helper()
+func (m *Mesh) assemble(dir string, extra []string) error {
 	if err := os.Mkdir(m.artifacts, 0o700); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	for _, e := range entries {
 		if e.Type().IsRegular() && e.Name() != StampFile {
-			copyFile(t, filepath.Join(dir, e.Name()), filepath.Join(m.artifacts, e.Name()))
+			if err := copyFile(filepath.Join(dir, e.Name()), filepath.Join(m.artifacts, e.Name())); err != nil {
+				return err
+			}
 		}
 	}
 	for _, p := range extra {
 		to := filepath.Join(m.artifacts, filepath.Base(p))
 		if _, err := os.Lstat(to); err == nil {
-			t.Fatalf("meshtest: Options.Extra %s would replace %s, which is already among the binaries", p, filepath.Base(p))
+			return fmt.Errorf("Options.Extra %s would replace %s, which is already among the binaries", p, filepath.Base(p))
 		}
-		copyFile(t, p, to)
+		if err := copyFile(p, to); err != nil {
+			return err
+		}
 	}
 	truePath, err := exec.LookPath("true")
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	if err := os.Symlink(truePath, filepath.Join(m.artifacts, "systemctl")); err != nil {
-		t.Fatal(err)
-	}
+	return os.Symlink(truePath, filepath.Join(m.artifacts, "systemctl"))
 }
 
 // copyFile copies, and does not link: the scratch binaries must not share
 // inodes with the caller's directory.
-func copyFile(t testing.TB, from, to string) {
-	t.Helper()
+func copyFile(from, to string) error {
 	src, err := os.Open(from)
 	if err != nil {
-		t.Fatalf("meshtest: %v", err)
+		return err
 	}
 	defer src.Close()
 	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755) // fsutil:ok a test helper copying into a scratch directory it owns
 	if err != nil {
-		t.Fatalf("meshtest: %v", err)
+		return err
 	}
 	if _, err := io.Copy(dst, src); err != nil {
 		dst.Close()
-		t.Fatalf("meshtest: %v", err)
+		return err
 	}
-	if err := dst.Close(); err != nil {
-		t.Fatalf("meshtest: %v", err)
-	}
+	return dst.Close()
 }
 
 func (m *Mesh) newNode(t testing.TB, name string) *Node {
 	t.Helper()
-	n := &Node{name: name, m: m, dir: filepath.Join(m.root, name+".d"), run: filepath.Join(m.root, name), port: freePort(t)}
+	n := &Node{name: name, m: m, dir: filepath.Join(m.root, name+".d"), run: filepath.Join(m.root, name)}
 	for _, d := range []string{"home", "s", "l", "data"} {
 		if err := os.MkdirAll(filepath.Join(n.dir, d), 0o700); err != nil {
 			t.Fatal(err)
@@ -266,19 +267,69 @@ func (n *Node) Env() []string { return append([]string(nil), n.env...) }
 // Warren runs the warren CLI with the node's environment and returns its
 // combined output.
 func (n *Node) Warren(args ...string) (string, error) {
-	return n.Run(nil, n.m.warren, args...)
+	return n.Run(nil, "warren", args...)
 }
 
-// Run runs prog (a path, or a name found on the node's PATH) with the node's
-// environment plus extraEnv, for at most two minutes.
-func (n *Node) Run(extraEnv []string, prog string, args ...string) (string, error) {
+// Command returns a command that runs name with the node's environment. A bare
+// name is looked up in the node's PATH, the artifacts directory first and never
+// the host's, and the command gets the absolute path found; when it is not
+// found, starting the command fails with an error that names the node's PATH.
+// A name with a separator is used as given. The caller sets Stdin, Stdout and
+// the rest, and starts and waits for it: a long-lived server, a streamed
+// output, or a command in the background all go through here. Run is the short
+// form.
+func (n *Node) Command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	path, err := lookPath(n.pathEnv(), name)
+	if err != nil {
+		path = name
+	}
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = n.Env()
+	if err != nil {
+		cmd.Err = err // replaces whatever a lookup on the host's PATH found
+	}
+	return cmd
+}
+
+// Run runs name (see Command) with the node's environment plus extraEnv, with an
+// empty standard input and for at most two minutes, and returns its combined
+// output.
+func (n *Node) Run(extraEnv []string, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, prog, args...)
-	cmd.Env = append(n.Env(), extraEnv...)
+	cmd := n.Command(ctx, name, args...)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	cmd.Stdin = strings.NewReader("")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// pathEnv is the PATH of the node's environment.
+func (n *Node) pathEnv() string {
+	for _, kv := range n.env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// lookPath finds name in the directories of path, in order. A name with a
+// separator is returned as it is.
+func lookPath(path, name string) (string, error) {
+	if strings.ContainsRune(name, filepath.Separator) {
+		return name, nil
+	}
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("meshtest: %q is not in the node's PATH (%s)", name, path)
 }
 
 func (n *Node) must(t testing.TB, args ...string) string {
@@ -354,7 +405,7 @@ func (n *Node) wait(t testing.TB, what string, cond func(status) bool) status {
 // (for example "running"), and fails t after testwait's timeout.
 func (n *Node) WaitProgram(t testing.TB, program, state string) {
 	t.Helper()
-	n.wait(t, "to have program "+program+" "+state, func(s status) bool { return s.program(program) == state })
+	n.wait(t, "to have program "+program+" "+state, func(s status) bool { return s.programIs(program, state) })
 }
 
 // Logs is the tail of a program's log on the node, for a failure message.
@@ -363,8 +414,8 @@ func (n *Node) Logs(program string) string {
 	return out
 }
 
-// presetFile signs a copy of the preset whose TCP link listens on, and
-// advertises, this node's own loopback port.
+// presetFile signs a copy of the preset whose TCP link listens on a loopback
+// port of the system's choosing and advertises the loopback address.
 func (n *Node) presetFile(t testing.TB) string {
 	m := n.m
 	t.Helper()
@@ -376,8 +427,7 @@ func (n *Node) presetFile(t testing.TB) string {
 	if !re.Match(raw) {
 		t.Fatal("meshtest: the preset's tcp Program is not where the package expects it")
 	}
-	addr := fmt.Sprintf("127.0.0.1:%d", n.port)
-	out := re.ReplaceAll(raw, []byte(fmt.Sprintf("${1}  args: [\"--listen\", %q, \"--advertise\", %q]\n${2}", addr, addr)))
+	out := re.ReplaceAll(raw, []byte("${1}  args: [\"--listen\", \"127.0.0.1:0\", \"--advertise\", \"127.0.0.1\"]\n${2}"))
 	path := filepath.Join(n.dir, "preset.yaml")
 	if err := os.WriteFile(path, out, 0o600); err != nil {
 		t.Fatal(err)
@@ -387,37 +437,20 @@ func (n *Node) presetFile(t testing.TB) string {
 }
 
 // install starts the node's supervisor and runs warren node install, with
-// extra flags (the join file of a joiner). The TCP link gets this node's own
-// loopback port, and the WireGuard link an ephemeral UDP port, so no node binds
-// a port that another mesh, or the host's own Warren, uses.
+// extra flags (the join file of a joiner). The TCP link listens on a loopback
+// port the system chose and the WireGuard link on an ephemeral UDP port, so no
+// node binds a port that another mesh, or the host's own Warren, uses.
 func (n *Node) install(t testing.TB, extra []string) {
 	m := n.m
 	t.Helper()
 	n.startSupervisor(t)
-	shared := filepath.Join(n.dir, "tcp.yaml")
-	if err := os.WriteFile(shared, []byte(fmt.Sprintf("port: %d\n", n.port)), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	wg := filepath.Join(n.dir, "wireguard.json")
 	if err := os.WriteFile(wg, []byte(`{"listenPort": 0, "allowLoopbackEndpoints": true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	args := append([]string{"node", "install", "--mesh", m.name, "--node", n.name, "--preset", n.presetFile(t), "--artifacts", m.artifacts,
-		"--trust-key", m.trust, "--link-shared", "tcp=" + shared, "--link-config", "wireguard-netstack=" + wg}, extra...)
+		"--trust-key", m.trust, "--link-config", "wireguard-netstack=" + wg}, extra...)
 	n.must(t, args...)
-}
-
-// freePort returns a loopback TCP port nothing listens on now. The link binds
-// it a moment later, so a process that takes it in between makes the install
-// fail loudly, not wrongly.
-func freePort(t testing.TB) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("meshtest: %v", err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
 }
 
 // proc is a supervisor the mesh started.

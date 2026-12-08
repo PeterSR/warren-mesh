@@ -257,7 +257,7 @@ func (t *tool) buildSpecs(outDir string, trim bool, vcs, ldflags string, names [
 			return nil, fmt.Errorf("build: unknown binary %q", n)
 		}
 	}
-	env := append(t.childEnv(), "CGO_ENABLED=0")
+	env := modules.BuildEnv(modules.BuildOptions{GOOS: t.goos, GOARCH: t.goarch})
 	suffix := ""
 	if t.goos == "windows" || (t.goos == "" && hostGOOS() == "windows") {
 		suffix = ".exe"
@@ -274,17 +274,7 @@ func (t *tool) buildSpecs(outDir string, trim bool, vcs, ldflags string, names [
 		if skip {
 			continue
 		}
-		a := []string{"build"}
-		if trim {
-			a = append(a, "-trimpath")
-		}
-		if vcs != "" {
-			a = append(a, "-buildvcs="+vcs)
-		}
-		if ldflags != "" {
-			a = append(a, "-ldflags", ldflags)
-		}
-		a = append(a, "-o", filepath.Join(outDir, b.Name+suffix), b.Main)
+		a := modules.BuildArgs(modules.BuildOptions{Trimpath: trim, BuildVCS: vcs, Ldflags: ldflags}, b.Main, filepath.Join(outDir, b.Name+suffix))
 		out = append(out, spec{Module: b.Module, Name: "go", Args: a, Env: env})
 	}
 	return out, nil

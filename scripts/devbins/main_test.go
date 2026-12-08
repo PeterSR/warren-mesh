@@ -27,7 +27,10 @@ func fakeTool(reg modules.Registry, goVersion string) (*tool, *[]string, *bytes.
 			built = append(built, b.Name)
 			return os.WriteFile(dest, []byte("#!/bin/sh\necho fake-version\n"), 0o755)
 		},
-		version: func(string) string { return "fake-version" },
+		version:   func(string) string { return "fake-version" },
+		buildInfo: func(string) (string, string, error) { return "go" + modules.ReleaseGo, "abc123", nil },
+		commit:    func() (string, bool) { return "abc123", true },
+		env:       []string{toolchain},
 	}
 	return tl, &built, &out
 }
@@ -67,14 +70,23 @@ func TestBuildsExactlyTheReleasedRegistry(t *testing.T) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(st.Binaries, want) || st.Version != "fake-version" || st.Go != "go"+modules.ReleaseGo {
+	if !slices.Equal(st.Binaries, want) || st.Version != "fake-version" || st.Go != "go"+modules.ReleaseGo || st.Commit != "abc123" || !st.Dirty {
 		t.Fatalf("stamp %+v", st)
 	}
 	if strings.Count(out.String(), "\n") != len(want) {
 		t.Fatalf("listed %q", out.String())
 	}
-	if _, err := os.Stat(dir + ".tmp"); err == nil {
-		t.Fatal("the temporary directory is left behind")
+	assertNoWorkDirs(t, filepath.Dir(dir))
+}
+
+// assertNoWorkDirs fails if devbins left a work directory beside the target.
+func assertNoWorkDirs(t *testing.T, parent string) {
+	t.Helper()
+	entries, _ := os.ReadDir(parent)
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".devbins-") || strings.Contains(e.Name(), ".old-") {
+			t.Errorf("devbins left %s", e.Name())
+		}
 	}
 }
 
@@ -150,9 +162,7 @@ func TestFailedBuildLeavesNothing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "a")); err != nil {
 		t.Fatalf("the earlier output is gone: %v", err)
 	}
-	if _, err := os.Stat(dir + ".tmp"); err == nil {
-		t.Fatal("the temporary directory is left behind")
-	}
+	assertNoWorkDirs(t, filepath.Dir(dir))
 }
 
 func TestRefusesAForeignDirectory(t *testing.T) {
@@ -186,5 +196,64 @@ func TestOutputIsWhatMeshtestAccepts(t *testing.T) {
 	t.Setenv(meshtest.BinEnv, dir)
 	if got := meshtest.Bins(t); got != dir {
 		t.Fatalf("Bins = %q, want %q", got, dir)
+	}
+}
+
+// A directory that happens to be named <target>.tmp is not devbins' to remove.
+func TestLeavesASiblingTmpAlone(t *testing.T) {
+	tl, _, _ := fakeTool(modules.Repo, "go"+modules.ReleaseGo)
+	parent := t.TempDir()
+	precious := filepath.Join(parent, "bin.tmp")
+	if err := os.MkdirAll(precious, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(precious, "file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ { // the second run replaces the first output
+		if err := tl.run([]string{"-o", filepath.Join(parent, "bin")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(precious, "file")); err != nil {
+		t.Fatalf("the sibling was removed: %v", err)
+	}
+	assertNoWorkDirs(t, parent)
+}
+
+// What was built is checked, not only what was asked for: a binary built with
+// another Go, one that cannot be read, or one from another commit is refused,
+// and nothing is left at the target.
+func TestBuiltBinariesAreChecked(t *testing.T) {
+	for name, info := range map[string]func(string) (string, string, error){
+		"another Go":       func(string) (string, string, error) { return "go1.0.0", "abc123", nil },
+		"no Go":            func(string) (string, string, error) { return "", "abc123", nil },
+		"another commit":   func(string) (string, string, error) { return "go" + modules.ReleaseGo, "def456", nil },
+		"unreadable build": func(string) (string, string, error) { return "", "", errors.New("not a Go binary") },
+	} {
+		tl, _, _ := fakeTool(modules.Repo, "go"+modules.ReleaseGo)
+		tl.buildInfo = info
+		dir := filepath.Join(t.TempDir(), "bin")
+		if err := tl.run([]string{"-o", dir}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if _, err := os.Stat(dir); err == nil {
+			t.Errorf("%s: left %s", name, dir)
+		}
+	}
+	// A binary without vcs information is fine, and so is a checkout that is not git.
+	tl, _, _ := fakeTool(modules.Repo, "go"+modules.ReleaseGo)
+	tl.buildInfo = func(string) (string, string, error) { return "go" + modules.ReleaseGo, "", nil }
+	tl.commit = func() (string, bool) { return "", false }
+	if err := tl.run([]string{"-o", filepath.Join(t.TempDir(), "bin")}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The real tool builds with the release toolchain, whatever the caller's.
+func TestRealToolSetsTheToolchain(t *testing.T) {
+	tl := newTool(modules.Repo, t.TempDir(), &bytes.Buffer{})
+	if !slices.Contains(tl.env, "GOTOOLCHAIN=go"+modules.ReleaseGo) {
+		t.Fatalf("env %v", tl.env)
 	}
 }

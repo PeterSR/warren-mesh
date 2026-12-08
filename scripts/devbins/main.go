@@ -8,14 +8,18 @@
 // The binaries are built with the Go Warren releases with
 // (modules.ReleaseGo): devbins sets GOTOOLCHAIN for its builds, and refuses
 // before building anything if a binary that needs that Go would not get it.
-// The directory is built beside the target and renamed into place, so a
-// failed run leaves no partial set; devbins.json in it lists what was built,
-// which meshtest.Bins checks. A binary added to the registry as Released is
+// They are built with cgo off, as the release builds are, and each built binary's
+// build information is checked afterwards: its Go must be the release Go, and
+// its vcs revision, when it has one, the checkout's. The directory is built
+// beside the target and renamed into place, so a failed run leaves no partial
+// set; devbins.json in it lists what was built and from which commit, which
+// meshtest.Bins checks. A binary added to the registry as Released is
 // built without a change here.
 package main
 
 import (
 	"context"
+	"debug/buildinfo"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -38,7 +42,9 @@ const stampFile = "devbins.json"
 // stamp is the content of stampFile.
 type stamp struct {
 	Version  string   `json:"version"` // what `warren version` printed
-	Go       string   `json:"go"`
+	Go       string   `json:"go"`      // what the binaries were built with
+	Commit   string   `json:"commit"`  // of the checkout, "" when it is not a git checkout
+	Dirty    bool     `json:"dirty"`   // the checkout had uncommitted changes
 	Binaries []string `json:"binaries"`
 }
 
@@ -67,23 +73,57 @@ type tool struct {
 	build func(b modules.Binary, dest string) error
 	// version is what the built warren says its version is.
 	version func(warren string) string
+	// buildInfo is the Go and the vcs revision a built binary records.
+	buildInfo func(path string) (goVersion, revision string, err error)
+	// commit is the checkout's HEAD and whether it has uncommitted changes.
+	commit func() (rev string, dirty bool)
+	// env is what every child go command is given on top of the environment.
+	env []string
 }
 
 // toolchain is the GOTOOLCHAIN of every child go command.
 var toolchain = "GOTOOLCHAIN=go" + modules.ReleaseGo
 
 func newTool(reg modules.Registry, root string, stdout io.Writer) *tool {
-	return &tool{
-		reg: reg, root: root, stdout: stdout, goos: runtime.GOOS, goarch: runtime.GOARCH,
-		goVersion: func(dir string) string { return modules.GoVersion(context.Background(), dir, toolchain) },
-		build: func(b modules.Binary, dest string) error {
-			return modules.Build(context.Background(), root, b, "", dest, toolchain)
-		},
-		version: func(warren string) string {
-			out, _ := exec.Command(warren, "version").Output()
-			return strings.TrimSpace(string(out))
-		},
+	tl := &tool{reg: reg, root: root, stdout: stdout, goos: runtime.GOOS, goarch: runtime.GOARCH, env: []string{toolchain}}
+	tl.goVersion = func(dir string) string { return modules.GoVersion(context.Background(), dir, tl.env...) }
+	tl.build = func(b modules.Binary, dest string) error {
+		return modules.Build(context.Background(), root, b, "", dest, tl.env...)
 	}
+	tl.version = func(warren string) string {
+		// A scratch environment: the command reads and writes nothing of the host's.
+		dir, err := os.MkdirTemp("", "devbins-version")
+		if err != nil {
+			return ""
+		}
+		defer os.RemoveAll(dir)
+		cmd := exec.Command(warren, "version")
+		cmd.Env = []string{"HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "WARREN_STATE_DIR=" + dir, "WARREN_RUNTIME_DIR=" + dir, "WARREN_LIB_DIR=" + dir, "TMPDIR=" + dir}
+		out, _ := cmd.Output()
+		return strings.TrimSpace(string(out))
+	}
+	tl.buildInfo = func(path string) (string, string, error) {
+		bi, err := buildinfo.ReadFile(path)
+		if err != nil {
+			return "", "", err
+		}
+		rev := ""
+		for _, s := range bi.Settings {
+			if s.Key == "vcs.revision" {
+				rev = s.Value
+			}
+		}
+		return bi.GoVersion, rev, nil
+	}
+	tl.commit = func() (string, bool) {
+		out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
+		if err != nil {
+			return "", false
+		}
+		st, _ := exec.Command("git", "-C", root, "status", "--porcelain").Output()
+		return strings.TrimSpace(string(out)), len(strings.TrimSpace(string(st))) > 0
+	}
+	return tl
 }
 
 func (tl *tool) run(args []string) error {
@@ -121,40 +161,75 @@ func (tl *tool) run(args []string) error {
 	if err != nil {
 		return err
 	}
-	tmp := dir + ".tmp"
-	if err := os.RemoveAll(tmp); err != nil {
+	// The work directory is made fresh beside the target, with a name nobody
+	// else has, so nothing that is already there is touched.
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), "."+filepath.Base(dir)+".devbins-")
+	if err != nil {
 		return err
 	}
-	if err := os.Mkdir(tmp, 0o755); err != nil {
+	defer os.RemoveAll(tmp)
+	if err := os.Chmod(tmp, 0o755); err != nil {
 		return err
 	}
-	st := stamp{Go: "go" + modules.ReleaseGo}
+	rev, dirty := tl.commit()
+	st := stamp{Go: "go" + modules.ReleaseGo, Commit: rev, Dirty: dirty}
 	for _, b := range bins {
-		if err := tl.build(b, filepath.Join(tmp, b.Name+suffix)); err != nil {
-			os.RemoveAll(tmp)
+		dest := filepath.Join(tmp, b.Name+suffix)
+		if err := tl.build(b, dest); err != nil {
 			return err
+		}
+		// What was built is what was asked for: the release Go, and the checkout's commit.
+		goVer, vcs, err := tl.buildInfo(dest)
+		if err != nil {
+			return fmt.Errorf("%s: cannot read the build information: %v", b.Name, err)
+		}
+		if goVer != "go"+modules.ReleaseGo {
+			return fmt.Errorf("%s was built with %s, not go%s", b.Name, goVer, modules.ReleaseGo)
+		}
+		if vcs != "" && rev != "" && vcs != rev {
+			return fmt.Errorf("%s records revision %s, and the checkout is at %s", b.Name, vcs, rev)
 		}
 		st.Binaries = append(st.Binaries, b.Name+suffix)
 	}
 	st.Version = tl.version(filepath.Join(tmp, "warren"+suffix))
 	raw, err := json.MarshalIndent(st, "", "  ")
-	if err == nil {
-		err = os.WriteFile(filepath.Join(tmp, stampFile), append(raw, '\n'), 0o644)
-	}
-	if err == nil && replace {
-		err = os.RemoveAll(dir)
-	}
-	if err == nil {
-		err = os.Rename(tmp, dir)
-	}
 	if err != nil {
-		os.RemoveAll(tmp)
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(tmp, stampFile), append(raw, '\n'), 0o644); err != nil {
+		return err
+	}
+	if err := swap(tmp, dir, replace); err != nil {
 		return err
 	}
 	for _, n := range st.Binaries {
 		fmt.Fprintln(tl.stdout, filepath.Join(dir, n))
 	}
 	return nil
+}
+
+// swap renames the new directory into place. An old output is renamed aside
+// first and removed once the new one is in, so there is no moment without one,
+// and it is put back if the new one cannot be renamed in.
+func swap(tmp, dir string, replace bool) error {
+	if !replace {
+		return os.Rename(tmp, dir)
+	}
+	aside, err := os.MkdirTemp(filepath.Dir(dir), "."+filepath.Base(dir)+".old-")
+	if err != nil {
+		return err
+	}
+	old := filepath.Join(aside, "old")
+	if err := os.Rename(dir, old); err != nil {
+		os.RemoveAll(aside)
+		return err
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		os.Rename(old, dir)
+		os.RemoveAll(aside)
+		return err
+	}
+	return os.RemoveAll(aside)
 }
 
 // checkTarget says whether dir exists and is to be replaced. It refuses a
