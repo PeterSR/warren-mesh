@@ -1,4 +1,4 @@
-// Command warren is the Warren node (`warren run`) and its operator CLI.
+// Command warren is the Warren node (`warren node run`) and its operator CLI.
 package main
 
 import (
@@ -38,34 +38,36 @@ import (
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: warren <command> [flags]
 
-  run                          run the node
-  install [--preset name|file|URL | --bundle file] [--supervisor name|path]
+  node run                     run the node
+  node install [--preset name|file|URL | --bundle file] [--supervisor name|path]
           [--join-file file | --join link:address] [--grant key | --unmanaged]
           [--node name] [--artifacts dir] [--trust-key key] [--sha256 hex]
           [--link-shared <link>=<file>]... [--link-config <link>=<file>]...
           [--print]            print the supervisor's boot entry instead of installing
-  burrow <target> [--via link | --via /abs/plugin [--via-config file]] [--link link]
+  node burrow <target> [--via link | --via /abs/plugin [--via-config file]] [--link link]
           [--preset name|file|URL] [--node name] [--unmanaged] [--artifacts dir]
           [--trust-key key] [--sha256 hex]
           [--restart]          drop this target's recorded attempt and its invite, start over
-  db rollback [--to snapshot] [--previous]
-  logs [program] [--node name] [--instance iN] [--since time] [--tail n] [-f]
-  check-upgrade --db <copy>     dry-run a Warren database upgrade
-  journal-info                  print the journal format this binary writes
-  init [--node name]           start a new mesh with this node
-  invite [--node name] [--ttl 15m] [--link name] [--out file]
+  node db rollback [--to snapshot] [--previous]
+  logs [program | kind/name] [--node name] [--instance iN] [--since time] [--tail n] [-f]
+  node check-upgrade --db <copy>
+                               dry-run a Warren database upgrade
+  node journal-info            print the journal format this binary writes
+  mesh init [--node name]      start a new mesh with this node
+  mesh invite [--node name] [--ttl 15m] [--link name] [--out file]
                                print (or write) a one-time code for a new node; without
                                --link, through the only link that is up and has an address
-  join [--join-file file] [--node name]    join a mesh (with a code, or through admission plugins)
+  mesh join [--join-file file] [--node name]
+                               join a mesh (with a code, or through admission plugins)
   status [--node name]         show node state, peers and clock offsets,
                                programs, objects whose deployer lost access
   members                      list the mesh's members
   peers                        list the other members with their local labels
   peers label <node> k=v...    set this node's own labels for a member (none: clear)
-  endorse <node> <claim>       endorse a label or ServiceName claim
-  endorse <node> <claim> revoke
+  mesh endorse <node> <claim>  endorse a label or ServiceName claim
+  mesh endorse <node> <claim> revoke
   apply -f <file> [--node n]   apply the objects in a YAML file ("-": stdin)
-  add <binary> [--node n]      apply the template beside a binary (<binary>.warren.yaml,
+  node add <binary> [--node n]      apply the template beside a binary (<binary>.warren.yaml,
                                without .exe); existing objects someone else wrote are
                                left alone, and this side's keep what the node changed
                                (docs/link-api.md)
@@ -73,14 +75,22 @@ func usage(w io.Writer) {
                                show objects (--node "*": every signer's); a kind is
                                written Program, program, programs or prog, and
                                kind/name works too; -o manifest prints them as
-                               apply -f takes them back
+                               apply -f takes them back. peers and members are
+                               read-only views.
+  describe <kind> <name> [--node n]
+                               a summary of one object: signer, columns, state, what
+                               refers to it and its spec (also: describe peer <name>)
+  edit <kind> <name> [--node n]
+                               open the object's manifest in $EDITOR (WARREN_EDITOR,
+                               VISUAL, EDITOR) and apply what is saved; unchanged is a
+                               no-op; a refusal opens it again with the reason on top
   delete <kind> <name> [--node n]
   delete <kind>/<name>... [--node n]
   delete -f <file> [--node n]
   delete --by <key> [--node n] delete everything a key deployed
   delete Distribution <name> --orphan
                                delete a Distribution but keep what it owns
-  gc                           collect unreferenced bundles and artifacts now
+  node gc                      collect unreferenced bundles and artifacts now
   bundle <dir> [--out file] [--key file]
                                build a format 1 bundle from a directory (signed with
                                --key), check it and add it to the artifact store;
@@ -99,8 +109,8 @@ func usage(w io.Writer) {
   bundle verify [--trust-key k] [--name n --version v --platform p] <archive>
                                check a bundle archive's signature (<archive>.minisig)
                                and its contents
-  stop|start <program> [--node n]
-  rollout skip <rollout> <node>
+  stop|start <program | kind/name> [--node n]
+  mesh rollout skip <rollout> <node>
                                let a Rollout of this node continue past a node
                                whose health evidence is missing
   secret create <name> [--for <node>]... [--endorsed <claim>]... [--nodes <json>]
@@ -112,7 +122,7 @@ func usage(w io.Writer) {
                                decrypt a Secret this node created or was sealed;
                                with a value name, print that value raw (to a pipe;
                                to a terminal only with --raw)
-  uninstall --mesh M [--force] [--no-backup] [--dry-run]
+  node uninstall --mesh M [--force] [--no-backup] [--dry-run]
                                the inverse of install: the supervisor stops this mesh's
                                programs and Warren and removes its boot entry, then the
                                state, runtime directory and artifact refs of the mesh go,
@@ -125,14 +135,14 @@ func usage(w io.Writer) {
                                the node's private key) unless --no-backup. Refused while
                                this node is still a member of a mesh with other members,
                                which would keep a dead member:
-                               run "warren leave" first, or --force. Safe to repeat: a
+                               run "warren mesh leave" first, or --force. Safe to repeat: a
                                retry after a failure finishes the job. --dry-run prints
                                what would be stopped, archived and removed, and changes
                                nothing
-  leave                        leave the mesh: publish the departure and, once a
+  mesh leave                   leave the mesh: publish the departure and, once a
                                peer acknowledged it, stop every program and wipe
                                this node's key and state
-  clock reset                  set the clock floor to the wall time
+  node clock reset             set the clock floor to the wall time
   version
 
 Output: commands that show an answer print text, and take -o text|wide|json|yaml|name
@@ -637,11 +647,22 @@ func main() {
 		}
 	case "logs":
 		if len(pos) > 1 {
-			die(fmt.Errorf("logs takes at most one program"))
+			die(fmt.Errorf("logs takes at most one object"))
 		}
 		q := url.Values{"tail": {strconv.Itoa(*tail)}, "since": {*since}, "instance": {*instance}}
+		// With no name the logs are everything's: any runnable kind's
+		// paths reach them, the first by name is used.
+		logsOf := firstRunnable()
 		if len(pos) == 1 {
-			q.Set("program", pos[0])
+			var name string
+			var err error
+			if logsOf, name, err = resolveRunnable(ctl, pos[0], *node); err != nil {
+				die(err)
+			}
+			q.Set(logsOf.Field, name)
+		}
+		if logsOf.LogsRemote == "" {
+			die(errors.New("this has no logs"))
 		}
 		if *follow {
 			q.Set("follow", "true")
@@ -651,11 +672,11 @@ func main() {
 		var res *http.Response
 		if *node != "" {
 			q.Set("node", *node)
-			res, err = ctl.open(ctx, http.MethodGet, "/v1/control/manage/logs?"+q.Encode(), nil) // output:ok the log stream is copied through newSanitizedWriter, which cleans it
+			res, err = ctl.open(ctx, http.MethodGet, logsOf.LogsRemote+"?"+q.Encode(), nil) // output:ok the log stream is copied through newSanitizedWriter, which cleans it
 		} else {
 			c := installedSupervisor(stateDir, runtimeDir)
 			defer c.Close()
-			res, err = c.Open(ctx, http.MethodGet, "logs?"+q.Encode(), nil)
+			res, err = c.Open(ctx, http.MethodGet, logsOf.LogsLocal+"?"+q.Encode(), nil)
 		}
 		if err != nil {
 			die(err)
@@ -828,6 +849,15 @@ func main() {
 			die(err)
 		}
 	case "get":
+		if len(pos) > 0 {
+			if view, ok := pseudoKind(pos[0]); ok {
+				if len(pos) > 1 {
+					die(fmt.Errorf("get %s takes no name: describe %s <name> shows one", pos[0], pos[0]))
+				}
+				ctl.show(view, viewArgs{}, "GET", "/v1/control/"+view, nil)
+				return
+			}
+		}
 		q := url.Values{}
 		// programs, program, prog, Program and program/name all name the kind.
 		kind, name, err := kindArgs(pos)
@@ -844,6 +874,21 @@ func main() {
 			q.Set("node", *node)
 		}
 		ctl.show("get", viewArgs{pos: pos, nodes: ctl.memberNames}, "GET", "/v1/control/objects?"+q.Encode(), nil)
+	case "describe", "edit":
+		if len(pos) != 2 {
+			die(fmt.Errorf("%s needs a kind and a name: warren %s <kind> <name>", cmd, cmd))
+		}
+		if err := checkTargetNode(cmd, *node); err != nil {
+			die(err)
+		}
+		if cmd == "describe" {
+			err = runDescribe(ctl, termOut(), pos[0], pos[1], *node)
+		} else {
+			err = runEdit(ctl, termOut(), pos[0], pos[1], *node)
+		}
+		if err != nil {
+			die(err)
+		}
 	case "delete":
 		req := map[string]any{"node": *node}
 		switch {
@@ -917,9 +962,16 @@ func main() {
 		ctl.render("secret reveal", viewArgs{}, revealJSON(res.Name, res.From, res.Epoch, res.Data))
 	case "stop", "start":
 		if len(pos) != 1 {
-			die(fmt.Errorf("%s needs the program", cmd))
+			die(fmt.Errorf("%s needs what to %s", cmd, cmd))
 		}
-		ctl.change(cmd, "/v1/control/enabled", map[string]any{"node": *node, "program": pos[0], "enabled": cmd == "start"})
+		r, name, err := resolveRunnable(ctl, pos[0], *node)
+		if err != nil {
+			die(err)
+		}
+		if r.Enable == "" {
+			die(fmt.Errorf("%s does not apply to that", cmd))
+		}
+		ctl.change(cmd, r.Enable, map[string]any{"node": *node, r.Field: name, "enabled": cmd == "start"})
 	default:
 		usage(termErr())
 		os.Exit(2)

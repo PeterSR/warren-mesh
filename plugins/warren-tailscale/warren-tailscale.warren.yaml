@@ -1,4 +1,4 @@
-# The objects `warren add warren-tailscale` applies, the same as the regular
+# The objects `warren node add warren-tailscale` applies, the same as the regular
 # presets: the Tailscale plugin as a Program filling the Link role "ts" and
 # the Admission role "ts", stopped until tailscaled runs and you start it
 # (`warren start tailscale`). Without a shared section peers must carry

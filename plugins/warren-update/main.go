@@ -6,7 +6,7 @@
 // what is eligible and verifies every byte.
 //
 // It runs as a Program with a Service and a StoreAccess role; the template
-// beside the binary (warren-update.warren.yaml) holds them, for `warren add`.
+// beside the binary (warren-update.warren.yaml) holds them, for `warren node add`.
 package main
 
 import (

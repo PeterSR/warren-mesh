@@ -38,7 +38,7 @@ func TestJoinWithDifferentLinkConfigIsWarned(t *testing.T) {
 	invite := func() string {
 		path := filepath.Join(host.home, "invite")
 		os.Remove(path)
-		e.ok(host, "alpha", "invite", "--link", "tcp", "--out", path)
+		e.ok(host, "alpha", "mesh", "invite", "--link", "tcp", "--out", path)
 		return path
 	}
 	if out, err := e.install(pa, "alpha", "--node", "pa", "--link-shared", e.markerFile(pa, "other"), "--join-file", invite()); err != nil {
@@ -80,9 +80,9 @@ func TestViaConfigNeedsAbsoluteVia(t *testing.T) {
 	file := filepath.Join(n.home, "via.yaml")
 	putTestFile(t, file, "port: 22\n", 0o600)
 	for _, args := range [][]string{
-		{"burrow", "t@x.invalid", "--via-config", file},
-		{"burrow", "t@x.invalid", "--via", "ssh", "--via-config", file},
-		{"install", "--via-config", file},
+		{"node", "burrow", "t@x.invalid", "--via-config", file},
+		{"node", "burrow", "t@x.invalid", "--via", "ssh", "--via-config", file},
+		{"node", "install", "--via-config", file},
 	} {
 		out, err := e.run(n, nil, args...)
 		if err == nil || !strings.Contains(out, "--via-config") {

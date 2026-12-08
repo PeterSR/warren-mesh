@@ -139,9 +139,9 @@ chosen with `--mesh` or `WARREN_MESH` (default: the only mesh that has a
 node key here, else `default`). The local name only picks the directories,
 sockets and supervisor units; it never travels.
 
-`warren init [--node <name>]` starts a new mesh with this node as its first
+`warren mesh init [--node <name>]` starts a new mesh with this node as its first
 member (it prints `node <name> started mesh <id>`; `-o json` prints the control
-API's answer). `warren join` and `warren install --join-file` join an existing one.
+API's answer). `warren mesh join` and `warren node install --join-file` join an existing one.
 Several meshes on one machine are several Warren processes, one per local
 mesh name, with nothing shared but the lib directory.
 
@@ -319,7 +319,7 @@ A NodePolicy holds:
 - `relay` (default true): `false` serves a peer only versions signed by this
   node or by the caller.
 
-A node without a NodePolicy accepts nothing remote. `warren install` writes
+A node without a NodePolicy accepts nothing remote. `warren node install` writes
 one with an empty `accept`, plus a rule named `admin` with `kinds: ["*"]`
 for `--grant <key>`, which `burrow` passes for the burrowing key unless
 `--unmanaged` is given.
@@ -334,7 +334,7 @@ sequence counter) is appended to the journal with checksums and fsynced before
 it is committed to SQLite; a start replays the journal from the last applied
 entry. A torn final frame is truncated; any other bad entry stops the start.
 Before a schema migration, and when a new Warren takes over in a self-update,
-Warren writes a snapshot into `snapshots/`; `warren db rollback` restores one
+Warren writes a snapshot into `snapshots/`; `warren node db rollback` restores one
 through the supervisor. `store.lock` keeps a second process off the same
 store. Quotas are in [Limits](#limits).
 
@@ -347,7 +347,7 @@ The claims are `member`, `name`, `label:<k>=<v>` and `ServiceName:<uid>`
 the identity and is an active member, except the Endorsements and Leaves that
 membership itself is built from.
 
-- **Genesis.** `warren init` signs the node's own `member` Endorsement of
+- **Genesis.** `warren mesh init` signs the node's own `member` Endorsement of
   itself, with its name, at seq 1. Its uid is the mesh id, and each node pins
   the genesis when it creates or joins the mesh.
 - **Reachability.** A key is a member while a path of live, unexpired
@@ -447,7 +447,7 @@ machine name.
 
 ### Leaving
 
-`warren leave` (`POST /v1/control/leave`) freezes publishing and signs a
+`warren mesh leave` (`POST /v1/control/leave`) freezes publishing and signs a
 **Leave** object (`Leave/<self>/node`, never deleted). Its body is the
 inventory: the digests (at most 2000) of the node's Endorsements,
 Distributions, Rollouts, Secrets and ServiceNames that stay valid after it
@@ -711,7 +711,7 @@ Warren starts nothing. A **supervisor** is a separate program that starts
 Warren and then runs what Warren's desired set says. See
 [supervisor-api.md](supervisor-api.md).
 
-- **Boot.** `warren install` installs the supervisor with a boot entry that
+- **Boot.** `warren node install` installs the supervisor with a boot entry that
   starts it at login: a systemd user unit `warren-<plugin>-<mesh>.service`
   on Linux (`warren-systemd-<mesh>.service` or `warren-exec-<mesh>.service`),
   a launchd agent on macOS, and on Windows a Scheduled Task command that
@@ -764,10 +764,10 @@ reaper has recorded it. See
 [supervisor-api.md](supervisor-api.md#observing-a-launchs-process).
 
 The supervisor can be absent for a while. Programs keep running, and when it
-returns it takes up the desired set again. `warren install --supervisor
+returns it takes up the desired set again. `warren node install --supervisor
 <name>` switches supervisors.
 
-`warren add <binary>` reads the template `<binary>.warren.yaml` beside the
+`warren node add <binary>` reads the template `<binary>.warren.yaml` beside the
 binary (without `.exe`; programs are never run to ask) and applies the objects
 in it. When a template's object already exists (on this node, or with `--node`
 on the target as this node has it), add first asks who wrote it. Locally, an
@@ -950,7 +950,7 @@ In the mesh's state directory (`<state>/<mesh>/`):
 | `supervisor.lock`, `supervisor-programs.json` | the supervisor's lock and its instance records |
 | `supervisor-switch.lock`, `supervisor-switch.json`, `.supervisor-install.yaml` | a supervisor switch: its lock, its durable record (both supervisors, the old seed, the phase) and the seed input handed to the candidate |
 | `logs/<program>/<instance>.log` | program output, written by the supervisor: a running instance's log is truncated past 64 MiB, and the logs of the 32 newest stopped instances, 64 MiB in all, are kept |
-| `install.json`, `install.lock` | the record of `warren install`, so a retry resumes, and the lock that keeps two installs of one mesh apart |
+| `install.json`, `install.lock` | the record of `warren node install`, so a retry resumes, and the lock that keeps two installs of one mesh apart |
 | `burrow/` | `burrow` attempts, one per target |
 
 In the lib directory, shared by every mesh: `sha256/<hex>/<name>` (binaries

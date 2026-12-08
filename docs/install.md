@@ -2,7 +2,7 @@
 
 ## Presets and trust
 
-`warren install` selects a release preset for the machine's platform.
+`warren node install` selects a release preset for the machine's platform.
 `--preset` accepts a release preset name, a locally built YAML file, or an
 HTTPS URL. Each preset has a detached `.minisig` signature. When selecting
 a release preset by name, the signature must cover the requested name and
@@ -38,7 +38,7 @@ URLs in the signed manifest. A supplied artifact must match its signed
 digest. `warren preset verify` checks a preset file and its signature
 without installing it.
 
-`warren install --bundle FILE` accepts a format 1 archive with an adjacent
+`warren node install --bundle FILE` accepts a format 1 archive with an adjacent
 detached signature covering the entire archive. Each release has one per
 platform, `warren-<version>-<os>-<arch>.tar.gz`: the platform's default
 preset as its `warren.yaml` and the binaries it names at the archive root,
@@ -63,7 +63,7 @@ anything.
 
 Without join flags, install initializes a mesh. To join, use
 `--join-file FILE` (or `-` for standard input) with an invite from
-`warren invite --out FILE`. Without `--link`, the invite goes through the
+`warren mesh invite --out FILE`. Without `--link`, the invite goes through the
 only link that is up and advertises an address. A node with several such
 links (TCP and Tailscale, say) is refused with the links named, and you
 pick one with `--link`. To use admission plugins, use
@@ -80,7 +80,7 @@ management by default.
 specified key. Manage the policy after installation with `warren apply`.
 
 `--supervisor` selects a shipped artifact name or a binary implementing the
-supervisor API. On an existing mesh, invoke `warren install
+supervisor API. On an existing mesh, invoke `warren node install
 --supervisor PATH` to switch it independently of the preset. A bare name is
 looked up in `PATH`, but only through absolute entries: one found through
 `.`, an empty entry or another relative entry is refused, so give its path.
@@ -110,8 +110,8 @@ names the path and what is wrong with it.
   `/tmp/warren-<uid>`, `~/.warren/run` on macOS) are made that way. On
   Windows only symbolic links are checked.
 - **Another user.** Whatever calls the supervisor's sockets (Warren, and
-  the `warren` commands that talk to the supervisor directly: `install`,
-  `logs` without `--node`, `db rollback`) refuses a socket served by a
+  the `warren` commands that talk to the supervisor directly: `node install`,
+  `logs` without `--node`, `node db rollback`) refuses a socket served by a
   process of another uid, and the runtime and lib checks above refuse
   directories of another uid. So `sudo warren logs` pointed at your own
   node (with `sudo -E`, or `--state-dir` and `--runtime-dir`) fails, for
@@ -146,7 +146,7 @@ the generic `--link-shared <link>=<file>` and `--link-config <link>=<file>`
 that section of the preset's Link of that name:
 
     echo 'port: 7781' > tcp.yaml
-    warren install --mesh work --node laptop --link-shared tcp=tcp.yaml --preset ...
+    warren node install --mesh work --node laptop --link-shared tcp=tcp.yaml --preset ...
 
 The first-party links read these keys, with these defaults when absent. In
 `shared`: the TCP link `port` (7779; `--advertise` must name the same port or
@@ -166,8 +166,8 @@ releases its port late), then exits with `cannot listen on <address>: ... in
 use` in `warren logs <program>`, and the program shows restarts and a last
 exit in `warren status`, with its link down. Link is a node-scoped object: each
 node commits its own from its own install, and a join does not carry the
-sponsor's sections. So a plain `install --join-file` must be given the same
-`--link-shared` as the mesh (a preset can carry it as well). `warren burrow`
+sponsor's sections. So a plain `node install --join-file` must be given the same
+`--link-shared` as the mesh (a preset can carry it as well). `warren node burrow`
 does it for you: it reads the sponsor's own Links and, for each one the
 target's preset also has, installs the target with the sponsor's `shared`
 section (`{}` when it has none) as `--link-shared`. It never copies `config`,
@@ -183,7 +183,7 @@ collected; the mesh then refetches them or needs a reinstall (see
 [updates](updates.md)).
 
 The runtime directory must fit the socket path limit with the mesh name in
-it: `install` and `run` check it before anything is written and say how long
+it: `node install` and `node run` check it before anything is written and say how long
 a mesh name can be here. The longest socket path under a mesh adds 70 bytes to
 `<runtime base>/<mesh>`, so the base length plus the mesh name length is at
 most 36 on Linux (limit 107) and 32 on darwin and Windows (limit 103); with
@@ -195,7 +195,7 @@ name that has no state here is named in the error as well.
 
 ## Uninstall
 
-`warren uninstall --mesh NAME [--force] [--no-backup]` (the mesh must be named
+`warren node uninstall --mesh NAME [--force] [--no-backup]` (the mesh must be named
 with `--mesh` or `WARREN_MESH`; a sole mesh is not picked for you) is the inverse of
 `install` for one mesh. It undoes what install recorded, through whoever owns
 each part:
@@ -215,12 +215,12 @@ each part:
 
 It refuses while this node is an active member of a mesh with other members:
 they would keep a dead member, and go on trying to reach it. Run
-`warren leave` first (the node can be uninstalled once a peer acknowledged
+`warren mesh leave` first (the node can be uninstalled once a peer acknowledged
 the departure), or pass `--force` to uninstall anyway. A node that does not
 answer within a few seconds cannot say whether it is still a member, so it is
 refused too while it holds a key, unless forced. A mesh the node is alone in
 needs no `--force`. It also refuses while a supervisor switch is open
-(`supervisor-switch.json`; finish it with `warren install --supervisor`
+(`supervisor-switch.json`; finish it with `warren node install --supervisor`
 first, since the other backend's boot entry would be left behind), and, after
 the supervisor has stopped the programs, while Warren still holds the store
 lock (it is still running).
@@ -249,7 +249,7 @@ the mesh was installed with (a different `WARREN_STATE_DIR` or
 `XDG_STATE_HOME`), it finds no state, removes at most its own retry record and
 touches nothing else. An install made before IDs has none: it is uninstalled
 only on an exact state path match (its refs file's state line), and gets an ID
-the next time `warren install` runs on it. A mesh with no seed gets no
+the next time `warren node install` runs on it. A mesh with no seed gets no
 supervisor call, and its runtime directory stays. The plan also checks the
 seed's supervisor binary (present, and the hash the seed records): if it
 cannot be run, uninstall refuses and names the boot entry to remove by hand,
@@ -264,7 +264,7 @@ does not refuse: it skips the refs and binaries with a note, and removes the
 rest. Refusing would make this install impossible to remove for as long as the
 other one exists. The other install's refs keep its binaries.
 
-`warren uninstall --dry-run` prints the plan (what it would stop, archive and
+`warren node uninstall --dry-run` prints the plan (what it would stop, archive and
 remove) and changes nothing.
 
 Unless `--no-backup` is given, the state directory is archived before anything
@@ -282,7 +282,7 @@ the refusal check passed and where the archive went, so running it again
 finishes the job without archiving a second time. The check is asked again on
 a retry only if the node answers. The record is bound to the install ID: one
 left by an earlier install of the same mesh name is ignored, and every
-`warren install` that is not `--print` voids it. The state directory is removed by
+`warren node install` that is not `--print` voids it. The state directory is removed by
 renaming it, under the install lock, to a hidden `.<mesh>.removing-<random>`
 tombstone in the same directory and deleting that, so a concurrent install
 starts clean (on Windows the locks are closed first, since a directory with
@@ -297,7 +297,7 @@ platform's own tool.
 
 ## Burrow
 
-`warren burrow TARGET` (also `warren add-node`) takes `--preset`,
+`warren node burrow TARGET` (also `warren add-node`) takes `--preset`,
 `--artifacts`, `--trust-key` and `--sha256` as install does. It uses the only
 connected link that advertises
 bootstrap. With several, select one by name with `--via LINK`. To run
@@ -363,14 +363,14 @@ by itself. If its key is offline, burrow says so; if it is not an active
 member (it left, was revoked, or the host was wiped and has a new key),
 burrow refuses and names the state.
 
-`warren burrow TARGET --restart` is the only way to issue a new invitation to
+`warren node burrow TARGET --restart` is the only way to issue a new invitation to
 a host that was already burrowed. It releases the old invitation and starts a
 fresh attempt. A target that is already installed does not join again and
 does not redeem the new invitation: its proof for the run decides, so a key
 that is merely up in the mesh never completes an attempt by itself, and a
 target name that now points at another machine records that machine's key.
 A host that is installed for another mesh, or must get a different key, has
-to be uninstalled first (`warren uninstall`, see
+to be uninstalled first (`warren node uninstall`, see
 [Uninstall](#uninstall)): the installer does not replace an existing install.
 
 The target's output is shown prefixed with `target:`, with the invitation
@@ -415,7 +415,7 @@ The plugin listens on the machine's tailnet IPv4 address only. Its routes are
 the online peers that carry the tag, and a connection from a machine without
 the tag is dropped. Admission also compares names: a node's name must equal
 its tailnet machine name (the first label of its MagicDNS name, `laptop` for
-`laptop.tail1234.ts.net`), so `--node` on `install`, `invite` or `burrow` must
+`laptop.tail1234.ts.net`), so `--node` on `node install`, `mesh invite` or `node burrow` must
 be that name, or left out on a join, which then takes the machine name. See
 [admission-api.md](admission-api.md#the-tailscale-plugin) and
 [link-api.md](link-api.md#plugins-that-ship) for the rules.
@@ -435,7 +435,7 @@ To join a new machine over Tailscale without an invite, the machine must
 already be on the tailnet with the tag, and a member of the mesh must have the
 plugin running. Then run on the new machine:
 
-    warren install --join ts:100.64.0.11:7778 --preset ...
+    warren node install --join ts:100.64.0.11:7778 --preset ...
 
 `ts` is the Link's name. The address is the sponsor's tailnet IPv4 address and
 the plugin's port (the sponsor's `tailscale status` shows the address). A
@@ -455,7 +455,7 @@ dials that port. Set them in the Link's `shared` section, on every member.
 For a new machine, pass them at install:
 
     printf 'tag: tag:ops\nport: 7790\n' > ts.yaml
-    warren install --link-shared ts=ts.yaml --join ts:100.64.0.11:7790 ...
+    warren node install --link-shared ts=ts.yaml --join ts:100.64.0.11:7790 ...
 
 For a member that is already running, change its Link and apply it (the link
 restarts when its sections change). Do this on every member, with `--node X`
@@ -471,7 +471,7 @@ Change the tag in the tailnet policy and on the machines too. Without a
 ## SSH link configuration
 
 The regular presets install an SSH link (Link `ssh`, program `ssh`, running
-`warren-link-ssh`) for bootstrap; `warren add warren-link-ssh` applies the
+`warren-link-ssh`) for bootstrap; `warren node add warren-link-ssh` applies the
 same objects; re-adding it changes a Link `ssh` only as
 [link-api.md](link-api.md#plugins-that-ship) says. Its Link accepts this configuration. `warrenPort` (the
 loopback port every node's plugin listens on, default 7780) is the same on

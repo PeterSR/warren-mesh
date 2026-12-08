@@ -63,7 +63,7 @@ type Mutation struct {
 	// seqs up to it without asking again).
 	SeqBlock uint64 `json:"seqBlock,omitempty"`
 	// HLCFloor sets the HLC floor. It is a set, not a max, because
-	// `warren clock reset` journals a floor equal to wall time.
+	// `warren node clock reset` journals a floor equal to wall time.
 	HLCFloor *hlc.Time `json:"hlcFloor,omitempty"`
 }
 

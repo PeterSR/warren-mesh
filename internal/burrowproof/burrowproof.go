@@ -1,5 +1,5 @@
 // Package burrowproof is how a burrowed host proves which node key it
-// holds. `warren burrow` makes a fresh random nonce for each run and hands
+// holds. `warren node burrow` makes a fresh random nonce for each run and hands
 // it, with its own key and the target as it named it, to the target's
 // installer. The target's running warren signs them, with its mesh and its
 // own key, and the installer prints the signature on one line. The burrower

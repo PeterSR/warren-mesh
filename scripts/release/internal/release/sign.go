@@ -93,7 +93,7 @@ func Sign(o SignOptions) error {
 	}
 
 	// A release bundle holds a platform's default preset and the binaries it
-	// names, for `warren install --bundle` without network access. The
+	// names, for `warren node install --bundle` without network access. The
 	// detached archive signature covers all of it, so the preset's own
 	// signature stays out (a bundle that carries warren.yaml.minisig is a bare
 	// preset).

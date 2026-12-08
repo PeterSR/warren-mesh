@@ -201,7 +201,7 @@ func (s *smoke) run() {
 	// keys built into it alone.
 	out, _ := capture("warren", "preset", "keys")
 	fmt.Fprint(os.Stdout, prefixLines("  built-in key: ", out))
-	s.must("warren", "install", "--preset", smokeDir+"/linux-exec-"+plat+".yaml", "--artifacts", plain, "--node", "smoke")
+	s.must("warren", "node", "install", "--preset", smokeDir+"/linux-exec-"+plat+".yaml", "--artifacts", plain, "--node", "smoke")
 	if err := show("systemctl", "--user", "is-active", execUnit); err != nil {
 		s.fail("the exec supervisor unit is not active")
 	}
@@ -229,7 +229,7 @@ func (s *smoke) run() {
 	s.waitfor("the old Program to stop", 30, s.gone("3600"))
 
 	step("switch the supervisor to warren-systemd")
-	s.must("warren", "install", "--supervisor", filepath.Join(plain, "warren-systemd"))
+	s.must("warren", "node", "install", "--supervisor", filepath.Join(plain, "warren-systemd"))
 	if err := show("systemctl", "--user", "is-active", systemdUnit); err != nil {
 		s.fail("the systemd supervisor unit is not active")
 	}

@@ -47,10 +47,10 @@ again usually starts empty, but do not assume it: one added again before
 Warren noticed the delete (both committed within one pass), after a crash or
 restart that came between the delete and Warren noticing it, after a staged
 Program was dropped before the node joined, or in place of an ExternalProgram
-of that name, keeps what is there. A `warren db rollback`, a self-update rollback or a dropped
+of that name, keeps what is there. A `warren node db rollback`, a self-update rollback or a dropped
 stage deletes nothing, and the directory is not rolled back with the database:
-a program must accept state that is newer than the database. `warren leave`
-and `warren uninstall` remove it with the rest of the mesh's state.
+a program must accept state that is newer than the database. `warren mesh leave`
+and `warren node uninstall` remove it with the rest of the mesh's state.
 
 A Service selects callers with `allow` and targets with `reach`. Each list
 combines rules with OR. A rule is an address glob or a map whose set fields
@@ -281,7 +281,7 @@ hosting key, labels, or verification result. A callee uses the full pinned
 uid to verify a caller, so independent founders can use the same name.
 The operator can apply a `ServiceName` with `spec: {}`, read its uid with
 `warren get ServiceName <name>`, then run
-`warren endorse <node> ServiceName:<uid>` from a node holding the claim.
+`warren mesh endorse <node> ServiceName:<uid>` from a node holding the claim.
 Append `revoke` to revoke the endorsement. The same command accepts
 `label:<key>=<value>` claims.
 

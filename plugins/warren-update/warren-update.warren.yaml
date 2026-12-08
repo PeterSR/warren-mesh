@@ -1,4 +1,4 @@
-# The objects `warren add warren-update` applies: the update plugin as a
+# The objects `warren node add warren-update` applies: the update plugin as a
 # Program, its Service (other members' update plugins fetch artifacts from
 # it) and its StoreAccess role (it reads Distributions and Programs and may
 # ask Warren to apply Distributions and take artifacts). Re-adding changes

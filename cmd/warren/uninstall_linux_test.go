@@ -38,7 +38,7 @@ func TestUninstall(t *testing.T) {
 	}
 	e.waitStatus(host, meshB, "b active", up(0))
 	invite := filepath.Join(host.home, "invite")
-	e.ok(host, meshA, "invite", "--link", "tcp", "--out", invite)
+	e.ok(host, meshA, "mesh", "invite", "--link", "tcp", "--out", invite)
 	if out, err := e.install(pa, meshA, "--node", "pa", "--link-shared", e.tcpConfig(pa, portPA), "--join-file", invite); err != nil {
 		t.Fatalf("pa joins: %v\n%s", err, out)
 	}
@@ -105,8 +105,8 @@ func TestUninstall(t *testing.T) {
 
 	// A node still in a mesh with others is refused, and nothing changes. The
 	// refusal says why.
-	out, err := e.run(host, nil, "uninstall", "--mesh", meshA)
-	if err == nil || !strings.Contains(out, "would keep a dead member") || !strings.Contains(out, "warren leave") || !strings.Contains(out, "--force") {
+	out, err := e.run(host, nil, "node", "uninstall", "--mesh", meshA)
+	if err == nil || !strings.Contains(out, "would keep a dead member") || !strings.Contains(out, "warren mesh leave") || !strings.Contains(out, "--force") {
 		t.Fatalf("uninstall of a mesh with members: %v\n%s", err, out)
 	}
 	for _, p := range []string{filepath.Join(host.state, meshA, "node.key"), unit(host, meshA), filepath.Join(host.lib, "refs", meshA)} {
@@ -122,13 +122,13 @@ func TestUninstall(t *testing.T) {
 	}
 
 	// No mesh is picked for the caller, however few there are.
-	if out, err := e.run(host, nil, "uninstall"); err == nil || !strings.Contains(out, "needs --mesh") {
+	if out, err := e.run(host, nil, "node", "uninstall"); err == nil || !strings.Contains(out, "needs --mesh") {
 		t.Fatalf("uninstall without a mesh: %v\n%s", err, out)
 	}
 	// Asked through another state directory than the one the mesh was
 	// installed with, it finds nothing and must reach nothing of the live mesh.
 	elsewhere := t.TempDir()
-	out, err = e.run(host, []string{"WARREN_STATE_DIR=" + elsewhere}, "uninstall", "--mesh", meshA, "--force")
+	out, err = e.run(host, []string{"WARREN_STATE_DIR=" + elsewhere}, "node", "uninstall", "--mesh", meshA, "--force")
 	if err != nil || !strings.Contains(out, "nothing of mesh") {
 		t.Fatalf("uninstall through another state directory: %v\n%s", err, out)
 	}
@@ -150,14 +150,14 @@ func TestUninstall(t *testing.T) {
 	// supervisor's boot entry; nothing of the mesh is lost by it, and the
 	// retry finishes the job and archives once.
 	putTestFile(t, filepath.Join(host.home, "fail-disable"), "", 0o600)
-	out, err = e.run(host, nil, "uninstall", "--mesh", meshB)
+	out, err = e.run(host, nil, "node", "uninstall", "--mesh", meshB)
 	if err == nil || !strings.Contains(out, "simulated systemctl failure") {
 		t.Fatalf("uninstall with a failing supervisor: %v\n%s", err, out)
 	}
 	if _, err := os.Lstat(filepath.Join(host.state, meshB, "node.key")); err != nil {
 		t.Fatalf("a failed uninstall removed the state: %v", err)
 	}
-	out, err = e.run(host, nil, "uninstall", "--mesh", meshB)
+	out, err = e.run(host, nil, "node", "uninstall", "--mesh", meshB)
 	if err != nil {
 		t.Fatalf("retry of the uninstall: %v\n%s", err, out)
 	}
@@ -195,12 +195,12 @@ func TestUninstall(t *testing.T) {
 	}
 
 	// A node that has left needs no --force.
-	e.ok(pa, meshA, "leave")
+	e.ok(pa, meshA, "mesh", "leave")
 	testwait.For(t, "pa to restart empty", func() bool {
 		s, err := e.status(pa, meshA)
 		return err == nil && s.State == "no-mesh"
 	})
-	out, err = e.run(pa, nil, "uninstall", "--mesh", meshA, "--no-backup")
+	out, err = e.run(pa, nil, "node", "uninstall", "--mesh", meshA, "--no-backup")
 	if err != nil {
 		t.Fatalf("uninstall after leave: %v\n%s", err, out)
 	}
@@ -214,7 +214,7 @@ func TestUninstall(t *testing.T) {
 		s, err := e.status(host, meshA)
 		return err == nil && s.Members == 1
 	})
-	out, err = e.run(host, nil, "uninstall", "--mesh", meshA, "--no-backup")
+	out, err = e.run(host, nil, "node", "uninstall", "--mesh", meshA, "--no-backup")
 	if err != nil {
 		t.Fatalf("uninstall of the last member: %v\n%s", err, out)
 	}
@@ -230,7 +230,7 @@ func TestUninstall(t *testing.T) {
 	}
 
 	// Nothing left to uninstall is not an error, and says so.
-	out, err = e.run(host, nil, "uninstall", "--mesh", meshA)
+	out, err = e.run(host, nil, "node", "uninstall", "--mesh", meshA)
 	if err != nil || !strings.Contains(out, "nothing of mesh") {
 		t.Fatalf("second uninstall: %v\n%s", err, out)
 	}

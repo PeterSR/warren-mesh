@@ -1,4 +1,4 @@
-# The objects `warren add warren-link-wireguard-netstack` applies: the
+# The objects `warren node add warren-link-wireguard-netstack` applies: the
 # WireGuard link over a userspace network stack, as a Program filling the Link
 # role "wireguard-netstack". It reads and writes Statuses and asks Warren for a
 # key derived for the Program (docs/link-api.md).

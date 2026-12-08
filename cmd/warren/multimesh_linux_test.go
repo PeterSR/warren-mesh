@@ -160,7 +160,7 @@ func (e *hostEnv) status(n *hostNode, mesh string) (daemon.Status, error) {
 func (e *hostEnv) install(n *hostNode, mesh string, args ...string) (string, error) {
 	e.t.Helper()
 	startMeshSupervisor(e.t, n, mesh)
-	return e.run(n, nil, append([]string{"--mesh", mesh, "install", "--preset", "linux-exec", "--artifacts", e.bins,
+	return e.run(n, nil, append([]string{"--mesh", mesh, "node", "install", "--preset", "linux-exec", "--artifacts", e.bins,
 		"--trust-key", e.key}, args...)...)
 }
 
@@ -342,7 +342,7 @@ func TestTwoMeshesOnOneHost(t *testing.T) {
 
 	// Mesh names are validated before anything is made.
 	for _, bad := range []string{"..", "a/b", "Alpha", "lib", "con", "a_b", strings.Repeat("a", 17)} {
-		out, err := e.run(host, nil, "--mesh", bad, "install", "--preset", "linux-exec", "--artifacts", e.bins, "--trust-key", e.key)
+		out, err := e.run(host, nil, "--mesh", bad, "node", "install", "--preset", "linux-exec", "--artifacts", e.bins, "--trust-key", e.key)
 		if err == nil || !strings.Contains(out, "mesh name") {
 			t.Fatalf("mesh %q: %v %s", bad, err, out)
 		}
@@ -362,7 +362,7 @@ func TestTwoMeshesOnOneHost(t *testing.T) {
 	// attempt than the one recorded, and the refusal names the Link and
 	// the section.
 	for _, flag := range []string{"--link-config", "--link-shared"} {
-		out, err := e.run(host, nil, "--mesh", "beta", "install", "--preset", "linux-exec", "--artifacts", e.bins, "--trust-key", e.key,
+		out, err := e.run(host, nil, "--mesh", "beta", "node", "install", "--preset", "linux-exec", "--artifacts", e.bins, "--trust-key", e.key,
 			"--node", "hb", flag, "nosuch="+filepath.Join(host.home, "tcp-"+strconv.Itoa(portAlpha)+".yaml"))
 		if err == nil || !strings.Contains(out, flag+`: the preset has no Link "nosuch"`) {
 			t.Fatalf("%s for a missing Link: %v\n%q", flag, err, out)
@@ -371,14 +371,14 @@ func TestTwoMeshesOnOneHost(t *testing.T) {
 			t.Fatal("the refused install left a record")
 		}
 	}
-	out, err := e.run(host, nil, "--mesh", "alpha", "install", "--preset", "linux-exec", "--artifacts", e.bins, "--trust-key", e.key,
+	out, err := e.run(host, nil, "--mesh", "alpha", "node", "install", "--preset", "linux-exec", "--artifacts", e.bins, "--trust-key", e.key,
 		"--node", "ha", "--link-shared", e.tcpConfig(host, hostPort(t)))
 	if err == nil || !strings.Contains(out, "different install attempt") || !strings.Contains(out, "shared of Link tcp") {
 		t.Fatalf("a retry with other shared section: %v\n%s", err, out)
 	}
 	other := filepath.Join(host.home, "other-config.yaml")
 	putTestFile(t, other, "self: elsewhere\n", 0o600)
-	out, err = e.run(host, nil, "--mesh", "alpha", "install", "--preset", "linux-exec", "--artifacts", e.bins, "--trust-key", e.key,
+	out, err = e.run(host, nil, "--mesh", "alpha", "node", "install", "--preset", "linux-exec", "--artifacts", e.bins, "--trust-key", e.key,
 		"--node", "ha", "--link-shared", e.tcpConfig(host, portAlpha), "--link-config", "tcp="+other)
 	if err == nil || !strings.Contains(out, "different install attempt") || !strings.Contains(out, "config of Link tcp") {
 		t.Fatalf("a retry with another config section: %v\n%s", err, out)
@@ -416,7 +416,7 @@ func TestTwoMeshesOnOneHost(t *testing.T) {
 	inviteFile := func(mesh string) string {
 		path := filepath.Join(host.home, "invite-"+mesh)
 		os.Remove(path)
-		e.ok(host, mesh, "invite", "--link", "tcp", "--out", path)
+		e.ok(host, mesh, "mesh", "invite", "--link", "tcp", "--out", path)
 		return path
 	}
 	if out, err := e.install(pa, "alpha", "--node", "pa", "--link-shared", e.tcpConfig(pa, portPA), "--join-file", inviteFile("alpha")); err != nil {
@@ -620,7 +620,7 @@ func age(t *testing.T, path string) {
 	}
 }
 
-// concurrentGC runs `warren gc` in mesh alpha in a loop through the real
+// concurrentGC runs `warren node gc` in mesh alpha in a loop through the real
 // control socket. Mesh beta runs Programs from binaries in the shared store,
 // all aged to 30 days once beta lists them, so that only beta's refs file
 // keeps them; it keeps rewriting that file by applying and deleting other
@@ -683,7 +683,7 @@ func concurrentGC(t *testing.T, e *hostEnv, host *hostNode, hb daemon.Status) {
 				return
 			default:
 			}
-			out, err := e.run(host, nil, "--mesh", "alpha", "gc", "-o", "json")
+			out, err := e.run(host, nil, "--mesh", "alpha", "node", "gc", "-o", "json")
 			if err != nil {
 				t.Errorf("gc: %v\n%s", err, out)
 				return
@@ -722,7 +722,7 @@ func concurrentGC(t *testing.T, e *hostEnv, host *hostNode, hb daemon.Status) {
 	startMeshSupervisor(t, gamma, "gamma")
 	installed := make(chan error, 1)
 	go func() {
-		out, err := e.run(gamma, nil, "--mesh", "gamma", "install", "--preset", "linux-exec", "--artifacts", bins2,
+		out, err := e.run(gamma, nil, "--mesh", "gamma", "node", "install", "--preset", "linux-exec", "--artifacts", bins2,
 			"--trust-key", e.key, "--node", "hg", "--link-shared", e.tcpConfig(gamma, gammaPort))
 		if err != nil {
 			err = fmt.Errorf("%v\n%s", err, out)

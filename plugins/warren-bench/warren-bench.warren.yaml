@@ -1,4 +1,4 @@
-# The objects `warren add warren-bench` applies: the benchmark receiver as a
+# The objects `warren node add warren-bench` applies: the benchmark receiver as a
 # Program and its Service. Other bench services and the local operator may
 # open streams to it. Re-adding changes only what this side wrote
 # (docs/link-api.md).

@@ -13,9 +13,9 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// The manifests shipped in examples/ and the `warren add` templates beside
+// The manifests shipped in examples/ and the `warren node add` templates beside
 // the plugin commands (cmd/*/*.warren.yaml) are accepted by the control
-// API as they are. A template's Program has no path (`warren add` fills in
+// API as they are. A template's Program has no path (`warren node add` fills in
 // the binary), so the test gives it one.
 func TestShippedManifestsApply(t *testing.T) {
 	examples, _ := filepath.Glob("../../examples/*.yaml")

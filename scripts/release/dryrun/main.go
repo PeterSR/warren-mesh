@@ -22,7 +22,7 @@
 // The keys are removed at the end; the build stays in dist/. With
 // WARREN_DRY_RUN_OUT set to a directory, the signed presets and bundles, the
 // binaries and the public half of key 1 (trust.pub) are copied there, for
-// trying `warren install` with them. GORELEASER names another goreleaser
+// trying `warren node install` with them. GORELEASER names another goreleaser
 // binary.
 package main
 

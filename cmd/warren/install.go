@@ -36,7 +36,7 @@ type installFlags struct {
 	// of named Links of the preset: link name to the JSON object that goes
 	// into the Link.
 	LinkConfigs, LinkShared map[string]json.RawMessage
-	// Proof is set when `warren burrow` runs this installer: once the
+	// Proof is set when `warren node burrow` runs this installer: once the
 	// install is confirmed, the installer prints this node's key proof.
 	Proof burrowProofArgs
 }

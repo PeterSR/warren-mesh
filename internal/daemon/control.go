@@ -654,7 +654,7 @@ type ObjectView struct {
 	Request    bool   `json:"request,omitempty"`
 	// Local is set for this node's own objects that its operator applied
 	// (staged, or committed by this node with no other author, request or
-	// bundle: locallyApplied). `warren add` changes only those.
+	// bundle: locallyApplied). `warren node add` changes only those.
 	Local bool `json:"local,omitempty"`
 }
 

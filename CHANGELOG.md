@@ -7,6 +7,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `warren describe <kind> <name>`: a summary of one object (signer, the kind's columns, the Program's state, the objects that name it, its spec); also `describe peer <name>` and `describe member <name>`.
+- `warren edit <kind> <name>`: opens the object's manifest (`get -o manifest`) in `$WARREN_EDITOR`, `$VISUAL` or `$EDITOR`, and applies what is saved. An unchanged file is no change; a refused change opens the editor again with the reason as a comment at the top; an object that changed while the editor was open is not overwritten. The file is private and removed on every way out.
+- `get peers` and `get members` (read-only views, the same as `peers` and `members`).
+- `logs`, `stop` and `start` act on the kinds the registry marks runnable (only Program today). A bare name is looked for in every runnable kind; one match is acted on, several are refused with their `kind/name`, and `kind/name` picks one (`warren stop program/web`).
+
+### Changed
+
+- Commands are grouped. The lifecycle commands moved under two nouns: `warren mesh init|invite|join|leave|endorse|rollout skip` and `warren node install|uninstall|run|burrow|add|gc|db rollback|clock reset|check-upgrade|journal-info`. The old top level names are gone, with no alias (`add-node` too). Resource verbs (`get`, `describe`, `edit`, `apply`, `delete`, `logs`, `stop`, `start`), `status`, `members`, `peers`, `secret`, `bundle`, `preset` and `artifact` stay. The supervisor SDK, the burrow's remote install and the install script call the new names, so an existing install must be reinstalled: a node installed by an earlier version cannot start the new binary, or self-update to it, because its supervisor still calls `warren run`.
+
 ### Changed
 
 - The `warren` command prints text by default instead of the control API's JSON: tables for `status`, `members`, `peers` and `get`, and one line for `init`, `join`, `leave`, `gc`, `endorse`, `clock reset`, `rollout skip` and `peers label`, and `secret reveal` (without a value name) shows a table where it printed JSON. **Scripts that read the old JSON must pass `-o json`**, which prints what the default printed before (`get -o yaml` is now the whole answer as `-o json` says it, and `-o manifest` is the per-object documents). Every command that shows an answer takes `-o text|wide|json|yaml|name` (also `--output`) and `--no-headers`; text is the default whether or not standard output is a terminal. `warren get` takes a kind by its plural, singular or short name (`programs`, `prog`). `-o name` prints `kind/name` with a lower case kind, which `get` and `delete` take back; an unknown kind is refused. The objects list of the control API has a new `generation` field, and `get` shows it. `invite` still prints the code alone, and `-o json` gives `{"code": ...}` ([control API](docs/control-api.md#output-of-the-warren-command)). `apply`, `delete`, `stop`, `start`, `secret create` and `add` now exit 1 with `not made: ...` on stderr, in text mode too, when an object was not made (not accepted, stale base, held, rolled back by its guard); they used to exit 0. `-o name` on a change lists only the objects that took effect. `-o` and `--no-headers` are refused where they would be ignored. `apply -f` keeps every number as written, so `get -o manifest | apply -f` gives back the same numbers, and refuses what JSON cannot say (`.inf`, `0x1F`, `+1`, `1_000`).

@@ -1,6 +1,6 @@
-# The objects `warren add warren-link-ssh` applies, the same as the regular
+# The objects `warren node add warren-link-ssh` applies, the same as the regular
 # presets: the OpenSSH link as a Program filling the Link role "ssh", which
-# also offers bootstrap for `warren burrow`. Without a shared section peers'
+# also offers bootstrap for `warren node burrow`. Without a shared section peers'
 # channels reach loopback port 7780 over `ssh -W`; known hosts, identity,
 # routes and listening are this node's own config (docs/install.md).
 # Re-adding changes only what this side wrote (docs/link-api.md).

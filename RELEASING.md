@@ -23,7 +23,7 @@ A release is a `v*` tag. Pushing one runs [.github/workflows/release.yml](.githu
    - the presets `linux-systemd`, `linux-exec`, `darwin-exec`, `windows-exec` and `minimal` for
      every platform they cover, `<preset>-<os>-<arch>.yaml` and `.yaml.minisig`;
    - a release bundle per platform, `warren-<version>-<os>-<arch>.tar.gz` and `.tar.gz.minisig`:
-     the platform's default preset and the binaries it names, for `warren install --bundle`
+     the platform's default preset and the binaries it names, for `warren node install --bundle`
      without network access.
 
    Every signature is then verified by the same `warren` with only its built-in keys, so a
@@ -173,7 +173,7 @@ throwaway keys and needs only goreleaser (v2). It builds the key list from fake 
 presets and bundles with `scripts/release/sign`, verifies them with the built `warren`, and
 checks that a third, untrusted key fails. It never reads or makes a real key. With
 `WARREN_DRY_RUN_OUT=<dir>` it keeps the signed files, the binaries and the public half of the
-signing key (`trust.pub`) there, for trying `warren install --bundle ... --trust-key` with them.
+signing key (`trust.pub`) there, for trying `warren node install --bundle ... --trust-key` with them.
 
 For local work beyond the dry run, a long-lived key of your own, made with `warren preset keygen`
 and trusted through `--trust-key` or `trust.keys`, saves making a new one each time.

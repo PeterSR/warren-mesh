@@ -40,13 +40,13 @@ export PATH=~/.local/bin:$PATH   # if it is not there already
 ```
 
 The [script](site/install.sh) puts `warren` in `~/.local/bin`, checks it against the release
-checksums (and its signature when `cosign` is installed), then runs `warren install --node laptop`.
+checksums (and its signature when `cosign` is installed), then runs `warren node install --node laptop`.
 
 **2. Add the server** over SSH:
 
 ```sh
 ssh user@server loginctl enable-linger   # accept the host key; keep Warren running after logout
-warren burrow user@server --node server
+warren node burrow user@server --node server
 warren members
 ```
 
@@ -182,11 +182,11 @@ export PATH=~/warren-build/bin:$PATH
 TRUST_KEY=$(warren preset keygen --out ~/warren-build/local.key | awk '/^trust key/ {print $3}')
 warren preset build --name linux-systemd --platform "$(go env GOOS)/$(go env GOARCH)" \
   --artifacts ~/warren-build/bin --key ~/warren-build/local.key --out ~/warren-build/preset.yaml
-warren install --node laptop --preset ~/warren-build/preset.yaml \
+warren node install --node laptop --preset ~/warren-build/preset.yaml \
   --artifacts ~/warren-build/bin --trust-key "$TRUST_KEY"
 ```
 
-`warren burrow` takes the same `--preset`, `--artifacts` and `--trust-key`
+`warren node burrow` takes the same `--preset`, `--artifacts` and `--trust-key`
 flags.
 
 ## License

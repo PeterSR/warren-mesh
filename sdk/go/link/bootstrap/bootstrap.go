@@ -2,7 +2,7 @@
 // (docs/link-api.md, docs/openapi/dial.yaml): a link plugin that advertises
 // the `bootstrap` capability serves POST /v1/bootstrap/probe and
 // /v1/bootstrap/run on its dial.sock (Handler, with a Network that knows how
-// to reach a target), and `warren burrow` calls them (NewClient,
+// to reach a target), and `warren node burrow` calls them (NewClient,
 // ProbeTarget, Send). Uploaded files are hash-checked and bounded before a
 // Network sees them.
 package bootstrap

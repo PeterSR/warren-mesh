@@ -59,7 +59,7 @@ func (n *addNode) apply(objs any) {
 	n.call("POST", "/v1/control/apply", map[string]any{"objects": objs}, nil)
 }
 
-// add runs warren add's reading and merging for a template, as the command
+// add runs warren node add's reading and merging for a template, as the command
 // does for node, and returns the objects and the notes it printed.
 func (n *addNode) add(template, node string) ([]daemon.Manifest, string) {
 	n.t.Helper()
@@ -512,7 +512,7 @@ func TestAddWithNothingToApply(t *testing.T) {
 	if err := runAdd(ctx, n.c, "", bin, &stdout, &stderr); err != nil {
 		t.Fatalf("add: %v (stderr %q)", err, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "warren add: nothing to apply") || !strings.Contains(stderr.String(), "left Service/web alone") {
+	if !strings.Contains(stderr.String(), "warren node add: nothing to apply") || !strings.Contains(stderr.String(), "left Service/web alone") {
 		t.Fatalf("stderr %q", stderr.String())
 	}
 }

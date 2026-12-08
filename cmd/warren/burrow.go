@@ -58,6 +58,11 @@ type redemption struct {
 	Found, Up, Active, Expired, Sponsored bool
 }
 
+// burrowInstallArgs is the command a burrow runs on the target: the target's
+// own binary, from the preset, installs and joins. A test pins it to the
+// command table.
+var burrowInstallArgs = []string{"node", "install"}
+
 func burrow(ctx context.Context, c *client, opt daemon.InstallOptions, target string, f burrowFlags) error {
 	if err := (&bootstrap.Probe{Target: target}).Validate(); err != nil {
 		return err
@@ -243,8 +248,9 @@ func burrow(ctx context.Context, c *client, opt daemon.InstallOptions, target st
 	secretHash, _ := fsutil.SHA256Reader(bytes.NewReader(secret))
 	run.Files = append(run.Files, bootstrap.File{Path: "invite", SHA256: secretHash, Mode: 0600})
 	sources["invite"] = bootstrap.Source{Data: secret}
-	run.Command = []string{preset.Binary(p.Manifest.Header.Core, targetPlatform), "install", "--mesh", opt.Mesh,
-		"--preset", "./" + bundle.ManifestName, "--artifacts", ".", "--sha256", sum, "--trust-key", p.Signer.String(), "--join-file", "-"}
+	run.Command = append([]string{preset.Binary(p.Manifest.Header.Core, targetPlatform)}, burrowInstallArgs...)
+	run.Command = append(run.Command, "--mesh", opt.Mesh,
+		"--preset", "./"+bundle.ManifestName, "--artifacts", ".", "--sha256", sum, "--trust-key", p.Signer.String(), "--join-file", "-")
 	run.Command = append(run.Command, linkArgs...)
 	if f.Node != "" {
 		run.Command = append(run.Command, "--node", f.Node)

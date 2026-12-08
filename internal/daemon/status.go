@@ -96,7 +96,7 @@ type Status struct {
 	Key  string `json:"key"`
 	Mesh string `json:"mesh"`
 	// State is `no-mesh`, `active`, `leaving` (the Leave is not acknowledged
-	// yet), `left` (this key has left; `warren leave` wipes), `clock-ahead`
+	// yet), `left` (this key has left; `warren mesh leave` wipes), `clock-ahead`
 	// or `failed`.
 	State      string                `json:"state"`
 	Detail     string                `json:"detail,omitempty"`
@@ -151,14 +151,14 @@ func (d *Daemon) Status() Status {
 	case st.Mesh == "":
 		s.State = "no-mesh"
 	case st.Members.Left(self):
-		s.State, s.Detail = "left", "this key has left the mesh; `warren leave` wipes its state"
+		s.State, s.Detail = "left", "this key has left the mesh; `warren mesh leave` wipes its state"
 		if plan, _, _ := d.node.Store().Meta("departure-inventory"); plan != "" {
 			s.State, s.Detail = "leaving", "the Leave is signed; waiting for a peer to acknowledge it"
 		}
 	case st.Departing:
 		s.State, s.Detail = "leaving", "the Leave is being signed"
 	case st.ClockAhead:
-		s.State, s.Detail = "clock-ahead", "the clock floor is ahead of the wall clock; nothing is signed until it passes or `warren clock reset`"
+		s.State, s.Detail = "clock-ahead", "the clock floor is ahead of the wall clock; nothing is signed until it passes or `warren node clock reset`"
 	case !st.Members.Active(self):
 		s.State, s.Detail = "not-member", "no live membership path leads to this key"
 	default:

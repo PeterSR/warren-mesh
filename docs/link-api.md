@@ -76,7 +76,7 @@ is held open, and **down** when none is. The plugin keeps the connection open
 and does not send anything more on it.
 
 - `self` is this machine on the network. Warren uses `self.name` as the
-  default node name for `warren init` and `warren join`, and `self.address` as
+  default node name for `warren mesh init` and `warren mesh join`, and `self.address` as
   the route address that goes into an invite code. A plugin that cannot tell
   its own routable address should not be used to make invites.
 - `routes` is the whole list. `name` is a hint (the machine's name on this
@@ -145,7 +145,7 @@ back the address a joined node gave for itself).
 A plugin that advertises the `bootstrap` capability also answers these on
 `dial.sock` (`sdk/go/link/bootstrap`: `Handler` on the plugin's side,
 `NewClient`, `ProbeTarget` and `Send` on the caller's side, which is
-`warren burrow`). The plugin tells them from a `CONNECT` by the request line.
+`warren node burrow`). The plugin tells them from a `CONNECT` by the request line.
 
 - `POST /v1/bootstrap/probe` accepts `{"target":"user@somewhere"}` (a body of
   at most 4096 bytes; `target` is 1 to 512 bytes without NUL, CR or LF) and
@@ -333,7 +333,7 @@ the plugin closes both when both directions have ended.
 
 ## Plugins that ship
 
-`warren add <binary>` applies the plugin's template of objects, the same
+`warren node add <binary>` applies the plugin's template of objects, the same
 objects the regular presets install. A template sets no `shared` or `config`
 section, so the plugin's defaults below apply. What add does with objects that
 already exist is described under

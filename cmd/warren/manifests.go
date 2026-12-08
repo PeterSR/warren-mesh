@@ -26,7 +26,7 @@ import (
 // Two shorthands are expanded before anything is signed: a
 // Service whose spec carries `path` (with `args`, `env`, `workdir`) stands
 // for a Program of the same name plus the Service, and, when exe is given
-// (`warren add <binary>`), a Program without `path` runs that binary and a
+// (`warren node add <binary>`), a Program without `path` runs that binary and a
 // Service without `program` gets a Program of its own name running it.
 func readManifests(path, exe string) ([]daemon.Manifest, error) {
 	var b []byte
@@ -178,7 +178,7 @@ func warnSelectors(manifests []daemon.Manifest) {
 	}
 }
 
-// templatePath is the `warren add` template beside a binary:
+// templatePath is the `warren node add` template beside a binary:
 // <binary>.warren.yaml, with a Windows .exe left out, so warren-update.exe
 // and warren-update share warren-update.warren.yaml.
 func templatePath(binary string) string {
@@ -188,7 +188,7 @@ func templatePath(binary string) string {
 	return binary + ".warren.yaml"
 }
 
-// mergeWithExisting is how `warren add` treats a template's objects that
+// mergeWithExisting is how `warren node add` treats a template's objects that
 // already exist in its scope (node "" is this node; with --node, the
 // objects the target committed, as this node has them). An existing object
 // is "ours" when this side applied it: locally, the daemon's `local` (staged,
@@ -252,7 +252,7 @@ func mergeWithExisting(ctx context.Context, c *client, node, template string, ob
 		}
 		id := m.Kind + "/" + m.Metadata.Name
 		if !e.ours(node, self) {
-			fmt.Fprintf(notes, "warren add: left %s alone: it was written by %s\n", id, e.author(node, self))
+			fmt.Fprintf(notes, "warren node add: left %s alone: it was written by %s\n", id, e.author(node, self))
 			continue
 		}
 		spec := map[string]json.RawMessage{}
@@ -266,7 +266,7 @@ func mergeWithExisting(ctx context.Context, c *client, node, template string, ob
 			existing = map[string]json.RawMessage{}
 		}
 		keepMeta := true
-		edit := fmt.Sprintf("warren add: kept %s as the node has it; to take the template's, edit it: warren get %s %s -o manifest%s > f; edit f; warren apply -f f%s\n",
+		edit := fmt.Sprintf("warren node add: kept %s as the node has it; to take the template's, edit it: warren get %s %s -o manifest%s > f; edit f; warren apply -f f%s\n",
 			id, m.Kind, m.Metadata.Name, scope, scope)
 		group, _ := object.Group(m.Kind)
 		switch {
@@ -277,7 +277,7 @@ func mergeWithExisting(ctx context.Context, c *client, node, template string, ob
 				delete(spec, "enabled")
 			}
 			if !sameSpec(existing, spec) {
-				fmt.Fprintf(notes, "warren add: updated %s from the template\n", id)
+				fmt.Fprintf(notes, "warren node add: updated %s from the template\n", id)
 			}
 		case group == object.GroupPlugin:
 			var was, now string
@@ -291,7 +291,7 @@ func mergeWithExisting(ctx context.Context, c *client, node, template string, ob
 				break
 			}
 			keepMeta = false
-			fmt.Fprintf(notes, "warren add: %s was filled by program %q and is now filled by %q; its spec is reset to the template's\n",
+			fmt.Fprintf(notes, "warren node add: %s was filled by program %q and is now filled by %q; its spec is reset to the template's\n",
 				id, was, now)
 		default:
 			if !sameSpec(existing, spec) {
@@ -454,7 +454,7 @@ func checkTargetNode(cmd, node string) error {
 	return nil
 }
 
-// runAdd is `warren add`: it reads the template beside exe, merges it with
+// runAdd is `warren node add`: it reads the template beside exe, merges it with
 // what the node has (mergeWithExisting, notes on stderr) and applies the
 // rest, printing each change on stdout.
 func runAdd(ctx context.Context, c *client, node, exe string, stdout, stderr io.Writer) error {
@@ -466,7 +466,7 @@ func runAdd(ctx context.Context, c *client, node, exe string, stdout, stderr io.
 		return err
 	}
 	if len(objs) == 0 {
-		fmt.Fprintln(stderr, "warren add: nothing to apply")
+		fmt.Fprintln(stderr, "warren node add: nothing to apply")
 		return nil
 	}
 	warnSelectors(objs)

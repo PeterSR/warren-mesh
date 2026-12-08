@@ -18,7 +18,7 @@ var statusTimeout = 5 * time.Second
 // uninstallRefusal explains why a node still in a mesh is not uninstalled.
 // The other members keep a member that is gone, and keep trying to reach it,
 // until it has left and a peer acknowledged that.
-const uninstallRefusal = "this node is still a member of mesh %s with %d other member(s): they would keep a dead member. Run `warren leave` first, or pass --force to uninstall anyway"
+const uninstallRefusal = "this node is still a member of mesh %s with %d other member(s): they would keep a dead member. Run `warren mesh leave` first, or pass --force to uninstall anyway"
 
 // admitUninstall refuses to uninstall a node that is an active member of a
 // mesh with other members. A node that is not running cannot say, so it is
@@ -42,7 +42,7 @@ func admitUninstall(ctl *client, stateDir string, force bool) func(context.Conte
 			if _, kerr := os.Lstat(filepath.Join(stateDir, "node.key")); errors.Is(kerr, os.ErrNotExist) {
 				return nil
 			}
-			return fmt.Errorf("cannot tell whether this node is still in a mesh with other members (%w): start it and run `warren leave`, or pass --force", explain(err))
+			return fmt.Errorf("cannot tell whether this node is still in a mesh with other members (%w): start it and run `warren mesh leave`, or pass --force", explain(err))
 		}
 		switch status.State {
 		case "no-mesh", "left":

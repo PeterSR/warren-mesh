@@ -277,7 +277,7 @@ func PlanUninstall(ctx context.Context, opt UninstallOptions, lock bool) (p *Uni
 		}
 	}
 	if _, err := os.Lstat(filepath.Join(state, "supervisor-switch.json")); err == nil {
-		return nil, errors.New("a supervisor switch is open: finish it with `warren install --supervisor`, then uninstall (an uninstall now would leave the other supervisor's boot entry)")
+		return nil, errors.New("a supervisor switch is open: finish it with `warren node install --supervisor`, then uninstall (an uninstall now would leave the other supervisor's boot entry)")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}

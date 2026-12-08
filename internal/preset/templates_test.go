@@ -16,7 +16,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 
-// The `warren add` template beside each plugin binary applies the same
+// The `warren node add` template beside each plugin binary applies the same
 // objects as the regular presets: a node set up either way has the same
 // Programs, Links, Admissions, Services and StoreAccess roles, apart from
 // how a Program names its binary (a preset by artifact, add by path). In

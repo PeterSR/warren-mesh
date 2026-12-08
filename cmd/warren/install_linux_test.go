@@ -165,7 +165,7 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 		t.Helper()
 		return r.ok(t, dir, args...)
 	}
-	if out, err := run(a, "install", "--preset", "linux-exec", "--artifacts", bins, "--node", "alpha"); err == nil ||
+	if out, err := run(a, "node", "install", "--preset", "linux-exec", "--artifacts", bins, "--node", "alpha"); err == nil ||
 		!strings.Contains(out, "signature by no trusted key") {
 		t.Fatalf("unsigned trust path accepted: %v %s", err, out)
 	}
@@ -181,7 +181,7 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 	putTestFile(t, emptyFile, "{}", 0600)
 	configFile := filepath.Join(root, "tcp-config.yaml")
 	putTestFile(t, configFile, "pernode: sponsor-only-value\n", 0600)
-	ok(a, "install", "--preset", "linux-exec", "--artifacts", bins, "--trust-key", key.String(), "--node", "alpha",
+	ok(a, "node", "install", "--preset", "linux-exec", "--artifacts", bins, "--trust-key", key.String(), "--node", "alpha",
 		"--link-shared", "tcp="+sharedFile, "--link-config", "tcp="+configFile)
 	var alpha daemon.Status
 	if err := json.Unmarshal([]byte(ok(a, "status", "-o", "json")), &alpha); err != nil {
@@ -199,7 +199,7 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 		var s daemon.Status
 		return err == nil && json.Unmarshal([]byte(raw), &s) == nil && s.Links["tcp"].Up && s.Links["ssh"].Up
 	})
-	args := []string{"burrow", "test@target.invalid", "--via", filepath.Join(bins, "warren-link-ssh"),
+	args := []string{"node", "burrow", "test@target.invalid", "--via", filepath.Join(bins, "warren-link-ssh"),
 		"--preset", second, "--artifacts", bins, "--trust-key", key.String(), "--node", "beta"}
 	for _, flag := range []string{"--link-config", "--link-shared"} {
 		if out, err := run(a, append(args, flag, "tcp="+sharedFile)...); err == nil || !strings.Contains(out, "burrow takes no --link-config or --link-shared") {
@@ -248,7 +248,7 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 	if err != nil || ticket.Code == "" || ticket.Key != beta.Key {
 		t.Fatal("wrong invite redemption")
 	}
-	retry := exec.CommandContext(ctx, warrenExe, "install", "--preset", second, "--artifacts", bins, "--trust-key", key.String(),
+	retry := exec.CommandContext(ctx, warrenExe, "node", "install", "--preset", second, "--artifacts", bins, "--trust-key", key.String(),
 		"--node", "beta", "--grant", alpha.Key, "--join-file", "-", "--link-shared", "tcp="+sharedFile,
 		"--link-shared", "ssh="+emptyFile, "--link-shared", "ts="+emptyFile)
 	retry.Env, retry.Stdin = env(b), strings.NewReader(ticket.Code)
@@ -259,7 +259,6 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 	// up. --restart issues a fresh invite that the installed target never
 	// redeems: the target proves its key for this run instead, and that key
 	// is recorded.
-	args[0] = "add-node"
 	restart := append(append([]string(nil), args...), "--restart")
 	proved := func(raw string) bool {
 		return strings.Contains(raw, "target: warren-burrow-proof "+beta.Key+" ") && strings.Contains(raw, "burrowed beta ("+beta.Key+")")

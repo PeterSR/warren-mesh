@@ -99,7 +99,7 @@ spec: {program: bench, protocols: [bench/1], allow: ["bench@*"]}
 `warren apply -f file.yaml` sends them to `POST /v1/control/apply`. The command
 expands two shorthands first: a Service with `path` (and `args`, `env`,
 `workdir`) in its spec stands for a Program of the same name plus the Service,
-and `warren add <binary>` applies `<binary>.warren.yaml` (without `.exe`)
+and `warren node add <binary>` applies `<binary>.warren.yaml` (without `.exe`)
 with that binary as the path of Programs that name none. A path must be an executable binary: a file that starts with `#!` is refused
 (use the interpreter as the path and the script as an argument, for example
 `path: /usr/bin/python3, args: [app.py]`), see
@@ -111,31 +111,31 @@ limits are in [architecture.md](architecture.md#supervision).
 A node that is in no mesh yet keeps applied objects **staged**: unsigned, in
 its own store. They drive sockets and programs like committed ones (a node
 needs its link plugin before it can join) and are committed right after
-`init` or `join`.
+`mesh init` or `mesh join`.
 
 ## Endpoints
 
 | Call | Command | What |
 |---|---|---|
 | `GET /v1/control/status` | `warren status` | state, peers with clock offsets, links, routes, programs, generation, staged count, `staleBy` |
-| `POST /v1/control/init` | `warren init [--node n]` | start a mesh; the genesis endorsement's uid is the mesh id |
-| `POST /v1/control/invites` | `warren invite` | a one-time code bound to this node's key and the mesh |
-| `POST /v1/control/burrow-invite` | `warren burrow` | issue or check the private invite for a retryable attempt |
-| `POST /v1/control/burrow-proof` | `warren install` (run by `warren burrow`) | sign a burrow run's nonce with this node's key, once the install is committed |
+| `POST /v1/control/init` | `warren mesh init [--node n]` | start a mesh; the genesis endorsement's uid is the mesh id |
+| `POST /v1/control/invites` | `warren mesh invite` | a one-time code bound to this node's key and the mesh |
+| `POST /v1/control/burrow-invite` | `warren node burrow` | issue or check the private invite for a retryable attempt |
+| `POST /v1/control/burrow-proof` | `warren node install` (run by `warren node burrow`) | sign a burrow run's nonce with this node's key, once the install is committed |
 | `GET /v1/control/manage/status` | `warren status --node` | read a member's status through an authenticated peer channel |
 | `GET /v1/control/manage/logs` | `warren logs --node` | stream a member's logs through an authenticated peer channel |
-| `POST /v1/control/join` | `warren join [--join-file file]` | join with a code, or through admission plugins |
-| `POST /v1/control/leave` | `warren leave` | sign the Leave, wait for a peer to acknowledge it, then wipe |
+| `POST /v1/control/join` | `warren mesh join [--join-file file]` | join with a code, or through admission plugins |
+| `POST /v1/control/leave` | `warren mesh leave` | sign the Leave, wait for a peer to acknowledge it, then wipe |
 | `GET /v1/control/members` | `warren members` | keys with a membership path |
 | `GET /v1/control/peers` | `warren peers` | other members, local labels, clocks |
 | `PUT /v1/control/peers/{key}/labels` | `warren peers label <node> k=v...` | this node's own labels for a key |
-| `POST /v1/control/clock/reset` | `warren clock reset` | set the clock floor to the wall time |
+| `POST /v1/control/clock/reset` | `warren node clock reset` | set the clock floor to the wall time |
 | `GET /v1/control/objects` | `warren get [kind [name]] [--node n] [-o wide\|json\|yaml\|name\|manifest]` | committed objects, each with `local` when this node's operator applied it; `--node "*"` every stored version; `-o manifest` prints them as `apply -f` takes them back |
-| `POST /v1/control/apply` | `warren apply -f f [--node n]`, `warren add <binary>` | commit objects, or request them on another node |
+| `POST /v1/control/apply` | `warren apply -f f [--node n]`, `warren node add <binary>` | commit objects, or request them on another node |
 | `POST /v1/control/delete` | `warren delete <kind> <name>`, `-f f`, `--by <key>`, each with `[--node n]`; `warren delete Distribution <name> --orphan` | tombstones; `by` deletes all a key deployed; `orphan` keeps what a Distribution owns |
-| `POST /v1/control/endorse` | `warren endorse <node> <claim> [revoke]` | endorse (or revoke) a label or ServiceName claim of a member |
-| `POST /v1/control/rollout/skip` | `warren rollout skip <rollout> <node>` | let a Rollout continue past a node whose health evidence is missing |
-| `POST /v1/control/gc` | `warren gc` | collect unreferenced bundles and artifacts now |
+| `POST /v1/control/endorse` | `warren mesh endorse <node> <claim> [revoke]` | endorse (or revoke) a label or ServiceName claim of a member |
+| `POST /v1/control/rollout/skip` | `warren mesh rollout skip <rollout> <node>` | let a Rollout continue past a node whose health evidence is missing |
+| `POST /v1/control/gc` | `warren node gc` | collect unreferenced bundles and artifacts now |
 | `POST /v1/control/enabled` | `warren stop <program>`, `warren start <program>`, with `[--node n]` | change only `spec.enabled` |
 | `POST /v1/control/secrets` | `warren secret create <name> ...` | create or change one of this node's Secrets ([secrets.md](secrets.md)) |
 | `POST /v1/control/secrets/reveal` | `warren secret reveal <name> [value] [--from n]` | decrypt a Secret this node created or was sealed |
@@ -234,9 +234,9 @@ change after reading the object again.
 ### Status
 
 - `state`: `no-mesh`, `active`, `leaving` (the Leave waits for an
-  acknowledgement), `left` (this key is known to have left; `leave` wipes),
+  acknowledgement), `left` (this key is known to have left; `mesh leave` wipes),
   `clock-ahead` (nothing is signed until the wall clock passes the clock floor
-  or `clock reset`), `not-member`, `failed`.
+  or `node clock reset`), `not-member`, `failed`.
 - `peers[].offset` is the peer's clock minus this node's, measured during
   sync; `clock` is `warning` from 2 s and `error` from 30 s. Diagnostics only.
 - `programs[].state` is what the supervisor reports (`starting`, `running`,
@@ -267,7 +267,7 @@ generation, the accept rules and the stale-by list).
 
 ### Leave
 
-`leave` freezes publishing, signs the node's Leave and sends it to peers until
+`mesh leave` freezes publishing, signs the node's Leave and sends it to peers until
 one answers that it stored the Leave durably. Then the programs are stopped,
 the key, database and journal are removed, and Warren ends; its supervisor
 starts it again with a new key and no mesh. Without an acknowledgement the

@@ -271,7 +271,7 @@ open; selected nodes in no wave form the last wave. It waits
 version. Wave n opens when every key of the earlier waves has published
 healthy evidence for the attempt (the Rollout uid and the Distribution
 digest) or is in `skip`. **Missing evidence stalls** (a sleeping laptop);
-`warren rollout skip <rollout> <node>` signs a new Rollout version that skips
+`warren mesh rollout skip <rollout> <node>` signs a new Rollout version that skips
 it (it prints `rollout <rollout> continues past <node>`); a skipped node's failure does not stop the others either. Within an
 attempt only `paused` and `skip` may change.
 
@@ -353,7 +353,7 @@ is no longer selected. Endorsements an operator made by hand are left alone.
 `warren-update serve` is a Program with a Service (`warren-update/2`, see
 [openapi/update.yaml](openapi/update.yaml)) and a StoreAccess role (`read:
 [Distribution, Program]`, `apply: true`). The four regular presets install
-it; in a source build, `warren add warren-update` applies the same objects
+it; in a source build, `warren node add warren-update` applies the same objects
 from the template beside the binary (`warren-update.warren.yaml`). It:
 
 1. watches its store view and, on every change and at least every
@@ -380,7 +380,7 @@ replace it through the same store API ([store-api.md](store-api.md)).
 
 ## Cleanup
 
-Hourly, or with `warren gc` (which prints a line such as `gc removed 3 objects (2 bundles, 1 artifact), freed 1.2 MiB, kept 5`; `-o json` gives the lists): extracted bundles go unless a committed Program
+Hourly, or with `warren node gc` (which prints a line such as `gc removed 3 objects (2 bundles, 1 artifact), freed 1.2 MiB, kept 5`; `-o json` gives the lists): extracted bundles go unless a committed Program
 or an applied (current or pinned) version names them; each mesh rewrites
 `<lib>/refs/<mesh>` with what it references (committed Program artifacts,
 applied bundles and the artifacts they name, the artifacts of the pinned
@@ -418,7 +418,7 @@ concurrency:
   the refs file still counts until nothing has rewritten it for 7 days (a running
   mesh rewrites it at every collection, so a rename or a moved disk is safe);
   after that the mesh is taken as deleted, the file is removed and its binaries
-  age out like any other unreferenced artifact. `warren leave` resets the mesh's
+  age out like any other unreferenced artifact. `warren mesh leave` resets the mesh's
   refs to the seed's binaries at once. One mesh never rewrites another's refs.
   Consequence: a state directory on a drive that stays unmounted for more than 7
   days while its mesh is stopped can have its binaries collected; the mesh then

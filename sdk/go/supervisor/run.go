@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -297,7 +298,7 @@ func coreLaunch(s Seed, b Binary, nonce string, a *Attempt) Launch {
 		env["WARREN_RESTORE"] = a.Snapshot
 	}
 	return Launch{Binary: b, Mesh: s.Mesh, Program: "warren", Instance: "i1", Nonce: nonce,
-		Args: []string{"run"}, Env: env, Log: LogPath(s.StateDir, "warren", "i1")}
+		Args: slices.Clone(WarrenRunArgs), Env: env, Log: LogPath(s.StateDir, "warren", "i1")}
 }
 
 func launchFor(s Seed) Launch {
@@ -340,13 +341,23 @@ func CheckCopyPath(state, digest string) string {
 	return filepath.Join(state, ".check-"+digest[7:]+".db")
 }
 
+// The commands of the warren binary a supervisor runs: how it is started, how
+// a candidate is checked before an upgrade and how the running one reports
+// its journal format. A test of the command line (cmd/warren) pins them, so
+// a rename of a command cannot leave the supervisor calling one that is gone.
+var (
+	WarrenRunArgs          = []string{"node", "run"}
+	WarrenCheckUpgradeArgs = []string{"node", "check-upgrade"}
+	WarrenJournalInfoArgs  = []string{"node", "journal-info"}
+)
+
 func (r *runner) check(ctx context.Context, b Binary, db, journal string, readonly bool) error {
 	if err := b.Verify(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.CheckTimeout)
 	defer cancel()
-	args := []string{"check-upgrade", "--db", db, "--journal", journal}
+	args := append(slices.Clone(WarrenCheckUpgradeArgs), "--db", db, "--journal", journal)
 	if readonly {
 		args = append(args, "--read-only")
 	} else {
@@ -380,7 +391,7 @@ func (r *runner) oldJournalInfo(ctx context.Context) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, old.Path, "journal-info")
+	cmd := exec.CommandContext(ctx, old.Path, WarrenJournalInfoArgs...)
 	cmd.Env = checkEnvironment()
 	out, err := cmd.Output()
 	if err != nil {

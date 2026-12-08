@@ -111,6 +111,6 @@ tailnet name, and otherwise accepts with the machine's name. An `out` check
 with no claim (the joiner dialed an address from an invite) is judged by the
 tag alone. The default tag is `tag:warren`; the Link's shared `tag` changes it.
 So with Tailscale a node's name is its tailnet machine name, and `--node` on
-`invite`, `join`, `install` or `burrow` must equal it. What the tailnet needs
+`mesh invite`, `mesh join`, `node install` or `node burrow` must equal it. What the tailnet needs
 and how to turn the plugin on and join through it is in
 [install.md](install.md#tailscale).

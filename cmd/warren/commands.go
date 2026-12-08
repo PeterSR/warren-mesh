@@ -16,25 +16,27 @@ type spelling struct {
 }
 
 var spellings = []spelling{
-	{path: "run", canon: "run"},
-	{path: "install", canon: "install"},
-	{path: "burrow", canon: "burrow"},
-	{path: "db rollback", canon: "db rollback"},
-	{path: "check-upgrade", canon: "check-upgrade"},
-	{path: "journal-info", canon: "journal-info"},
-	{path: "init", canon: "init"},
-	{path: "invite", canon: "invite"},
-	{path: "join", canon: "join"},
+	{path: "node run", canon: "run"},
+	{path: "node install", canon: "install"},
+	{path: "node burrow", canon: "burrow"},
+	{path: "node db rollback", canon: "db rollback"},
+	{path: "node check-upgrade", canon: "check-upgrade"},
+	{path: "node journal-info", canon: "journal-info"},
+	{path: "mesh init", canon: "init"},
+	{path: "mesh invite", canon: "invite"},
+	{path: "mesh join", canon: "join"},
 	{path: "status", canon: "status"},
 	{path: "members", canon: "members"},
 	{path: "peers", canon: "peers", noArgs: true},
 	{path: "peers label", canon: "peers label"},
-	{path: "endorse", canon: "endorse"},
+	{path: "mesh endorse", canon: "endorse"},
 	{path: "apply", canon: "apply"},
-	{path: "add", canon: "add"},
+	{path: "node add", canon: "add"},
 	{path: "get", canon: "get"},
+	{path: "describe", canon: "describe"},
+	{path: "edit", canon: "edit"},
 	{path: "delete", canon: "delete"},
-	{path: "gc", canon: "gc"},
+	{path: "node gc", canon: "gc"},
 	{path: "bundle", canon: "bundle"},
 	{path: "bundle verify", canon: "bundle verify"},
 	{path: "artifact add", canon: "artifact add"},
@@ -44,20 +46,20 @@ var spellings = []spelling{
 	{path: "preset keys", canon: "preset keys"},
 	{path: "stop", canon: "stop"},
 	{path: "start", canon: "start"},
-	{path: "rollout skip", canon: "rollout skip"},
+	{path: "mesh rollout skip", canon: "rollout skip"},
 	{path: "secret create", canon: "secret create"},
 	{path: "secret reveal", canon: "secret reveal"},
-	{path: "uninstall", canon: "uninstall"},
+	{path: "node uninstall", canon: "uninstall"},
 	{path: "logs", canon: "logs"},
-	{path: "leave", canon: "leave"},
-	{path: "clock reset", canon: "clock reset"},
+	{path: "mesh leave", canon: "leave"},
+	{path: "node clock reset", canon: "clock reset"},
 	{path: "version", canon: "version"},
 }
 
 // resolveCommand reads the command off args (its leading words) and returns
-// the canonical command and the arguments after it. An unknown subcommand of
-// a group is an error. An unknown first word is returned as it is, for the
-// switch to refuse with the usage.
+// the canonical command and the arguments after it. An unknown command, or
+// a subcommand a group does not have, is an error. With no command word
+// (only flags) the command is empty, which is the usage.
 func resolveCommand(args []string) (cmd string, rest []string, err error) {
 	var words []string
 	for _, a := range args {
@@ -84,11 +86,11 @@ func resolveCommand(args []string) (cmd string, rest []string, err error) {
 	if len(words) == 0 {
 		return "", args, nil
 	}
-	if groups[words[0]] {
-		return "", nil, fmt.Errorf("unknown command %q (see warren help)", strings.Join(words[:min(len(words), 2)], " "))
+	if groups[words[0]] && len(words) > 1 {
+		return "", nil, fmt.Errorf("unknown command %q (see warren help)", words[0]+" "+words[1])
 	}
-	return words[0], args[1:], nil
+	return "", nil, fmt.Errorf("unknown command %q (see warren help)", words[0])
 }
 
 // groups are the first words that only name a group of commands.
-var groups = map[string]bool{"db": true, "clock": true, "rollout": true, "secret": true, "preset": true, "artifact": true}
+var groups = map[string]bool{"mesh": true, "node": true, "secret": true, "preset": true, "artifact": true}

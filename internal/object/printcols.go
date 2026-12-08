@@ -115,3 +115,31 @@ func ResolveKind(word string) (string, bool) {
 	}
 	return "", false
 }
+
+// Runnable says that a kind has something running behind it that an operator
+// can stop, start and read the logs of, and how the CLI reaches it. The
+// runtime verbs (logs, stop, start) read it and name no kind of their own.
+// An empty path means the kind does not support that verb.
+type Runnable struct {
+	// Field is the name of the object in a control request or query.
+	Field string
+	// Enable is the control endpoint (POST) that stops and starts it, with
+	// the request {"node", Field, "enabled"}.
+	Enable string
+	// LogsRemote is the control endpoint (GET) that reads logs of another
+	// node; LogsLocal is the supervisor call for this node's own.
+	LogsRemote, LogsLocal string
+}
+
+var runnable = map[string]Runnable{
+	KindProgram: {Field: "program", Enable: "/v1/control/enabled", LogsRemote: "/v1/control/manage/logs", LogsLocal: "logs"},
+}
+
+// RunnableKinds returns the kinds the runtime verbs act on, with how.
+func RunnableKinds() map[string]Runnable {
+	out := make(map[string]Runnable, len(runnable))
+	for k, r := range runnable {
+		out[k] = r
+	}
+	return out
+}

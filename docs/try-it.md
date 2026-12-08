@@ -20,7 +20,7 @@ curl -fsSL https://warren-mesh.github.io/warren-mesh/install.sh | sh -s -- --nod
 
 The [script](../site/install.sh) puts `warren` in `~/.local/bin`, checks it against the
 release's `checksums.txt` (and, when `cosign` is installed, that the checksums were signed by
-this repository's release workflow), then runs `warren install` with the arguments after `--`.
+this repository's release workflow), then runs `warren node install` with the arguments after `--`.
 Make sure `~/.local/bin` is on your `PATH`, then:
 
 ```sh
@@ -46,9 +46,9 @@ update   running   12s
 ```
 
 To download by hand instead, take `warren-linux-amd64` or `warren-linux-arm64` from the release,
-put it on your `PATH` as `warren`, and run `warren install --node laptop`.
+put it on your `PATH` as `warren`, and run `warren node install --node laptop`.
 
-A release of Warren trusts the release keys built into it. `warren install`
+A release of Warren trusts the release keys built into it. `warren node install`
 fetches the signed preset for your platform (a signed list of the binaries a
 node runs and how to start them) and the programs it names from the same
 release, and checks them against those keys. Warren now runs under a systemd
@@ -59,17 +59,17 @@ the control API's answer for scripts. Run `warren --help` to list the commands.
 
 ## 2. Add the server
 
-Add the server with `warren burrow`. The new node joins the mesh over the TCP
+Add the server with `warren node burrow`. The new node joins the mesh over the TCP
 link:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/burrow-dark.svg">
-  <img alt="warren burrow: laptop asks the server's platform over SSH, uploads the binaries, signed preset and a one-time invite and runs the installer. The server's warren joins with the invite over the TCP link, and laptop checks its key." src="images/burrow-light.svg">
+  <img alt="warren node burrow: laptop asks the server's platform over SSH, uploads the binaries, signed preset and a one-time invite and runs the installer. The server's warren joins with the invite over the TCP link, and laptop checks its key." src="images/burrow-light.svg">
 </picture>
 
 ```sh
 ssh user@server loginctl enable-linger   # accept the host key; keep Warren running after logout
-warren burrow user@server --node server
+warren node burrow user@server --node server
 warren members
 ```
 
@@ -136,8 +136,8 @@ each other the same way, through their own `to/` sockets or the service API
 
 ## Joining without SSH
 
-To join a machine without SSH, run `warren invite --node pi --out pi.invite`
+To join a machine without SSH, run `warren mesh invite --node pi --out pi.invite`
 on a member, download `warren` on the new machine as above, copy the file
-over and run `warren install --join-file pi.invite` there. The
+over and run `warren node install --join-file pi.invite` there. The
 [install guide](install.md) covers both ways, presets, trust and several
 meshes on one machine.

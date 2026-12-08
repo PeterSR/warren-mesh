@@ -7,7 +7,7 @@
 # It downloads warren for this machine and the release's checksums.txt, checks
 # the binary against the checksums, and puts it in ~/.local/bin. When cosign is
 # installed, it also checks that checksums.txt was signed by this repository's
-# release workflow. Arguments after `--` are passed to `warren install`, which
+# release workflow. Arguments after `--` are passed to `warren node install`, which
 # then fetches and checks the rest of the programs itself.
 #
 # WARREN_BIN_DIR    where to put warren (default ~/.local/bin)
@@ -112,11 +112,11 @@ main() {
 	esac
 
 	if [ "$#" -gt 0 ]; then
-		say "running: warren install $*"
+		say "running: warren node install $*"
 		# exec skips the EXIT trap, so clean up first.
 		rm -rf "$tmp"
 		trap - EXIT
-		exec "$bin_dir/warren" install "$@"
+		exec "$bin_dir/warren" node install "$@"
 	fi
 }
 

@@ -31,7 +31,7 @@ import (
 // gcInterval is how often the loop collects.
 const gcInterval = time.Hour
 
-// GCResult is what `warren gc` reports.
+// GCResult is what `warren node gc` reports.
 type GCResult struct {
 	Bundles   []string `json:"bundles"`
 	Artifacts []string `json:"artifacts"`
@@ -471,7 +471,7 @@ func readExtracted(dir string) (*bundle.Manifest, error) {
 	return bundle.ParseManifest(files)
 }
 
-// GC is `warren gc`: collect now.
+// GC is `warren node gc`: collect now.
 func (d *Daemon) GC() (GCResult, error) {
 	res, err := d.collectGarbage(true)
 	if res.Bundles == nil {

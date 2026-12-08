@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="360" viewBox="0 0 760 360" role="img" aria-labelledby="t d">
-  <title id="t">warren burrow</title>
+  <title id="t">warren node burrow</title>
   <desc id="d">laptop connects to server over SSH, uploads the binaries, preset and a one-time invite, and runs the installer. server's warren joins over the TCP link with the invite and proves its key. laptop then sees server as a member.</desc>
   <style>
     text { font-family: system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 14px; fill: #e6edf3; }

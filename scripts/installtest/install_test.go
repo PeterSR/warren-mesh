@@ -77,12 +77,12 @@ func entries(t *testing.T, dir string) []string {
 }
 
 // The script leaves no temp directory behind, also when it ends by
-// exec'ing warren install, which skips its EXIT trap.
+// exec'ing warren node install, which skips its EXIT trap.
 func TestInstallCleansUp(t *testing.T) {
-	for name, args := range map[string][]string{"no arguments": nil, "warren install": {"--node", "laptop"}} {
+	for name, args := range map[string][]string{"no arguments": nil, "warren node install": {"--node", "laptop"}} {
 		t.Run(name, func(t *testing.T) {
 			tmp, ran := install(t, args...)
-			if want := strings.TrimSpace("install " + strings.Join(args, " ")); args != nil && ran != want {
+			if want := strings.TrimSpace("node install " + strings.Join(args, " ")); args != nil && ran != want {
 				t.Fatalf("warren ran with %q, want %q", ran, want)
 			}
 			if left := entries(t, tmp); len(left) != 0 {

@@ -321,10 +321,10 @@ the pre-attempt generation, its phase, the pinned snapshot, and deadlines.
 1. The local trigger journals the candidate hash, principal and base before
    the supervisor records the intent. The supervisor gets a consistent
    database and journal copy and runs the hash-verified candidate's
-   `check-upgrade --db <copy>`. This command runs migrations and replay on
+   `node check-upgrade --db <copy>`. This command runs migrations and replay on
    isolated data. Pass `--journal` for the journal to check. The supervisor
    first asks the running binary which journal format it writes
-   (`warren journal-info`) and passes it as `--old-journal`, so a
+   (`warren node journal-info`) and passes it as `--old-journal`, so a
    candidate that would write a journal its predecessor cannot replay is
    refused before the attempt starts. A manual rollback check adds
    `--read-only`.
@@ -360,7 +360,7 @@ install so Warren reopens the same library at boot.
 
 ## Operator commands
 
-- `warren install --supervisor <name-or-path>` installs the local role or
+- `warren node install --supervisor <name-or-path>` installs the local role or
   switches to a different supervisor. It hands a temporary seed input to
   the plugin's `install --seed <file> --mesh <mesh>`. The plugin owns the
   boot entry. `--print` displays the entry. The CLI stores initial binaries
@@ -368,19 +368,19 @@ install so Warren reopens the same library at boot.
   ([install.md](install.md)).
 - Switching journals the old seed and candidate identities in a durable
   local record before running the old plugin's `uninstall --mesh <mesh>`.
-  Run `warren install` again to resume. Before touching the old supervisor
+  Run `warren node install` again to resume. Before touching the old supervisor
   it verifies the candidate and has it build its boot entry without
   installing. On failure it removes the partial candidate, or, when the
   candidate cannot uninstall itself, reinstalls the old seed and boot entry
   anyway and reports the failure. The switch
   completes after the candidate starts Warren and completes the
   seed-authenticated handshake.
-- `warren uninstall --mesh <mesh> [--force] [--no-backup]` removes the mesh
+- `warren node uninstall --mesh <mesh> [--force] [--no-backup]` removes the mesh
   from the host. It runs the installed plugin's `uninstall --mesh <mesh>`,
   which removes the boot entry and stops the programs and Warren (from the
   installed seed, so it needs no knowledge of the backend in the CLI), then
   removes the state, runtime and refs Warren owns ([install.md](install.md#uninstall)).
-- `warren db rollback [--to <snapshot-id>] [--previous]` defaults to the
+- `warren node db rollback [--to <snapshot-id>] [--previous]` defaults to the
   most recent retained snapshot and current binary. It refuses an open
   guard or attempt. The selected binary must replay the snapshot and
   journal in an isolated check. A successful request schedules restore and

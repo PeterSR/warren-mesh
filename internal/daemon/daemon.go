@@ -1,4 +1,4 @@
-// Package daemon is `warren run`: one node of one mesh. Its reconciler makes
+// Package daemon is `warren node run`: one node of one mesh. Its reconciler makes
 // the node's committed objects true (program directories, role sockets, the
 // supervisor's desired set), and its control API is how the local operator
 // reads and changes those objects. It starts no process itself: programs are
@@ -451,12 +451,12 @@ func (d *Daemon) Leave(ctx context.Context) error {
 
 // resumeLeave continues a departure found at start: the same signed Leave is
 // sent until a peer acknowledges it, then the wipe is finished. A node whose
-// key left without it knowing (a restored backup) waits for `warren leave`.
+// key left without it knowing (a restored backup) waits for `warren mesh leave`.
 func (d *Daemon) resumeLeave(ctx context.Context) {
 	if ok, _ := d.node.Engine().LeaveAcknowledged(); !ok {
 		if view := d.node.Engine().State().Members; view.Left(d.node.Self()) {
 			if _, err := d.node.Engine().PrepareLeave(); err != nil {
-				d.log.Warn("this node's key has left the mesh; run `warren leave` to wipe its state")
+				d.log.Warn("this node's key has left the mesh; run `warren mesh leave` to wipe its state")
 				return
 			}
 		}

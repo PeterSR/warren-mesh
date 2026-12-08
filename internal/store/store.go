@@ -712,7 +712,7 @@ func (s *Store) HLCFloor() hlc.Time {
 	return s.floor
 }
 
-// SetHLCFloor journals a new floor (a set, not a max: `warren clock reset`
+// SetHLCFloor journals a new floor (a set, not a max: `warren node clock reset`
 // journals a floor equal to wall time).
 func (s *Store) SetHLCFloor(t hlc.Time) error {
 	_, err := s.Commit(&Mutation{HLCFloor: &t})
