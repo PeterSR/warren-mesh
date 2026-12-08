@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // CloseWrite, Interrupt and Close racing on a loopback TCP pair, in every

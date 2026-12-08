@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 func TestListenRules(t *testing.T) {

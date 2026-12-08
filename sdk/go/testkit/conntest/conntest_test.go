@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/testfd"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testfd"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(Leaks(m)) }

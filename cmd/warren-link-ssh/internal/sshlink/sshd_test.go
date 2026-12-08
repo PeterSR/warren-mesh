@@ -20,7 +20,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/sdk/go/link/bootstrap"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // localSSHD is a throwaway OpenSSH server run as the current user on a

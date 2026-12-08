@@ -22,11 +22,11 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/preset"
 	"github.com/warren-mesh/warren-mesh/internal/testbin"
-	"github.com/warren-mesh/warren-mesh/internal/testproc"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testproc"
 	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // burrowRig is two test hosts, a and b, with an exec supervisor each and a

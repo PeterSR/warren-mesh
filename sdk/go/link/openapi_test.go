@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/openapitest"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/openapitest"
 )
 
 type failNet struct{ err error }

@@ -32,11 +32,11 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/artifact"
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/platform"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/process"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // The budgets. Each is zero because the contract says "no": raising one is a

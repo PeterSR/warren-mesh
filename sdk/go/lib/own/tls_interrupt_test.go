@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // A real TLS layer over a TCP socket: crypto/tls takes the write deadline over

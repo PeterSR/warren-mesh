@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/internal/conntest"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/conntest"
 )
 
 // The order suites of the owntest build run every interleaving of a few

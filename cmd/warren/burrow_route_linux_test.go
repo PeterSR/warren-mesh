@@ -16,7 +16,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
 	sdkclient "github.com/warren-mesh/warren-mesh/sdk/go/client"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // serveTestEcho is the test binary run as a Warren service: it answers every

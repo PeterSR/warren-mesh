@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // addLink installs a second link plugin on n whose self address is address.

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/handover"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // sockDir is a temporary directory short enough for socket paths: macOS

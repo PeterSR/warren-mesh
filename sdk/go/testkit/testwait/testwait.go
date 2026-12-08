@@ -11,6 +11,8 @@
 //
 // The package imports only the standard library, so any test in the module
 // may use it, the SDK's and the plugins' included.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package testwait
 
 import (

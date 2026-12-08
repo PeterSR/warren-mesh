@@ -22,11 +22,11 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/invite"
 	"github.com/warren-mesh/warren-mesh/internal/preset"
 	"github.com/warren-mesh/warren-mesh/internal/testbin"
-	"github.com/warren-mesh/warren-mesh/internal/testproc"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testproc"
 	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // Several meshes on one host. Four daemons run for two meshes: the host

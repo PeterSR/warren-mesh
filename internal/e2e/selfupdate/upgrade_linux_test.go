@@ -22,10 +22,10 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/store"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/process"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 func TestMain(m *testing.M) {

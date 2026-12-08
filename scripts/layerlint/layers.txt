@@ -12,12 +12,9 @@ sdk/go/lib/h2c lib
 internal/hlc lib
 internal/modules lib
 sdk/go/lib/httpx lib
-internal/openapitest lib
 sdk/go/lib/own lib
 sdk/go/lib/semver lib
 internal/termsafe lib
-internal/testfd lib
-internal/testproc lib
 sdk/go/lib/upgrade lib
 
 # framework: engines and mechanisms with no Warren nouns; imports lib only.
@@ -72,12 +69,15 @@ scripts/... cmd
 
 # test-only: test harnesses, fakes and end to end tests. Importable only from
 # test files and other test-only packages.
-internal/conntest test-only
+sdk/go/testkit/conntest test-only
+sdk/go/testkit/openapitest test-only
+sdk/go/testkit/testfd test-only
+sdk/go/testkit/testproc test-only
 internal/testbin test-only
 internal/apidocs test-only
-internal/testwait test-only
+sdk/go/testkit/testwait test-only
 internal/e2e/... test-only
-internal/warrentest/... test-only
+sdk/go/testkit/warrentest/... test-only
 scripts/installtest test-only
 cmd/warren-tailscale/internal/tailscale/fakets test-only
 cmd/warren-tailscale/internal/tslink/warrenfake test-only

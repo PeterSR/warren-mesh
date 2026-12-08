@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 func TestStreamAndQueryPinnedClaims(t *testing.T) {

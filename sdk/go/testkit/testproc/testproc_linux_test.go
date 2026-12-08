@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // TestKilledOwnerLeavesNoChildren runs a helper test binary that starts a

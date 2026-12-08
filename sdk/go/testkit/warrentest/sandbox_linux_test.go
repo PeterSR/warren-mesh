@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // The nested roots get 128 MiB: a -race root needs more than 64 MiB itself.

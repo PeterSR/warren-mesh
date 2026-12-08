@@ -23,7 +23,7 @@ var connScope = []string{"internal", "sdk/go", "cmd/warren"}
 // handover reads under its own deadline for the one thing that cannot go
 // through Step, httpx owns an http.Server's lifetime, and the test helpers
 // play far ends that must do what the rules forbid.
-var connExempt = []string{"sdk/go/lib/own", "sdk/go/lib/handover", "sdk/go/lib/httpx", "internal/conntest", "internal/testfd", "internal/testwait", "internal/testproc"}
+var connExempt = []string{"sdk/go/lib/own", "sdk/go/lib/handover", "sdk/go/lib/httpx", "sdk/go/testkit/conntest", "sdk/go/testkit/testfd", "sdk/go/testkit/testwait", "sdk/go/testkit/testproc"}
 
 func inConnectionScope(rel string) bool {
 	return inDirs(rel, connScope) && !inDirs(rel, connExempt)

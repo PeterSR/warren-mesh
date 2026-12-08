@@ -53,7 +53,7 @@ only with `WARREN_TEST_SYSTEMD=1`, which the container sets.
 A failing test is a bug: in the product or in the test. CI never retries one,
 and a flake is fixed, not rerun.
 
-- Wait on the exact condition the next step needs, with `internal/testwait`
+- Wait on the exact condition the next step needs, with `sdk/go/testkit/testwait`
   (`testwait.For`, `testwait.Recv`), not on a proxy for it (a channel is up,
   but is the peer's name known yet?) and not on a fixed time.
 - No `time.Sleep`, `time.After`, `time.NewTimer`, `time.Tick` or

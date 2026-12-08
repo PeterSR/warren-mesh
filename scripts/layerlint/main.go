@@ -74,7 +74,7 @@ var repoShape = Shape{
 	IsPlugin: func(p string) bool {
 		return strings.HasPrefix(p, "cmd/") && p != "cmd/warren" && !strings.HasPrefix(p, "cmd/warren/")
 	},
-	PluginTestMayUse: []string{"internal/testwait", "internal/warrentest"},
+	PluginTestMayUse: []string{"sdk/go/testkit/testproc", "sdk/go/testkit/testwait", "sdk/go/testkit/warrentest"},
 }
 
 // Package is the part of go list's answer the checker reads. Paths are

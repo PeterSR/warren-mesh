@@ -9,6 +9,8 @@
 // oneOf, and the minimum and maximum of lengths, items, properties and
 // numbers). It is test support and uses only the standard library and the
 // YAML module Warren already has.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package openapitest
 
 import (

@@ -18,7 +18,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/artifact"
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
 	"github.com/warren-mesh/warren-mesh/internal/object"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // Distributions end to end: three nodes, the creator on one, the update

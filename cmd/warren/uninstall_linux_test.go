@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // Uninstall is the inverse of install, through the same owners. The host has

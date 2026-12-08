@@ -62,7 +62,7 @@ func TestX(t *testing.T) {
 `)
 	write(t, root, "a/notest.go", "package a\n\nimport \"time\"\n\nfunc f() { time.Sleep(1) }\n")
 	write(t, root, "a/testdata/x_test.go", "package a\n\nimport \"time\"\n\nfunc f() { time.Sleep(1) }\n")
-	write(t, root, "internal/testwait/w_test.go", "package w\n\nimport \"time\"\n\nfunc f() { time.Sleep(1) }\n")
+	write(t, root, "sdk/go/testkit/testwait/w_test.go", "package w\n\nimport \"time\"\n\nfunc f() { time.Sleep(1) }\n")
 	write(t, root, "b/alias_test.go", "package b\n\nimport tm \"time\"\n\nfunc f() { tm.Sleep(1) }\n")
 	write(t, root, "b/shadow_test.go", "package b\n\nimport \"time\"\n\nvar _ = time.Second\n\nfunc g() {\n\ttime := struct{ Sleep func(int) }{}\n\ttime.Sleep(1)\n}\n")
 
@@ -878,7 +878,7 @@ func TestConnectionRulesScope(t *testing.T) {
 		{"sdk/go/lib/own/x.go", false},
 		{"sdk/go/lib/handover/x.go", false},
 		{"sdk/go/lib/httpx/x.go", false},
-		{"internal/conntest/x.go", false},
+		{"sdk/go/testkit/conntest/x.go", false},
 		{"internal/peer/x_test.go", false},
 		{"internal/ownership/x.go", true}, // a prefix of the name is not the directory
 	}

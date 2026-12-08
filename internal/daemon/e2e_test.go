@@ -19,17 +19,17 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/svc"
 	"github.com/warren-mesh/warren-mesh/internal/testbin"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
-	"github.com/warren-mesh/warren-mesh/internal/testproc"
 	"github.com/warren-mesh/warren-mesh/sdk/go/client"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testproc"
 )
 
 // The end to end scenarios of the daemon (lifecycle of programs

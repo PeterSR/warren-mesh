@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/internal/testproc"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testproc"
 )
 
 // selfPath is this test binary's path.

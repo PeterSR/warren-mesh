@@ -14,7 +14,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/cmd/warren-tailscale/internal/tailscale/fakets"
 	"github.com/warren-mesh/warren-mesh/cmd/warren-tailscale/internal/tslink"
 	"github.com/warren-mesh/warren-mesh/cmd/warren-tailscale/internal/tslink/warrenfake"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 var to = testwait.Timeout()

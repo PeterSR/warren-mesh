@@ -829,7 +829,7 @@ may use internal lib and framework packages, and nothing else from
 `internal/` beyond the frozen list in `scripts/layerlint/baseline.txt`;
 `sdk/go/exports_test.go` checks that no exported identifier exposes an internal
 type. A first-party plugin (`cmd/` other than `cmd/warren`) imports nothing
-from `internal/`; its tests may use `internal/testwait`.
+from `internal/`; its tests may use `sdk/go/testkit/testwait`.
 
 **The baseline** lists the violations that already existed. It may only
 shrink: a new violation fails, and so does a baseline line that no longer

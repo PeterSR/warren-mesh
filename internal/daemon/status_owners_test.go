@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // Every Status name prefix the grammar allows has an owner in a running

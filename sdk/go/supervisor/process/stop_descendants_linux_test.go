@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/internal/warrentest"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/warrentest"
 )
 
 // launchWithChild launches this test executable as a program in mode, which

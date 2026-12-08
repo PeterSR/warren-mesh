@@ -11,10 +11,12 @@
 // Leaks and Check fail a run that ends with a descriptor open or a
 // goroutine running that it did not start with.
 //
-// Like internal/testwait it imports only the standard library and other
+// Like sdk/go/testkit/testwait it imports only the standard library and other
 // test helpers, so any test in the module may use it. Its helpers never use
 // the testing.TB they were given from a goroutine of their own: results come
 // back on a channel and the test goroutine reports them.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package conntest
 
 import (
@@ -29,7 +31,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // Pair describes a connection kind for Conformance.

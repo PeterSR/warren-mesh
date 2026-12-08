@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/internal/openapitest"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/openapitest"
 )
 
 // The update plugins' protocol (warren-update/2) has one operation. The

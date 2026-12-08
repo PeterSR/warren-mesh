@@ -3,7 +3,7 @@ package client
 import (
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/internal/openapitest"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/openapitest"
 )
 
 // Listen serves the inbound stream protocol of in.sock.

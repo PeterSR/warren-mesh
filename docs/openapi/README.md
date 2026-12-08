@@ -100,7 +100,7 @@ not know.
 ## How it is kept true
 
 The code does the checking, and the tests check the code against the documents
-(`internal/openapitest` is the helper; outside Warren's own packages it uses
+(`sdk/go/testkit/openapitest` is the helper; outside Warren's own packages it uses
 only the standard library and the YAML module that Warren already depends
 on). `TestEveryDocumentIsChecked` fails when a document here has no route
 test. For each document:

@@ -17,7 +17,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 type addNode struct {

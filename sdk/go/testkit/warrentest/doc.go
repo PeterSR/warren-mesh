@@ -7,4 +7,6 @@
 // It imports only the standard library, lib packages and the other members
 // of the set test files of every package may use (scripts/layerlint
 // enforces it), so a plugin's tests can use it too.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package warrentest

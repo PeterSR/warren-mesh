@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/warren-mesh/warren-mesh/internal/testproc"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testproc"
 )
 
 // tempPrefix names the per-run TMPDIR directories.

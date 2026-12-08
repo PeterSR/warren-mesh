@@ -5,6 +5,8 @@
 // (device and inode, and the addresses of a socket that has no inode), so a number that was closed and reused for another
 // file is not mistaken for the same one. A test skips where neither
 // directory exists.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package testfd
 
 import (

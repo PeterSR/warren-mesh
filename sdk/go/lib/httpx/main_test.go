@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/internal/conntest"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/conntest"
 )
 
 // A test that leaves a descriptor open or a goroutine running fails the run.

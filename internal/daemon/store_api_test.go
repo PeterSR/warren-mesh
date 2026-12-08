@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
-	"github.com/warren-mesh/warren-mesh/internal/openapitest"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/openapitest"
 )
 
 func unixHTTP(path string) *http.Client {

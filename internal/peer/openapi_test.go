@@ -6,8 +6,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/linkapi"
 	"github.com/warren-mesh/warren-mesh/internal/member"
 	"github.com/warren-mesh/warren-mesh/internal/object"
-	"github.com/warren-mesh/warren-mesh/internal/openapitest"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/openapitest"
 )
 
 func TestObjectPeerOpenAPI(t *testing.T) {

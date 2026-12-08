@@ -9,3 +9,9 @@ internal/httpx sdk/go/lib/httpx
 internal/grammar sdk/go/lib/grammar
 internal/platform sdk/go/lib/platform
 internal/procobs sdk/go/internal/procobs
+internal/testwait sdk/go/testkit/testwait
+internal/testfd sdk/go/testkit/testfd
+internal/testproc sdk/go/testkit/testproc
+internal/conntest sdk/go/testkit/conntest
+internal/openapitest sdk/go/testkit/openapitest
+internal/warrentest sdk/go/testkit/warrentest

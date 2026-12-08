@@ -3,7 +3,7 @@
 // In *_test.go files it refuses time.Sleep, time.After, time.NewTimer,
 // time.Tick and time.Now().Add, because a wait that names a time is a flaky
 // test waiting to happen. Tests wait on the exact condition they need with
-// internal/testwait. The rare legitimate use (a fake program that must stay
+// sdk/go/testkit/testwait. The rare legitimate use (a fake program that must stay
 // alive, a delay a test measures, a check that something does not happen)
 // carries a line comment on the same line:
 //
@@ -65,7 +65,7 @@ const annotation = "testwait:ok"
 const tmpAnnotation = "tmp:ok"
 
 // skipDirs are directories whose Go files are never checked.
-var skipDirs = []string{"internal/testwait"}
+var skipDirs = []string{"sdk/go/testkit/testwait"}
 
 // banned are the time package functions that may not appear in tests
 // unannotated.
@@ -112,7 +112,7 @@ func main() {
 		fmt.Println(p)
 	}
 	if len(problems) > 0 {
-		fmt.Fprintf(os.Stderr, "testlint: %d problem(s). A time wait in a test: wait on the condition with internal/testwait, or add `// %s <reason>` on the line. A raw file system call in production code: use sdk/go/lib/fsutil, or add `// %s <reason>` on the line. A test goroutine that uses the test's t: send the result on a channel and assert in the test goroutine. A connection deadline, context.AfterFunc or embedded connection: see the Connections section of CONTRIBUTING.md, or add `// %s <reason>` on the line\n", len(problems), annotation, fsutilAnnotation, ownAnnotation)
+		fmt.Fprintf(os.Stderr, "testlint: %d problem(s). A time wait in a test: wait on the condition with sdk/go/testkit/testwait, or add `// %s <reason>` on the line. A raw file system call in production code: use sdk/go/lib/fsutil, or add `// %s <reason>` on the line. A test goroutine that uses the test's t: send the result on a channel and assert in the test goroutine. A connection deadline, context.AfterFunc or embedded connection: see the Connections section of CONTRIBUTING.md, or add `// %s <reason>` on the line\n", len(problems), annotation, fsutilAnnotation, ownAnnotation)
 		os.Exit(1)
 	}
 }

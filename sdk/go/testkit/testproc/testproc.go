@@ -16,6 +16,8 @@
 // Only processes of this user can be signalled, and only processes tied to a
 // directory with a dead owner, or to this test's own directory, are touched,
 // so tests running in parallel do not disturb each other.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package testproc
 
 import (

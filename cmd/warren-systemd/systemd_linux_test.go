@@ -17,7 +17,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 func TestMain(m *testing.M) {

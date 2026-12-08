@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/internal/openapitest"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/openapitest"
 )
 
 func TestSupervisorMatchesOpenAPI(t *testing.T) {

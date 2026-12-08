@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/peer"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // pollMesh is a node with one member whose directory answers come from

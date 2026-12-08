@@ -10,8 +10,8 @@ import (
 	"time"
 
 	core "github.com/warren-mesh/warren-mesh/internal/admission"
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/admission"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // A plugin built on the SDK gets its config at the handshake, sees the

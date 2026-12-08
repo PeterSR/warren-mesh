@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // A FIFO at the path must not block the check: an apply would hold its lock

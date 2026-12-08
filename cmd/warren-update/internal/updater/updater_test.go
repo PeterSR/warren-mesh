@@ -19,7 +19,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/sdk/go/client"
 	"github.com/warren-mesh/warren-mesh/sdk/go/store"
 
-	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // fakeStore serves store.sock: artifacts by hash, and records uploads.
