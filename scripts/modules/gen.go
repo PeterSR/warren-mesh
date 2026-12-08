@@ -47,7 +47,11 @@ func genBuilds(r modules.Registry) string {
 		}
 		fmt.Fprintf(&sb, "    main: %s\n", b.Main)
 		fmt.Fprintf(&sb, "    binary: %s\n", b.Name)
-		sb.WriteString("    env:\n      - CGO_ENABLED=0\n      - GOWORK=off\n")
+		// The same environment every other build of the binaries gets.
+		sb.WriteString("    env:\n")
+		for _, e := range modules.BuildEnv(modules.BuildOptions{}) {
+			fmt.Fprintf(&sb, "      - %s\n", e)
+		}
 		if b.GoToolchain == modules.ToolchainRelease {
 			// Pin the Go that builds it, so a goreleaser run on another
 			// Go fetches the release Go (a no-op where it is installed).

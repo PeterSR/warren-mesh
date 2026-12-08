@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/modules"
 	"github.com/warren-mesh/warren-mesh/sdk/go/meshtest"
@@ -31,6 +32,7 @@ func fakeTool(reg modules.Registry, goVersion string) (*tool, *[]string, *bytes.
 		buildInfo: func(string) (string, string, error) { return "go" + modules.ReleaseGo, "abc123", nil },
 		commit:    func() (string, bool) { return "abc123", true },
 		env:       []string{toolchain},
+		rename:    os.Rename,
 	}
 	return tl, &built, &out
 }
@@ -255,5 +257,143 @@ func TestRealToolSetsTheToolchain(t *testing.T) {
 	tl := newTool(modules.Repo, t.TempDir(), &bytes.Buffer{})
 	if !slices.Contains(tl.env, "GOTOOLCHAIN=go"+modules.ReleaseGo) {
 		t.Fatalf("env %v", tl.env)
+	}
+}
+
+// A file a user put in an earlier output is not deleted with it: the directory is
+// replaced only when it is exactly what its devbins.json lists.
+func TestReplacesOnlyAnExactEarlierOutput(t *testing.T) {
+	tl, _, _ := fakeTool(modules.Repo, "go"+modules.ReleaseGo)
+	dir := filepath.Join(t.TempDir(), "bin")
+	if err := tl.run([]string{"-o", dir}); err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(mine, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := tl.run([]string{"-o", dir}); err == nil {
+		t.Fatal("a directory with a foreign file was replaced")
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Fatalf("the user's file is gone: %v", err)
+	}
+	os.Remove(mine)
+	if err := os.Mkdir(filepath.Join(dir, "warren"+"-sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := tl.run([]string{"-o", dir}); err == nil {
+		t.Fatal("a directory with a foreign subdirectory was replaced")
+	}
+}
+
+// swap puts the new output in place: the old one is moved aside first (so that
+// there is never a moment without one), and put back if the new one cannot be
+// moved in.
+func TestSwap(t *testing.T) {
+	setup := func(t *testing.T) (parent, tmp, dir string) {
+		parent = t.TempDir()
+		tmp, dir = filepath.Join(parent, "new"), filepath.Join(parent, "bin")
+		for _, d := range []string{tmp, dir} {
+			if err := os.Mkdir(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		os.WriteFile(filepath.Join(tmp, "f"), []byte("new"), 0o644)
+		os.WriteFile(filepath.Join(dir, "f"), []byte("old"), 0o644)
+		return
+	}
+	read := func(dir string) string { b, _ := os.ReadFile(filepath.Join(dir, "f")); return string(b) }
+
+	t.Run("replaces, moving the old one aside before the new one in", func(t *testing.T) {
+		parent, tmp, dir := setup(t)
+		var steps []string
+		rename := func(from, to string) error {
+			// At the moment the new output is moved in, the old one is not at dir
+			// any more and not yet gone.
+			if to == dir {
+				_, err := os.Stat(dir)
+				steps = append(steps, "in:dirGone="+boolStr(os.IsNotExist(err)))
+			} else {
+				steps = append(steps, "aside")
+			}
+			return os.Rename(from, to)
+		}
+		if err := swap(rename, tmp, dir, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(steps, ","); got != "aside,in:dirGone=true" {
+			t.Fatalf("steps %s", got)
+		}
+		if read(dir) != "new" {
+			t.Fatalf("dir holds %q", read(dir))
+		}
+		assertNoWorkDirs(t, parent)
+	})
+	t.Run("puts the old output back when the new cannot be moved in", func(t *testing.T) {
+		parent, tmp, dir := setup(t)
+		rename := func(from, to string) error {
+			if from == tmp {
+				return errors.New("no")
+			}
+			return os.Rename(from, to)
+		}
+		if err := swap(rename, tmp, dir, true); err == nil {
+			t.Fatal("no error")
+		}
+		if read(dir) != "old" {
+			t.Fatalf("dir holds %q, want the old output back", read(dir))
+		}
+		assertNoWorkDirs(t, parent)
+	})
+	t.Run("moves in when there is nothing to replace", func(t *testing.T) {
+		parent := t.TempDir()
+		tmp, dir := filepath.Join(parent, "new"), filepath.Join(parent, "bin")
+		os.Mkdir(tmp, 0o755)
+		os.WriteFile(filepath.Join(tmp, "f"), []byte("new"), 0o644)
+		if err := swap(os.Rename, tmp, dir, false); err != nil || read(dir) != "new" {
+			t.Fatalf("%v %q", err, read(dir))
+		}
+	})
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+// The hidden work directories of an interrupted run are removed on the next run
+// once they are an hour old; a young one (a run in progress) and anything else
+// are left.
+func TestRemovesStaleWorkDirs(t *testing.T) {
+	tl, _, _ := fakeTool(modules.Repo, "go"+modules.ReleaseGo)
+	parent := t.TempDir()
+	old := time.Now().Add(-2 * time.Hour) // testwait:ok a file time in the past, not a wait
+	stale := []string{".bin.devbins-111", ".bin.old-222"}
+	keep := []string{".bin.devbins-young", ".other.devbins-333", ".bin.devbins-file", "bin.devbins-4"}
+	for _, n := range append(append([]string{}, stale...), keep...) {
+		if err := os.Mkdir(filepath.Join(parent, n), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range append(append([]string{}, stale...), ".other.devbins-333", "bin.devbins-4") {
+		if err := os.Chtimes(filepath.Join(parent, n), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tl.run([]string{"-o", filepath.Join(parent, "bin")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range stale {
+		if _, err := os.Stat(filepath.Join(parent, n)); err == nil {
+			t.Errorf("%s was not removed", n)
+		}
+	}
+	for _, n := range keep {
+		if _, err := os.Stat(filepath.Join(parent, n)); err != nil {
+			t.Errorf("%s was removed: %v", n, err)
+		}
 	}
 }

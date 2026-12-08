@@ -1,6 +1,7 @@
 package meshtest_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,13 +28,16 @@ func ExampleNew() {
 		if err := os.MkdirAll(xdg, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		// A bare name is looked up in the node's PATH, so this is the copy
-		// of your binary that Extra put there.
-		out, err := n.Run([]string{"XDG_RUNTIME_DIR=" + xdg}, filepath.Base(myBinary), "warren-service")
+		// A bare name is looked up in the node's PATH, artifacts first, so this
+		// is the copy of your binary that Extra put there. Only its standard
+		// output is the manifest, so use Command and Output, not Run.
+		cmd := n.Command(context.Background(), filepath.Base(myBinary), "warren-service")
+		cmd.Env = append(cmd.Env, "XDG_RUNTIME_DIR="+xdg)
+		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
-		if err := n.Apply(out); err != nil {
+		if err := n.Apply(string(out)); err != nil {
 			t.Fatal(err)
 		}
 	}

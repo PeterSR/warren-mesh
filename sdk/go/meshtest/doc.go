@@ -16,8 +16,9 @@
 // job cannot go green by skipping. Bins also fails, naming WARREN_TEST_BIN,
 // when the directory is not a complete devbins output.
 //
-// The package imports only the standard library and this SDK module, so a
-// project that uses it needs nothing more of Warren in its go.mod than sdk/go
+// The package imports only the standard library, this SDK module and
+// golang.org/x/sys (which the SDK already requires), so a project that uses it
+// needs nothing more of Warren in its go.mod than sdk/go
 // (which has no module tag yet, so a replace onto a checkout's sdk/go, see
 // docs/testing-with-warren.md).
 //
@@ -39,7 +40,8 @@
 // (the test's process id and start time, its PID namespace and the boot), and
 // the next New of any test binary of the same user in the same namespace and
 // boot sweeps the roots whose owner is gone the same way. Roots of other
-// namespaces and boots are left alone.
+// namespaces and boots cannot be judged from here and are left alone until
+// they are a day old, and then removed without a kill.
 //
 // What is still missing, for after the first release that carries it: an
 // sdk/go module tag and a binary set among the release assets, so that a pinned

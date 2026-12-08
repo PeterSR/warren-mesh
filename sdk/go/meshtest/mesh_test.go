@@ -93,17 +93,20 @@ func TestCommandResolvesOnTheNodePath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the programs are shell scripts")
 	}
-	hostDir, artifacts, later := t.TempDir(), t.TempDir(), t.TempDir()
+	hostDir, artifacts, later, inherited := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	executable(t, hostDir, "warren", "echo host")
 	executable(t, hostDir, "hostonly", "echo hostonly")
 	scratch := executable(t, artifacts, "warren", "echo scratch")
 	executable(t, artifacts, "extra", "echo extra")
 	executable(t, later, "warren", "echo later")
+	executable(t, inherited, "warren", "echo inherited")
+	executable(t, inherited, "fromtest", "echo fromtest")
+	other := executable(t, t.TempDir(), "otherprog", "echo other")
 	if err := os.WriteFile(filepath.Join(artifacts, "notexec"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", hostDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	n := &Node{name: "a", m: &Mesh{}, env: []string{"PATH=" + artifacts + string(os.PathListSeparator) + later, "HOME=/nowhere"}}
+	n := &Node{name: "a", m: &Mesh{}, env: []string{"PATH=" + artifacts + string(os.PathListSeparator) + inherited + string(os.PathListSeparator) + later, "HOME=/nowhere"}}
 
 	run := func(name string) (string, error) {
 		cmd := n.Command(context.Background(), name)
@@ -115,6 +118,12 @@ func TestCommandResolvesOnTheNodePath(t *testing.T) {
 	}
 	if out, err := run("extra"); err != nil || out != "extra" {
 		t.Errorf("extra: %q %v", out, err)
+	}
+	// The node's PATH goes on after the artifacts with the one the test had when
+	// New ran, so a name the artifacts lack falls through to it (a tool a Program
+	// needs from the host); the artifacts always win for a name they hold.
+	if out, err := run("fromtest"); err != nil || out != "fromtest" {
+		t.Errorf("a name on the inherited PATH: %q %v", out, err)
 	}
 	for _, name := range []string{"hostonly", "notexec", "nosuch"} {
 		out, err := run(name)
@@ -131,6 +140,14 @@ func TestCommandResolvesOnTheNodePath(t *testing.T) {
 	}
 	if out, err := n.Run([]string{"X=1"}, "extra"); err != nil || strings.TrimSpace(out) != "extra" {
 		t.Errorf("Run: %q %v", out, err)
+	}
+	// A PATH in extraEnv is honoured: for the lookup of the name, and for the
+	// program.
+	if out, err := n.Run([]string{"PATH=" + filepath.Dir(other)}, "otherprog"); err != nil || strings.TrimSpace(out) != "other" {
+		t.Errorf("Run with PATH in extraEnv: %q %v", out, err)
+	}
+	if out, err := n.Run([]string{"PATH=" + filepath.Dir(other)}, "extra"); err == nil || !strings.Contains(err.Error(), "node's PATH") {
+		t.Errorf("a name the replaced PATH lacks was found: %q %v", out, err)
 	}
 }
 

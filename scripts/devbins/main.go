@@ -10,11 +10,15 @@
 // before building anything if a binary that needs that Go would not get it.
 // They are built with cgo off, as the release builds are, and each built binary's
 // build information is checked afterwards: its Go must be the release Go, and
-// its vcs revision, when it has one, the checkout's. The directory is built
+// its vcs revision, when the build recorded one (a git worktree's does not,
+// because Go stamps no vcs information when .git is a file, so the check does
+// nothing there; the stamp still records the commit), the checkout's. The directory is built
 // beside the target and renamed into place, so a failed run leaves no partial
-// set; devbins.json in it lists what was built and from which commit, which
-// meshtest.Bins checks. A binary added to the registry as Released is
-// built without a change here.
+// set (an interrupted run can leave its hidden work directory, and the next run
+// removes those that are an hour old). devbins.json in it lists what was built
+// and from which commit, which meshtest.Bins checks, and a later run replaces the
+// directory only if it holds exactly the files that list names. A binary added to
+// the registry as Released is built without a change here.
 package main
 
 import (
@@ -30,6 +34,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/modules"
 )
@@ -77,6 +82,8 @@ type tool struct {
 	buildInfo func(path string) (goVersion, revision string, err error)
 	// commit is the checkout's HEAD and whether it has uncommitted changes.
 	commit func() (rev string, dirty bool)
+	// rename moves a directory; the swap of the output into place uses it.
+	rename func(from, to string) error
 	// env is what every child go command is given on top of the environment.
 	env []string
 }
@@ -85,7 +92,7 @@ type tool struct {
 var toolchain = "GOTOOLCHAIN=go" + modules.ReleaseGo
 
 func newTool(reg modules.Registry, root string, stdout io.Writer) *tool {
-	tl := &tool{reg: reg, root: root, stdout: stdout, goos: runtime.GOOS, goarch: runtime.GOARCH, env: []string{toolchain}}
+	tl := &tool{reg: reg, root: root, stdout: stdout, goos: runtime.GOOS, goarch: runtime.GOARCH, env: []string{toolchain}, rename: os.Rename}
 	tl.goVersion = func(dir string) string { return modules.GoVersion(context.Background(), dir, tl.env...) }
 	tl.build = func(b modules.Binary, dest string) error {
 		return modules.Build(context.Background(), root, b, "", dest, tl.env...)
@@ -161,6 +168,7 @@ func (tl *tool) run(args []string) error {
 	if err != nil {
 		return err
 	}
+	removeStaleWorkDirs(dir)
 	// The work directory is made fresh beside the target, with a name nobody
 	// else has, so nothing that is already there is touched.
 	tmp, err := os.MkdirTemp(filepath.Dir(dir), "."+filepath.Base(dir)+".devbins-")
@@ -199,7 +207,7 @@ func (tl *tool) run(args []string) error {
 	if err := os.WriteFile(filepath.Join(tmp, stampFile), append(raw, '\n'), 0o644); err != nil {
 		return err
 	}
-	if err := swap(tmp, dir, replace); err != nil {
+	if err := swap(tl.rename, tmp, dir, replace); err != nil {
 		return err
 	}
 	for _, n := range st.Binaries {
@@ -211,21 +219,21 @@ func (tl *tool) run(args []string) error {
 // swap renames the new directory into place. An old output is renamed aside
 // first and removed once the new one is in, so there is no moment without one,
 // and it is put back if the new one cannot be renamed in.
-func swap(tmp, dir string, replace bool) error {
+func swap(rename func(from, to string) error, tmp, dir string, replace bool) error {
 	if !replace {
-		return os.Rename(tmp, dir)
+		return rename(tmp, dir)
 	}
 	aside, err := os.MkdirTemp(filepath.Dir(dir), "."+filepath.Base(dir)+".old-")
 	if err != nil {
 		return err
 	}
 	old := filepath.Join(aside, "old")
-	if err := os.Rename(dir, old); err != nil {
+	if err := rename(dir, old); err != nil {
 		os.RemoveAll(aside)
 		return err
 	}
-	if err := os.Rename(tmp, dir); err != nil {
-		_ = os.Rename(old, dir) // best effort: put the old output back
+	if err := rename(tmp, dir); err != nil {
+		_ = rename(old, dir) // best effort: put the old output back
 		os.RemoveAll(aside)
 		return err
 	}
@@ -233,7 +241,9 @@ func swap(tmp, dir string, replace bool) error {
 }
 
 // checkTarget says whether dir exists and is to be replaced. It refuses a
-// directory that holds something other than an earlier devbins output.
+// directory that is not exactly an earlier devbins output: empty, or holding
+// the files its devbins.json lists and that file, and nothing else, so a file a
+// user dropped there is never deleted with it.
 func checkTarget(dir string) (replace bool, err error) {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
@@ -245,8 +255,40 @@ func checkTarget(dir string) (replace bool, err error) {
 	if len(entries) == 0 {
 		return true, nil
 	}
-	if _, err := os.Stat(filepath.Join(dir, stampFile)); err != nil {
-		return false, fmt.Errorf("%s is not empty and is not the output of an earlier devbins run (no %s); name a new directory", dir, stampFile)
+	foreign := fmt.Errorf("%s is not empty and is not exactly the output of an earlier devbins run (its %s must list every file in it); name a new directory", dir, stampFile)
+	raw, err := os.ReadFile(filepath.Join(dir, stampFile))
+	if err != nil {
+		return false, foreign
+	}
+	var st stamp
+	if json.Unmarshal(raw, &st) != nil {
+		return false, foreign
+	}
+	want := append([]string{stampFile}, st.Binaries...)
+	for _, e := range entries {
+		if !slices.Contains(want, e.Name()) || e.IsDir() {
+			return false, foreign
+		}
 	}
 	return true, nil
+}
+
+// removeStaleWorkDirs removes the hidden work directories of this tool that an
+// interrupted run left beside the target, once they are an hour old (a run that
+// is still going has a young one).
+func removeStaleWorkDirs(dir string) {
+	parent, base := filepath.Dir(dir), filepath.Base(dir)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		n := e.Name()
+		if !e.IsDir() || !(strings.HasPrefix(n, "."+base+".devbins-") || strings.HasPrefix(n, "."+base+".old-")) {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > time.Hour {
+			os.RemoveAll(filepath.Join(parent, n))
+		}
+	}
 }

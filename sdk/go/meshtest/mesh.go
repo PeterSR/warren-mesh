@@ -271,20 +271,28 @@ func (n *Node) Warren(args ...string) (string, error) {
 }
 
 // Command returns a command that runs name with the node's environment. A bare
-// name is looked up in the node's PATH, the artifacts directory first and never
-// the host's, and the command gets the absolute path found; when it is not
-// found, starting the command fails with an error that names the node's PATH.
-// A name with a separator is used as given. The caller sets Stdin, Stdout and
-// the rest, and starts and waits for it: a long-lived server, a streamed
-// output, or a command in the background all go through here. Run is the short
-// form.
+// name is looked up in the node's PATH: the artifacts directory first, then the
+// PATH the test had when New ran, so a program a node's Programs need from the
+// host is found, and a name the artifacts hold (warren, an Options.Extra
+// binary) is always the scratch copy. Pass the binary in Options.Extra to be
+// sure a name is the one under test. The command gets the absolute path found;
+// when the name is not found, starting it fails with an error that names the
+// node's PATH, even if the host's own PATH has it. A name with a separator is
+// used as given. The caller sets Stdin, Stdout and the rest, and starts and
+// waits for it: a long-lived server, a streamed output, or a command in the
+// background all go through here. Run is the short form.
 func (n *Node) Command(ctx context.Context, name string, args ...string) *exec.Cmd {
-	path, err := lookPath(n.pathEnv(), name)
+	return n.command(ctx, nil, name, args)
+}
+
+func (n *Node) command(ctx context.Context, extraEnv []string, name string, args []string) *exec.Cmd {
+	env := append(n.Env(), extraEnv...)
+	path, err := lookPath(envPath(env), name)
 	if err != nil {
 		path = name
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Env = n.Env()
+	cmd.Env = env
 	if err != nil {
 		cmd.Err = err // replaces whatever a lookup on the host's PATH found
 	}
@@ -292,26 +300,29 @@ func (n *Node) Command(ctx context.Context, name string, args ...string) *exec.C
 }
 
 // Run runs name (see Command) with the node's environment plus extraEnv, with an
-// empty standard input and for at most two minutes, and returns its combined
-// output.
+// empty standard input and for at most two minutes, and returns its output with
+// standard output and standard error mixed (use Command and Output to get the
+// standard output alone, which is what a manifest to Apply should be). A PATH in
+// extraEnv replaces the node's for the program and for the lookup of name.
 func (n *Node) Run(extraEnv []string, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := n.Command(ctx, name, args...)
-	cmd.Env = append(cmd.Env, extraEnv...)
+	cmd := n.command(ctx, extraEnv, name, args)
 	cmd.Stdin = strings.NewReader("")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 
-// pathEnv is the PATH of the node's environment.
-func (n *Node) pathEnv() string {
-	for _, kv := range n.env {
+// envPath is the PATH of an environment, the last one if it has several, as a
+// program that reads it takes it.
+func envPath(env []string) string {
+	path := ""
+	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-			return v
+			path = v
 		}
 	}
-	return ""
+	return path
 }
 
 // lookPath finds name in the directories of path, in order. A name with a

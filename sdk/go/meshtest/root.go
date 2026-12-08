@@ -34,6 +34,9 @@ const (
 	// stale is how old a root without a readable owner file must be before it is
 	// swept: a root being made has none for a moment.
 	stale = time.Hour
+	// foreign is how old a root of another PID namespace or boot must be before
+	// it is removed, without a look at its processes.
+	foreign = 24 * time.Hour
 )
 
 // parents are the directories scratch roots are made in, in the order they
@@ -108,48 +111,68 @@ func (o owner) alive() bool {
 }
 
 // newRoot sweeps the roots of dead tests and makes a scratch root for a mesh of
-// this name, with its owner file. It fails the test when the mesh name leaves
-// no room for sockets anywhere.
+// this name, with its owner file. It fails the test, saying why each candidate
+// directory was not used, when none can be.
 func newRoot(t testing.TB, mesh string) string {
 	t.Helper()
 	cands := parents()
 	for _, p := range cands {
 		sweep(p)
 	}
-	for _, p := range cands {
+	root, err := newRootIn(cands, mesh)
+	if err != nil {
+		t.Fatalf("meshtest: %v", err)
+	}
+	return root
+}
+
+// newRootIn makes a root under the first of the parents that is usable for a
+// mesh of this name. The error lists why each was not.
+func newRootIn(parents []string, mesh string) (string, error) {
+	var why []string
+	for _, p := range parents {
 		if !fits(p, mesh) {
+			fit := "no mesh name fits there, the directory is too deep"
+			if n := maxMesh(p); n >= 1 {
+				fit = fmt.Sprintf("a mesh name of at most %d bytes fits there", n)
+			}
+			why = append(why, fmt.Sprintf("%s: sockets of a mesh named %q would pass the %d byte socket path limit (%s)", p, mesh, maxSockPath, fit))
 			continue
 		}
 		root, err := createRoot(p)
 		if err != nil {
-			t.Logf("meshtest: %v", err)
+			why = append(why, fmt.Sprintf("%s: %v", p, err))
 			continue
 		}
-		return root
+		return root, nil
 	}
-	t.Fatalf("meshtest: the mesh name %q is too long for the socket paths of this host: sockets under %s would pass the %d byte limit; use a shorter Options.Mesh (at most %d bytes fits)",
-		mesh, cands[len(cands)-1], maxSockPath, maxMesh(cands[len(cands)-1]))
-	return ""
+	return "", fmt.Errorf("no directory for the scratch root of a mesh named %q:\n\t%s\nremove the directory or set TMPDIR, or use a shorter Options.Mesh", mesh, strings.Join(why, "\n\t"))
 }
 
-// prepareParent makes the parent directory of roots if need be and reports
-// whether it is the package's: private to this user and carrying the marker. A
-// directory that exists, holds something and has no marker is somebody
-// else's and is left alone.
-func prepareParent(p string) bool {
+// prepareParent makes the parent directory of roots if need be. It is the
+// package's when it is private to this user and carries the marker. A directory
+// that exists, holds something and has no marker is somebody else's and is
+// refused, with the reason.
+func prepareParent(p string) error {
 	_, err := os.Lstat(p)
 	existed := err == nil
-	if err := os.MkdirAll(p, 0o700); err != nil || !ownedByUs(p) {
-		return false
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		return fmt.Errorf("cannot be made: %v", err)
+	}
+	if !ownedByUs(p) {
+		return errors.New("is not a directory of this user's that others cannot write to (a link, or another owner, or group or world writable); remove it or set TMPDIR")
 	}
 	marker := filepath.Join(p, markerFile)
 	if _, err := os.Lstat(marker); err == nil {
-		return true
+		return nil
 	}
 	if entries, _ := os.ReadDir(p); existed && len(entries) > 0 {
-		return false
+		return fmt.Errorf("holds files and has no %s marker, so it is not known to be meshtest's: remove it or set TMPDIR", markerFile)
 	}
-	return os.WriteFile(marker, nil, 0o600) == nil
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		return fmt.Errorf("cannot be marked: %v", err)
+	}
+	return nil
 }
 
 // createRoot makes a scratch root under parent. The owner file is written
@@ -160,8 +183,8 @@ func createRoot(parent string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !prepareParent(parent) {
-		return "", fmt.Errorf("%s is not usable for scratch roots", parent)
+	if err := prepareParent(parent); err != nil {
+		return "", err
 	}
 	for try := 0; try < 100; try++ {
 		var b [rootName / 2]byte
@@ -188,8 +211,8 @@ func createRoot(parent string) (string, error) {
 
 // sweep removes the scratch roots under parent whose owner is gone: it kills
 // the processes that run from under the root, then removes the root. It judges
-// only roots made in this PID namespace and since this boot, and leaves the
-// rest alone. A root with no readable owner file is one being made, and goes
+// only roots made in this PID namespace and since this boot; the rest are left
+// alone until they are a day old, and then removed without a kill. A root with no readable owner file is one being made, and goes
 // only when it is an hour old.
 func sweep(parent string) {
 	me, err := currentOwner()
@@ -216,7 +239,16 @@ func sweep(parent string) {
 			}
 			continue
 		}
-		if o.pidNS != me.pidNS || o.bootID != me.bootID || o.alive() {
+		if o.pidNS != me.pidNS || o.bootID != me.bootID {
+			// Not ours to judge, but not forever: a root from an earlier boot, or
+			// from a PID namespace that has gone, is removed when it is old. Its
+			// processes are not looked for, since this host cannot see them.
+			if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > foreign {
+				os.RemoveAll(root)
+			}
+			continue
+		}
+		if o.alive() {
 			continue
 		}
 		removeRoot(root)

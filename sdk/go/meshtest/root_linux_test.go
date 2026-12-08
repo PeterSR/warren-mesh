@@ -19,8 +19,8 @@ import (
 func newParent(t *testing.T) string {
 	t.Helper()
 	parent := filepath.Join(t.TempDir(), "mt")
-	if !prepareParent(parent) {
-		t.Fatal("the parent is not accepted")
+	if err := prepareParent(parent); err != nil {
+		t.Fatal(err)
 	}
 	return parent
 }
@@ -167,6 +167,28 @@ func TestSweepLeavesOtherWorldsAlone(t *testing.T) {
 	if gone(nsGone) || gone(bootGone) {
 		t.Error("a process of another world was killed")
 	}
+
+	// Once such a root is a day old nobody will judge it: it is removed, still
+	// without a kill (this host cannot see what runs there).
+	old := time.Now().Add(-25 * time.Hour) // testwait:ok a file time in the past, not a wait
+	for _, r := range []string{otherNS, otherBoot} {
+		if err := os.Chtimes(r, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	young := makeRoot(t, parent, "young", owner{pid: 999999999, start: "1", pidNS: "pid:[2]", bootID: self.bootID}.String())
+	sweep(parent)
+	for _, r := range []string{otherNS, otherBoot} {
+		if _, err := os.Stat(r); err == nil {
+			t.Errorf("%s, a day old, was not removed", r)
+		}
+	}
+	if _, err := os.Stat(young); err != nil {
+		t.Errorf("a young root of another world was removed: %v", err)
+	}
+	if gone(nsGone) || gone(bootGone) {
+		t.Error("a process of another world was killed when its root was removed")
+	}
 }
 
 // A root with no owner file, an empty one or a garbled one is one being made:
@@ -231,8 +253,8 @@ func TestSweepTrustsOnlyPrivateMarkedDirectories(t *testing.T) {
 	if _, err := os.Stat(stranger); err != nil {
 		t.Errorf("a directory in an unmarked parent was swept: %v", err)
 	}
-	if prepareParent(bare) {
-		t.Error("an unmarked parent that holds something was accepted")
+	if err := prepareParent(bare); err == nil || !strings.Contains(err.Error(), markerFile) {
+		t.Errorf("an unmarked parent that holds something: err = %v, want a refusal naming the marker", err)
 	}
 
 	loose := filepath.Join(t.TempDir(), "mt")
@@ -240,8 +262,8 @@ func TestSweepTrustsOnlyPrivateMarkedDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Chmod(loose, 0o777)
-	if prepareParent(loose) {
-		t.Error("a world writable parent was accepted")
+	if err := prepareParent(loose); err == nil || !strings.Contains(err.Error(), "others cannot write") {
+		t.Errorf("a world writable parent: err = %v", err)
 	}
 }
 
@@ -409,5 +431,46 @@ func TestStartTime(t *testing.T) {
 	}
 	if _, ok := startTime(999999999); ok {
 		t.Fatal("a start time for a process that does not exist")
+	}
+}
+
+// When no parent can be used, the error says why each one cannot, and does not
+// blame the mesh name unless that is the reason. This is the probe of an
+// unmarked, non-empty /tmp/mt<uid>, under a directory of the test's own.
+func TestNewRootSaysWhyAParentWasNotUsed(t *testing.T) {
+	// A short base, so that the mesh name fits: under t.TempDir it would not.
+	base, err := os.MkdirTemp("/tmp", "wt") // tmp:ok a short path for unix sockets, the limit is 107 bytes
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	unmarked := filepath.Join(base, "mt1000")
+	if err := os.MkdirAll(filepath.Join(unmarked, "something"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newRootIn([]string{unmarked}, "m"); err == nil {
+		t.Fatal("an unmarked parent that holds something was used")
+	}
+	_, err = newRootIn([]string{unmarked}, "m")
+	for _, want := range []string{unmarked, markerFile, "set TMPDIR"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "too long") || strings.Contains(err.Error(), "socket path limit") {
+		t.Errorf("the mesh name is blamed for a parent that is not usable: %v", err)
+	}
+
+	// Each candidate gets its line: one that is too long for the mesh name, one
+	// that is not usable. A third that works is used.
+	long := filepath.Join(base, strings.Repeat("d", 60), "mt1000")
+	_, err = newRootIn([]string{long, unmarked}, "m")
+	if err == nil || !strings.Contains(err.Error(), "socket path limit") || !strings.Contains(err.Error(), markerFile) || !strings.Contains(err.Error(), long) {
+		t.Fatalf("both reasons expected: %v", err)
+	}
+	good := filepath.Join(base, "good")
+	root, err := newRootIn([]string{long, unmarked, good}, "m")
+	if err != nil || filepath.Dir(root) != good {
+		t.Fatalf("root %q, err %v", root, err)
 	}
 }

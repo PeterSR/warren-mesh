@@ -38,9 +38,11 @@ func BuildArgs(o BuildOptions, pkg, dest string) []string {
 	return append(a, "-o", dest, pkg)
 }
 
-// BuildEnv is the environment `go build` gets, added to the process's own.
+// BuildEnv is the environment `go build` gets, added to the process's own. The
+// goreleaser configuration that scripts/modules gen writes renders its env
+// lines from it.
 func BuildEnv(o BuildOptions) []string {
-	env := []string{"GOWORK=off", "CGO_ENABLED=0"}
+	env := []string{"CGO_ENABLED=0", "GOWORK=off"}
 	if o.GOOS != "" {
 		env = append(env, "GOOS="+o.GOOS)
 	}

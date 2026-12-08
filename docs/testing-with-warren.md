@@ -61,13 +61,16 @@ func TestRelayOnTwoNodes(t *testing.T) {
 		if err := os.MkdirAll(xdg, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		// A bare name is looked up in the node's PATH, so this is the copy
-		// of your binary that Extra put there.
-		out, err := n.Run([]string{"XDG_RUNTIME_DIR=" + xdg}, filepath.Base(myBinary), "warren-service")
+		// A bare name is looked up in the node's PATH, artifacts first, so this
+		// is the copy of your binary that Extra put there. Only its standard
+		// output is the manifest, so use Command and Output, not Run.
+		cmd := n.Command(context.Background(), filepath.Base(myBinary), "warren-service")
+		cmd.Env = append(cmd.Env, "XDG_RUNTIME_DIR="+xdg)
+		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
-		if err := n.Apply(out); err != nil {
+		if err := n.Apply(string(out)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,11 +91,18 @@ written, and none of its ports (7779, 7782) are bound.
 
 `Node.Warren(args...)` runs the CLI with the node's environment and
 `Node.Run(extraEnv, name, args...)` runs any program in it, for at most two
-minutes. A bare name is looked up in the node's PATH, with the artifacts
-directory first, so `warren` is the copy from the set and your `Extra` binary
-is found by its name, never the host's. `Node.Command(ctx, name, args...)`
-returns the `exec.Cmd`, with the same lookup and the node's environment, for
-a server that stays up, a streamed output or a command in the background. `Apply`,
+minutes, and returns standard output and standard error mixed. A bare name is
+looked up in the node's PATH, which is the artifacts directory followed by the
+PATH your test had when `New` ran (so a tool a Program needs from the host is
+found). A name the artifacts hold is therefore always the scratch copy:
+`warren`, and your `Extra` binary, which is how to be sure a name is the
+program under test. A name they lack falls through to the host's PATH, and a name
+found nowhere fails with an error that names the node's PATH. A `PATH` in
+`extraEnv` replaces it, for the program and for the lookup.
+`Node.Command(ctx, name, args...)` returns the `exec.Cmd`, with the same lookup
+and the node's environment, for a server that stays up, a streamed output, the
+standard output alone (what a manifest to `Apply` should be: a warning on
+standard error would otherwise be part of it) or a command in the background. `Apply`,
 `StatusJSON`, `WaitProgram` and `Logs` cover the common steps. A wait that
 fails takes the `t` of the test that calls it, so a subtest can wait on a mesh
 its parent made. Waits honour `WARREN_TEST_TIMEOUT_SCALE`, and for your own
@@ -109,7 +119,9 @@ root records its owner (the test's process id and start time) and the next
 `New` by the same user sweeps the roots whose owner is gone: it kills the
 processes that run from under them and removes them. It judges only roots made
 in its own PID namespace and since the last boot, so a test in a container that
-shares the temporary directory is never taken for dead. Roots are under
+shares the temporary directory is never taken for dead; such roots are removed,
+without a kill, once they are a day old. When no directory can hold a root, the
+error lists why each candidate was refused. Roots are under
 `$TMPDIR/mt<uid>`, or `/tmp/mt<uid>` when the name does not fit there.
 
 A mesh of two nodes takes about 330 MB under its root, because every node has
