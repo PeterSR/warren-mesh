@@ -75,6 +75,7 @@ var Repo = Registry{
 		{Dir: "plugins/warren-link-ssh", Kind: KindPlugin},
 		{Dir: "plugins/warren-link-tcp", Kind: KindPlugin},
 		{Dir: "plugins/warren-systemd", Kind: KindPlugin},
+		{Dir: "plugins/warren-tailscale", Kind: KindPlugin},
 	},
 	Binaries: []Binary{
 		{Name: "warren", Module: ".", Main: "./cmd/warren", Platforms: Platforms, Released: true,
@@ -83,7 +84,7 @@ var Repo = Registry{
 		{Name: "warren-systemd", Module: "plugins/warren-systemd", Main: ".", Platforms: linuxOnly, Released: true},
 		{Name: "warren-link-tcp", Module: "plugins/warren-link-tcp", Main: ".", Platforms: Platforms, Released: true, Template: "warren-link-tcp.warren.yaml"},
 		{Name: "warren-link-ssh", Module: "plugins/warren-link-ssh", Main: ".", Platforms: Platforms, Released: true, Template: "warren-link-ssh.warren.yaml"},
-		{Name: "warren-tailscale", Module: ".", Main: "./plugins/warren-tailscale", Platforms: Platforms, Released: true, Template: "plugins/warren-tailscale/warren-tailscale.warren.yaml"},
+		{Name: "warren-tailscale", Module: "plugins/warren-tailscale", Main: ".", Platforms: Platforms, Released: true, Template: "warren-tailscale.warren.yaml"},
 		{Name: "warren-update", Module: ".", Main: "./plugins/warren-update", Platforms: Platforms, Released: true, Template: "plugins/warren-update/warren-update.warren.yaml"},
 		{Name: "warren-bench", Module: ".", Main: "./plugins/warren-bench", Platforms: Platforms, Template: "plugins/warren-bench/warren-bench.warren.yaml"},
 	},

@@ -82,7 +82,8 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-tailscale
-    main: ./plugins/warren-tailscale
+    dir: plugins/warren-tailscale
+    main: .
     binary: warren-tailscale
     env:
       - CGO_ENABLED=0
