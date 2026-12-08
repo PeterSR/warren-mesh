@@ -1,8 +1,10 @@
 package wgrun
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -10,12 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wgbind"
 	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wgdevice"
 	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wglink"
 	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wgnet"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 	"github.com/warren-mesh/warren-mesh/sdk/go/store"
 )
@@ -129,13 +133,15 @@ func Run(ctx context.Context, d Deps) int {
 	sc := store.NewSocket(d.StoreSock)
 	defer sc.Close()
 	w := newWaiter(sc, d.Clock, *d.Timers, log, d.Trace)
+	w.vet = func(s store.Self) error { return wglink.CheckProgram(s.Program) }
 	st, okm, err := w.await(ctx)
 	if err != nil {
+		var pe programError
+		if errors.As(err, &pe) {
+			log.Error(err.Error())
+			return wglink.ExitConfig
+		}
 		return 0
-	}
-	if err := wglink.CheckProgram(st.Program); err != nil {
-		log.Error(err.Error())
-		return wglink.ExitConfig
 	}
 	self, priv, err := wglink.NewSelf(st.Mesh, st.Node, okm)
 	clear(okm)
@@ -241,6 +247,7 @@ type runner struct {
 	check  wglink.AddrCheck
 	alarm  *Alarm
 	sloop  *storeLoop
+	wg     sync.WaitGroup // every goroutine the run starts
 
 	view     View
 	haveView bool
@@ -262,10 +269,30 @@ type runner struct {
 	badOnce Once
 }
 
+// spawn runs f on a goroutine that run waits for before it returns.
+func (r *runner) spawn(f func()) {
+	r.wg.Add(1)
+	joined.Go(&r.wg, f)
+}
+
 func (r *runner) run(parent context.Context) int {
 	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
 	r.ctx = ctx
+	var ln net.Listener
+	// Whatever way the run ends, nothing it started is left running when it
+	// returns: cancel, close the listener, join, then let the channels go.
+	defer func() {
+		cancel()
+		if ln != nil {
+			_ = ln.Close()
+		}
+		r.wg.Wait()
+		r.nw.Wait()
+		r.res.Wait()
+		for _, k := range r.keysKnown() {
+			r.nw.Chans.Interrupt(k)
+		}
+	}()
 	d, log := r.d, r.d.Log
 	r.dialFail = make(chan string, 64)
 	r.pubRes = make(chan pubResult, 1)
@@ -288,19 +315,18 @@ func (r *runner) run(parent context.Context) int {
 	r.selfRt = link.Self{Name: host}
 	r.client = &link.Client{Socket: d.LinkSock, Self: r.selfRt, Net: r.nw, Log: log}
 	clientDone := make(chan error, 1)
-	go func() { clientDone <- r.client.Run(ctx) }()
+	r.spawn(func() { clientDone <- r.client.Run(ctx) })
 	r.client.Update(r.selfRt, []link.Route{})
 	ln, err := r.nw.Listen(r.dev.Addr)
 	if err != nil {
 		log.Error(err.Error())
 		return 1
 	}
-	defer ln.Close()
-	go r.nw.Serve(ctx, ln, r.client)
+	r.spawn(func() { r.nw.Serve(ctx, ln, r.client) })
 	r.nw.Peers.Replace(nil)
 	events := make(chan storeEvent)
 	r.sloop = &storeLoop{w: r.w, mesh: r.mesh, key: r.self.Key, events: events}
-	go r.sloop.run(ctx)
+	r.spawn(func() { r.sloop.run(ctx) })
 
 	code := 0
 	r.process(d.Clock.Now())
@@ -331,13 +357,6 @@ loop:
 			break loop
 		}
 		r.process(d.Clock.Now())
-	}
-	cancel()
-	<-clientDone
-	_ = ln.Close()
-	r.res.Wait()
-	for _, k := range r.keysKnown() {
-		r.nw.Chans.Interrupt(k)
 	}
 	return code
 }
@@ -434,7 +453,10 @@ func (r *runner) refreshIfaces(now time.Time) {
 		r.d.Log.Error("cannot build the advert", "err", err)
 		return
 	}
-	r.want = body
+	if !bytes.Equal(r.want, body) {
+		r.want = body
+		r.d.Trace("want")
+	}
 }
 
 func (r *runner) poll(now time.Time) {
@@ -455,7 +477,9 @@ func (r *runner) plan(now time.Time) {
 		}
 	}
 	r.apply(r.mgr.Apply(now, peers))
-	r.res.Want(r.ctx, names)
+	if r.ctx.Err() == nil {
+		r.res.Want(r.ctx, names)
+	}
 	if n := r.res.Over(); n > 0 && r.once.Allow(now, "names over the cap") {
 		r.d.Log.Warn(fmt.Sprintf("%d names over the resolver cap are not looked up", n))
 	}
@@ -477,7 +501,7 @@ func (r *runner) apply(a wgdevice.Actions) {
 		r.d.Trace("peer-removed")
 	}
 	for _, k := range a.Trigger {
-		go r.nw.Poke(r.ctx, k, 5*time.Second)
+		r.spawn(func() { r.nw.Poke(r.ctx, k, 5*time.Second) })
 	}
 	for _, k := range a.Flapping {
 		if r.once.Allow(r.d.Clock.Now(), "flap "+k) {
@@ -508,13 +532,13 @@ func (r *runner) publish(now time.Time) {
 	case do:
 		r.inFlight, r.lastPub = true, now
 		body := json.RawMessage(r.want)
-		go func() {
+		r.spawn(func() {
 			_, err := r.sc.PutStatus(r.ctx, wglink.AdvertName, body)
 			select {
 			case r.pubRes <- pubResult{body, err}:
 			case <-r.ctx.Done():
 			}
-		}()
+		})
 	case wait > 0:
 		r.pubAt = now.Add(wait)
 	case p.CanPublish && p.HaveView && !p.InFlight && p.Want != nil:

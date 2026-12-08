@@ -59,7 +59,14 @@ type waiter struct {
 	log   *slog.Logger
 	trace func(string)
 	warn  Once
+	vet   func(store.Self) error // checked before the key is derived; an error ends the wait
 }
+
+// programError is a vet failure: the plugin must exit, not wait.
+type programError struct{ err error }
+
+func (e programError) Error() string { return e.err.Error() }
+func (e programError) Unwrap() error { return e.err }
 
 func newWaiter(cl *store.Client, clock Clock, t Timers, log *slog.Logger, trace func(string)) *waiter {
 	return &waiter{cl: cl, clock: clock, t: t, log: log, trace: trace, warn: Once{Every: time.Minute}}
@@ -75,6 +82,11 @@ func (w *waiter) await(ctx context.Context) (store.Self, []byte, error) {
 	for {
 		self, err := w.cl.Self(ctx)
 		var key []byte
+		if err == nil && w.vet != nil {
+			if verr := w.vet(self); verr != nil {
+				return self, nil, programError{verr}
+			}
+		}
 		if err == nil {
 			key, err = w.cl.DeriveKey(ctx, Purpose)
 		}
@@ -152,6 +164,7 @@ func (s *storeLoop) send(ctx context.Context, ev storeEvent) bool {
 }
 
 func (s *storeLoop) run(ctx context.Context) {
+	defer s.w.trace("store-loop-ended")
 	filter := store.Filter{Kind: "Status", Names: []string{wglink.AdvertName}}
 	bo := Backoff{Min: s.w.t.WaitMin, Max: s.w.t.WaitMax}
 	since := ""

@@ -13,12 +13,15 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wglink"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/store"
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/warrenfake"
@@ -96,6 +99,18 @@ type node struct {
 	h      Handle
 	cancel context.CancelFunc
 	done   chan int
+
+	ifaces func() ([]wglink.Iface, error)
+	lookup wglink.LookupFunc
+	clock  Clock
+	stall  bool // the store loop lingers as it ends, to show Run waits for it
+}
+
+func (n *node) trace(kind string) {
+	n.tr.hit(kind)
+	if n.stall && kind == "store-loop-ended" {
+		time.Sleep(300 * time.Millisecond) // testwait:ok a deliberately slow end, the thing under test
+	}
 }
 
 func newNode(t *testing.T, name string) *node {
@@ -136,8 +151,8 @@ func (n *node) start(wait bool) {
 	n.ready = ready
 	done := n.done
 	deps := Deps{Dir: n.dir, ConfigJSON: n.config(), Timers: n.timers,
-		Log: slog.New(slog.NewTextHandler(n.log, nil)), Hostname: "host-" + n.name + ".example", Trace: n.tr.hit,
-		Ready: func(h Handle) { ready <- h }}
+		Log: slog.New(slog.NewTextHandler(n.log, nil)), Hostname: "host-" + n.name + ".example", Trace: n.trace,
+		Ready: func(h Handle) { ready <- h }, Ifaces: n.ifaces, Lookup: n.lookup, Clock: n.clock}
 	go func() { done <- Run(ctx, deps) }()
 	n.t.Cleanup(func() {
 		cancel()
@@ -170,6 +185,15 @@ func (n *node) exit() int {
 	code, _ := testwait.Recv(n.t, n.done, n.name+" to exit")
 	n.done <- code
 	return code
+}
+
+func (n *node) ipc() string {
+	n.t.Helper()
+	st, err := n.h.IpcGet()
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return st
 }
 
 func (n *node) key() string { return n.h.Key() }
@@ -350,9 +374,35 @@ func TestRestartPublishesNothingAndComesBack(t *testing.T) {
 	if len(a.fake.Puts()) != 1 {
 		t.Fatalf("puts %d", len(a.fake.Puts()))
 	}
+	// wireguard-go whitens the timestamp of an initiation to 2^24 ns (about
+	// 16.8 ms), and B drops an initiation whose stamp is not after the last it
+	// took from A. The restarted device's first initiation is therefore
+	// accepted only once the whitened clock is past the whitened time of the
+	// last handshake (an initiation is never later than the handshake it
+	// made). Wait for that exact condition, so the restart never needs the 5 s
+	// retransmit.
+	const whiten = 1<<24 - 1
+	var last int64
+	for _, l := range strings.Split(a.ipc(), "\n") {
+		if v, ok := strings.CutPrefix(l, "last_handshake_time_sec="); ok {
+			sec, _ := strconv.ParseInt(v, 10, 64)
+			last += sec * 1e9
+		}
+		if v, ok := strings.CutPrefix(l, "last_handshake_time_nsec="); ok {
+			ns, _ := strconv.ParseInt(v, 10, 64)
+			last += ns
+		}
+	}
+	if last == 0 {
+		t.Fatal("A has no handshake time")
+	}
+	testwait.For(t, "the whitened clock to pass the last handshake", func() bool {
+		return time.Now().UnixNano()&^whiten > last&^whiten
+	})
 	if code := a.stop(); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
+	began := time.Now()
 	a.start(true)
 	if a.key() != key || a.port != port {
 		t.Fatal("a restart changed the key or port")
@@ -367,6 +417,9 @@ func TestRestartPublishesNothingAndComesBack(t *testing.T) {
 	echoIncoming(t, b)
 	if err := roundTrip(c, "again"); err != nil {
 		t.Fatal(err)
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("the restart took %v: it waited for wireguard-go's 5 s retransmit", took)
 	}
 }
 
@@ -416,36 +469,88 @@ func TestWaitsForTheSocketAndMembership(t *testing.T) {
 	a.waitPuts(1)
 }
 
-func TestRoamingThroughAForwarder(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("127.0.0.2 is loopback on Linux only")
-	}
-	a, b := pair(t)
-	fwd, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2)})
-	if err != nil {
-		t.Skipf("no 127.0.0.2: %v", err)
-	}
-	t.Cleanup(func() { fwd.Close() })
-	fwdAddr := fwd.LocalAddr().(*net.UDPAddr).AddrPort()
-	aAddr := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(a.port))
-	go func() {
-		var bFrom netip.AddrPort
-		buf := make([]byte, 65535)
-		for {
-			n, from, err := fwd.ReadFromUDPAddrPort(buf)
-			if err != nil {
-				return
-			}
-			if from.Addr().Unmap() == aAddr.Addr() && from.Port() == aAddr.Port() {
-				if bFrom.IsValid() {
-					_, _ = fwd.WriteToUDPAddrPort(buf[:n], bFrom)
-				}
-				continue
-			}
-			bFrom = from
-			_, _ = fwd.WriteToUDPAddrPort(buf[:n], aAddr)
+// twoFace is a UDP relay that is the only path between two plugins, both
+// ways, from the start: a sends to face a1 to reach b, b sends to face b to
+// reach a. The faces are bound before either plugin runs, so they can be
+// advertised, and the plugins' real ports (they listen on port 0) are given
+// once they are up. moveAFace makes what b sends from then on reach a from a
+// second face, which is the roam.
+type twoFace struct {
+	a1, a2, b *net.UDPConn
+	outA      atomic.Pointer[net.UDPConn]
+	toA, toB  atomic.Pointer[netip.AddrPort]
+	wg        sync.WaitGroup
+}
+
+func newTwoFace(t *testing.T) *twoFace {
+	t.Helper()
+	f := &twoFace{}
+	var cs [3]*net.UDPConn
+	for i := range cs {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
+		cs[i] = c
+	}
+	f.a1, f.a2, f.b = cs[0], cs[1], cs[2]
+	f.outA.Store(f.a1)
+	f.wg.Add(3)
+	go f.pump(f.a1, func() *net.UDPConn { return f.b }, &f.toB)
+	go f.pump(f.a2, func() *net.UDPConn { return f.b }, &f.toB)
+	go f.pump(f.b, f.outA.Load, &f.toA)
+	t.Cleanup(func() {
+		for _, c := range cs {
+			c.Close()
+		}
+		f.wg.Wait()
+	})
+	return f
+}
+
+func (f *twoFace) pump(in *net.UDPConn, out func() *net.UDPConn, to *atomic.Pointer[netip.AddrPort]) {
+	defer f.wg.Done()
+	buf := make([]byte, 65535)
+	for {
+		n, _, err := in.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			return
+		}
+		if dst := to.Load(); dst != nil {
+			_, _ = out().WriteToUDPAddrPort(buf[:n], *dst)
+		}
+	}
+}
+
+func face(c *net.UDPConn) netip.AddrPort { return c.LocalAddr().(*net.UDPAddr).AddrPort() }
+
+func (f *twoFace) setReal(portA, portB uint16) {
+	lo := netip.MustParseAddr("127.0.0.1")
+	a, b := netip.AddrPortFrom(lo, portA), netip.AddrPortFrom(lo, portB)
+	f.toA.Store(&a)
+	f.toB.Store(&b)
+}
+
+func (f *twoFace) moveAFace() netip.AddrPort {
+	f.outA.Store(f.a2)
+	return face(f.a2)
+}
+
+// The forwarder is the only path both ways from the start, so no packet can
+// reach either plugin from the other's real address and nothing can undo a
+// roam. B's advert lists only the forwarder's first a face. After one
+// round trip A has learned that face; the forwarder then moves b's traffic to
+// a second face, one echo makes A roam there, and the plan puts it first,
+// with no new advert.
+func TestRoamingThroughAForwarder(t *testing.T) {
+	a, b := newNode(t, "a"), newNode(t, "b")
+	f := newTwoFace(t)
+	a.cfg = map[string]any{"listenPort": 0, "endpoints": []string{face(f.b).String()}}
+	b.cfg = map[string]any{"listenPort": 0, "endpoints": []string{face(f.a1).String()}}
+	a.start(true)
+	b.start(true)
+	f.setReal(a.h.Port(), b.h.Port())
+	connect(t, a, b)
 
 	c := dial(t, a, b.key())
 	in, _ := testwait.Recv(t, b.fake.Incoming(), "b incoming channel")
@@ -469,41 +574,19 @@ func TestRoamingThroughAForwarder(t *testing.T) {
 		}
 		return ""
 	}
-	if got := endpointOfB(); got != fmt.Sprintf("127.0.0.1:%d", b.port) {
-		t.Fatalf("before: A's endpoint for B is %s", got)
-	}
-	// B now sends to A through the forwarder (a test-only endpoint set by
-	// hand), and speaks first: any packet B gets from A would put its
-	// endpoint back on A's own address, as roaming does. A's advert is not
-	// republished and nothing else changes. If a packet from A slips in
-	// between, the step is repeated.
+	first := face(f.a1).String()
+	testwait.For(t, "A to hold the forwarder's first face for B", func() bool { return endpointOfB() == first })
+
 	puts := len(b.fake.Puts()) + len(a.fake.Puts())
-	var stepErr error
-	testwait.For(t, "A to see B at the forwarder's address", func() bool {
-		if stepErr = b.h.IpcSet(fmt.Sprintf("public_key=%s\nendpoint=%s\n", a.key(), fwdAddr)); stepErr != nil {
-			return true
-		}
-		if _, stepErr = in.Conn.Write([]byte{'r'}); stepErr != nil {
-			return true
-		}
-		one := make([]byte, 1)
-		if _, stepErr = io.ReadFull(c, one); stepErr != nil || one[0] != 'r' {
-			return true
-		}
-		return endpointOfB() == fwdAddr.String()
-	})
-	if stepErr != nil {
-		t.Fatal(stepErr)
-	}
-	// The channel carries on, now through the forwarder both ways.
-	if err := roundTrip(c, "after"); err != nil {
+	second := f.moveAFace()
+	if err := roundTrip(c, "after the move"); err != nil {
 		t.Fatal(err)
 	}
-	// The plan learns it: A tries the forwarder's address first from now on.
+	testwait.For(t, "A to roam to the second face", func() bool { return endpointOfB() == second.String() })
 	bk := b.key()
 	testwait.For(t, "the learned endpoint first in A's set", func() bool {
 		cs := a.h.Bind().Candidates(bk)
-		return len(cs) > 0 && cs[0] == fwdAddr
+		return len(cs) > 0 && cs[0] == second
 	})
 	if got := len(b.fake.Puts()) + len(a.fake.Puts()); got != puts {
 		t.Errorf("an advert was published for a roam: %d -> %d puts", puts, got)
@@ -748,8 +831,188 @@ func TestBadConfigAndWrongProgramExit2(t *testing.T) {
 	}
 	b := newNode(t, "b")
 	b.fake.SetSelf(warrenfake.Self{Program: "other"})
+	// A copy installed under another name has no key access: the program
+	// check must come before the derive, or it would wait for ever.
+	b.fake.Refuse(warrenfake.OpDerive)
 	b.start(false)
 	if code := b.exit(); code != 2 {
 		t.Errorf("wrong program: exit %d", code)
 	}
+}
+
+// A wanted name that cannot be resolved is looked up again once its hold is
+// over, and the answer reaches the device. Time is fake and every plugin timer
+// is an hour, so only the resolver's own wiring can make this happen: the
+// alarm must be armed for its next due time, and a finished lookup must plan
+// again. Nothing here sleeps or repeats a step.
+func TestResolverWiringRetriesAFailedLookupAndAppliesTheAnswer(t *testing.T) {
+	a := newNode(t, "a")
+	clk := newFakeClockAt(time.Now())
+	start := clk.Now()
+	a.clock = clk
+	tm := testTimers()
+	hour := time.Hour
+	tm.PendingPoll, tm.SteadyPoll, tm.PublishMin, tm.ReportEvery = hour, hour, hour, hour
+	a.timers = tm
+	lookups := make(chan string, 8)
+	var calls atomic.Int32
+	a.lookup = func(_ context.Context, host string) ([]netip.Addr, error) {
+		lookups <- host
+		if calls.Add(1) == 1 {
+			return nil, errors.New("no such host")
+		}
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	a.start(true)
+	bKey := strings.Repeat("ab", 32)
+	body, err := wglink.EncodeBody(bKey, "host-b", []wglink.Candidate{{Addr: "b.test:4242", Kind: wglink.KindConfig}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bID := "ed25519:" + strings.Repeat("b", 8)
+	if _, err := a.fake.AddObject(bID, store.Object{APIVersion: "warren/v1", Kind: "Status",
+		Metadata: store.Metadata{Name: wglink.AdvertName, Scope: bID}, Body: body}); err != nil {
+		t.Fatal(err)
+	}
+	if host, _ := testwait.Recv(t, lookups, "the first lookup"); host != "b.test" {
+		t.Fatalf("looked up %q", host)
+	}
+	testwait.For(t, "the alarm to be armed for the failed name's next try", func() bool {
+		return clk.armedAt(start.Add(wglink.FailureTTL))
+	})
+	clk.Advance(wglink.FailureTTL)
+	testwait.Recv(t, lookups, "the second lookup")
+	want := netip.MustParseAddrPort("127.0.0.1:4242")
+	testwait.For(t, "the answer to reach the device's candidates", func() bool {
+		return slices.Contains(a.h.Bind().Candidates(bKey), want)
+	})
+}
+
+// Losing the right to publish while running, then learning the node is
+// leaving, is 5.13 step 6: the refused publish freezes everything, nothing is
+// published while frozen, and when access returns as "leaving" the plugin
+// publishes no more. Routes and the channel stay as they were throughout.
+func TestPublishRefusedFreezesAndLeavingStopsPublishing(t *testing.T) {
+	a, b := newNode(t, "a"), newNode(t, "b")
+	var addr atomic.Value
+	addr.Store("192.0.2.7")
+	a.ifaces = func() ([]wglink.Iface, error) {
+		return []wglink.Iface{{Name: "eth0", Up: true, Addrs: []wglink.IfAddr{{Addr: netip.MustParseAddr(addr.Load().(string))}}}}, nil
+	}
+	a.cfg = map[string]any{"autoEndpoints": true}
+	a.timers.IfacePoll = time.Millisecond
+	a.start(true)
+	b.start(true)
+	connect(t, a, b)
+	c := dial(t, a, b.key())
+	echoIncoming(t, b)
+	if err := roundTrip(c, "before"); err != nil {
+		t.Fatal(err)
+	}
+	// The advert carries the automatic address with the port that was bound.
+	last := a.fake.Puts()[len(a.fake.Puts())-1]
+	if !strings.Contains(string(last.Body), fmt.Sprintf("192.0.2.7:%d", a.port)) {
+		t.Fatalf("advert %s", last.Body)
+	}
+	// Publishing is refused, and so is asking who we are: the freeze lasts.
+	a.fake.SetLeaving(true)
+	a.fake.Refuse(warrenfake.OpPut, warrenfake.OpSelf)
+	addr.Store("192.0.2.8")
+	a.tr.waitFor(t, "put-refused", 1)
+	a.tr.waitFor(t, "frozen", 1)
+	puts := len(a.fake.Puts()) // the refused attempt is one of them
+
+	// Frozen: a new advert is wanted and nothing is attempted.
+	quiet := func(what string) {
+		t.Helper()
+		wants, polls := a.tr.count("want"), a.tr.count("poll")
+		a.tr.waitFor(t, "want", wants+1)
+		a.tr.waitFor(t, "poll", polls+2) // a whole later pass has run
+		if n := a.tr.count("put-refused"); n != 1 {
+			t.Fatalf("%s: %d refused publishes, want the one", what, n)
+		}
+		if n := len(a.fake.Puts()); n != puts {
+			t.Fatalf("%s: %d puts, want %d", what, n, puts)
+		}
+	}
+	addr.Store("192.0.2.9")
+	quiet("frozen")
+
+	// Access is back, and the node is leaving: still nothing is published.
+	a.fake.Refuse(warrenfake.OpPut)
+	a.tr.waitFor(t, "resumed", 1)
+	addr.Store("192.0.2.10")
+	quiet("leaving")
+	a.waitRoute(b.key(), true)
+	if err := roundTrip(c, "after"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Run returns only when everything it started has ended: no goroutine of the
+// plugin is left to touch the closed device or store.
+func TestRunJoinsEverythingItStarted(t *testing.T) {
+	defer joined.SetAfterDone(300 * time.Millisecond)()
+	before := goroutineStacks()
+	a, b := newNode(t, "a"), newNode(t, "b")
+	a.stall, b.stall = true, true
+	a.start(true)
+	b.start(true)
+	connect(t, a, b)
+	c := dial(t, a, b.key())
+	echoIncoming(t, b)
+	if err := roundTrip(c, "up"); err != nil {
+		t.Fatal(err)
+	}
+	if code := a.stop(); code != 0 {
+		t.Errorf("a exited %d", code)
+	}
+	if code := b.stop(); code != 0 {
+		t.Errorf("b exited %d", code)
+	}
+	if leaked := leakedAfter(before); len(leaked) > 0 {
+		t.Fatalf("%d goroutines of the plugin outlived Run:\n%s", len(leaked), strings.Join(leaked, "\n\n"))
+	}
+}
+
+// goroutineStacks is the stack of every goroutine but the caller's, by id.
+func goroutineStacks() map[string]string {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	out := map[string]string{}
+	for i, block := range strings.Split(string(buf), "\n\n") {
+		if i == 0 {
+			continue
+		}
+		id, _, _ := strings.Cut(strings.TrimPrefix(block, "goroutine "), " ")
+		out[id] = block
+	}
+	return out
+}
+
+// leakedAfter is the goroutines started since before that still run in the
+// plugin's own code. It is exact for what the run counts: those end inside
+// sdk/go/lib/joined, whose frames are not scanned.
+func leakedAfter(before map[string]string) []string {
+	var out []string
+	for id, block := range goroutineStacks() {
+		if _, old := before[id]; old {
+			continue
+		}
+		frames, creator, _ := strings.Cut(block, "created by")
+		if strings.Contains(creator, "_test.go") {
+			continue // the test's own goroutines
+		}
+		if strings.Contains(frames, "internal/wgrun.") || strings.Contains(frames, "internal/wgnet.") {
+			out = append(out, block)
+		}
+	}
+	return out
 }

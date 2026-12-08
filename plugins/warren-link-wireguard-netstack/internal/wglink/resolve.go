@@ -224,8 +224,9 @@ type LookupFunc func(ctx context.Context, host string) ([]netip.Addr, error)
 // Plan's names. Then wait for the first of: a watch answer or poll change (plan
 // again), Wake (plan again: Resolved may have changed; applying an identical
 // plan changes nothing), and a timer. Arm that timer at NextDue (a future time,
-// if there is one) after every Want, Refresh and Wake, and call Refresh when it
-// fires. Wake fires after every finished lookup, changed answer or not, because
+// if there is one) after every Want, Refresh and Wake. When it fires, call
+// Refresh, or Want again with the current names, which starts the same due
+// lookups (the plugin does the second: it plans on every event). Wake fires after every finished lookup, changed answer or not, because
 // a lookup in flight when the timer was armed leaves NextDue without its next
 // due time until it finishes; re-arming on Wake is what keeps a failed lookup
 // retried after its hold. The context given to Want and Refresh is the run's:

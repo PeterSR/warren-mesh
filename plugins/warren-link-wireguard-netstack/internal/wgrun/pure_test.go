@@ -3,6 +3,7 @@ package wgrun
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,22 +25,38 @@ type fakeClock struct {
 }
 
 type fakeTimer struct {
+	clk     *fakeClock
 	c       chan time.Time
 	at      time.Time
 	stopped bool
 }
 
 func (f *fakeTimer) C() <-chan time.Time { return f.c }
-func (f *fakeTimer) Stop() bool          { was := !f.stopped; f.stopped = true; return was }
+func (f *fakeTimer) Stop() bool {
+	f.clk.mu.Lock()
+	defer f.clk.mu.Unlock()
+	was := !f.stopped
+	f.stopped = true
+	return was
+}
 
 func newFakeClock() *fakeClock { return &fakeClock{now: t0} }
+
+func newFakeClockAt(t time.Time) *fakeClock { return &fakeClock{now: t} }
+
+// armedAt says whether a timer that has not fired is set for at.
+func (c *fakeClock) armedAt(at time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.ContainsFunc(c.timers, func(t *fakeTimer) bool { return !t.stopped && t.at.Equal(at) })
+}
 
 func (c *fakeClock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
 
 func (c *fakeClock) NewTimer(d time.Duration) Timer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	t := &fakeTimer{c: make(chan time.Time, 1), at: c.now.Add(d)}
+	t := &fakeTimer{clk: c, c: make(chan time.Time, 1), at: c.now.Add(d)}
 	if d <= 0 {
 		t.c <- c.now
 		t.stopped = true
