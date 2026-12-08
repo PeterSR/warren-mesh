@@ -239,9 +239,9 @@ func (t *tool) checkModules() []string {
 				continue
 			}
 			if old != sdk {
-				if modules.InRepo(old) {
-					out = append(out, fmt.Sprintf("%s/go.mod: unexpected replace of %s", m.Dir, old))
-				}
+				// A replace of a third-party module would link a version that
+				// the version check and the notices cannot see.
+				out = append(out, fmt.Sprintf("%s/go.mod: unexpected replace of %s; the only replace allowed is the SDK's", m.Dir, old))
 				continue
 			}
 			rel, err := filepath.Rel(filepath.FromSlash(m.Dir), filepath.FromSlash(sdkDir))
@@ -255,8 +255,11 @@ func (t *tool) checkModules() []string {
 			} else if v != sdkVersion {
 				out = append(out, fmt.Sprintf("%s/go.mod: requires the SDK at %s, others at %s", m.Dir, v, sdkVersion))
 			}
-		} else if hasSDK && m.Dir != sdkDir && m.Dir != "." {
+		} else if hasSDK && m.Dir != sdkDir {
 			out = append(out, fmt.Sprintf("%s/go.mod: does not require the SDK", m.Dir))
+		}
+		if _, ok := g.Replaces[sdk]; hasSDK && m.Dir != sdkDir && !ok {
+			out = append(out, fmt.Sprintf("%s/go.mod: has no replace directive for the SDK", m.Dir))
 		}
 	}
 	dirs, err := goModDirs(t.root)
