@@ -11,6 +11,9 @@
 //	go run ./scripts/modules build -o <dir> [-trimpath] [-buildvcs=false] [-ldflags s] [-goos o -goarch a] [names...]
 //	go run ./scripts/modules gen [-check]
 //	go run ./scripts/modules mv <old> <new>
+//	go run ./scripts/modules release-prep <version>
+//	go run ./scripts/modules release-check <tag>
+//	go run ./scripts/modules standalone <version>
 //
 // Every child runs with GOWORK=off from the module's directory. Progress
 // headers go to standard error, so the output of list, binaries and go list
@@ -58,7 +61,7 @@ func (t *tool) run(args []string) error {
 		args = args[2:]
 	}
 	if len(args) == 0 {
-		return fmt.Errorf("no command (list, binaries, go, tool, build, gen, mv)")
+		return fmt.Errorf("no command (list, binaries, go, tool, build, gen, mv, release-prep, release-check, standalone)")
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
@@ -74,6 +77,12 @@ func (t *tool) run(args []string) error {
 		return t.build(rest)
 	case "gen":
 		return t.gen(rest)
+	case "release-prep":
+		return t.releasePrep(rest)
+	case "release-check":
+		return t.releaseCheck(rest)
+	case "standalone":
+		return t.standalone(rest)
 	case "mv":
 		if len(rest) != 2 {
 			return fmt.Errorf("usage: mv <old> <new>")

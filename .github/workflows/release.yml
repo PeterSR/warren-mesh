@@ -59,6 +59,8 @@ jobs:
           # (no newline, CR or space), so this one line cannot add others.
           keys=$(go run ./scripts/release/keys --signing-index "$SIGNING_INDEX")
           printf 'WARREN_RELEASE_KEYS=%s\n' "$keys" >> "$GITHUB_ENV"
+      - name: the tag, the modules and the SDK tag agree
+        run: go run ./scripts/modules release-check "$GITHUB_REF_NAME"
       - name: release notes from CHANGELOG.md
         run: go run ./scripts/changelog "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
       - name: the version in the code is the tag's
@@ -185,3 +187,23 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/signed/*
+
+  sdk-tag:
+    # The released modules must build without the replace directive, against the SDK as tagged
+    # (fetched straight from the tag on GitHub). It only runs on the real repository: on a fork
+    # the module path never resolves to the fork.
+    needs: [release]
+    if: github.repository == 'warren-mesh/warren-mesh'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.11"
+          cache: false
+      - run: go run ./scripts/modules standalone "${GITHUB_REF_NAME#v}"

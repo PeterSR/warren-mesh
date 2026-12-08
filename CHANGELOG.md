@@ -7,6 +7,22 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### SDK
+
+- The Go SDK is now its own module, `github.com/warren-mesh/warren-mesh/sdk/go`, with packages at
+  `github.com/warren-mesh/warren-mesh/sdk/go/<pkg>`. Releases up to v0.1.1 shipped the SDK inside the
+  root module at `.../sdk/<pkg>`. The import paths differ, so there is no ambiguous import: rewrite
+  imports of `.../sdk/` to `.../sdk/go/` and run
+  `go get github.com/warren-mesh/warren-mesh/sdk/go@vNEXT && go mod tidy`, which also drops the root
+  module requirement if nothing else needs it. The SDK and Warren are tagged together, so the SDK has
+  the same version number as the Warren release.
+- The helpers that were internal to Warren (file and lock helpers, descriptor hand over, connection
+  ownership, upgrade, h2c, semver and others) are new under `sdk/go/lib/`, and the test helpers under
+  `sdk/go/testkit/`. Both are outside the compatibility promise and may change in any release.
+- `tcplink.MaxPending` and `tcplink.MaxPendingPerHost` are exported.
+- `go install <module>@<version>` of a Warren program is no longer a supported way to build it: releases
+  come from the release binaries and `install.sh`.
+
 ### Changed
 
 - `client.Dial` and the streams `client.Listen` hands out, like the admission plugin's session connection, are now backed by an internal connection type that has exactly one owner, instead of a bare `*net.UnixConn` (or a wrapper that appeared only when bytes were buffered). They are still `net.Conn`s and `client.CloseWrite` still half-closes them; it also closes a connection whose `CloseWrite` reports `errors.ErrUnsupported`, as it closes one with no `CloseWrite` (v0.1.1 and earlier returned the error and left it open); any other half close error is returned and leaves the connection open. What a program loses: `io.Copy` between a stream and a TCP connection no longer splices in the kernel (`TCPConn.ReadFrom` and `WriteTo` special-case `*net.UnixConn`), so each byte now passes through a user-space buffer; a type assertion to `*net.UnixConn`, `syscall.Conn` or `File()` (handing the descriptor to a child) no longer works; and `CloseRead` and the buffer-size setters are gone. A stream was a bare `*net.UnixConn` whenever no bytes were buffered behind the handshake, which on Linux was nearly always, so a program may well have relied on it, though it was never promised. The streams are `*own.Conn`s, and Go lets a program reach their exported methods by interface assertion: do not. `NetConn()` hands out the raw socket, so closing or half-closing it bypasses the connection's one owner, and `Keep()` moves ownership, after which the stream's own `Close` returns an error and closes nothing. `client.Dial` also checks that Warren switched to `warren-stream` (a bare 101 is an `*client.Error` that `Redial` does not retry), and a refusal with no error code carries the HTTP status text as its `Code`, from every call of the client.
