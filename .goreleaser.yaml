@@ -54,7 +54,8 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-link-tcp
-    main: ./plugins/warren-link-tcp
+    dir: plugins/warren-link-tcp
+    main: .
     binary: warren-link-tcp
     env:
       - CGO_ENABLED=0

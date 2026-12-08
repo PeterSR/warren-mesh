@@ -72,6 +72,7 @@ var Repo = Registry{
 		{Dir: ".", Kind: KindCore},
 		{Dir: "sdk/go", Kind: KindAPI},
 		{Dir: "plugins/warren-exec", Kind: KindPlugin},
+		{Dir: "plugins/warren-link-tcp", Kind: KindPlugin},
 		{Dir: "plugins/warren-systemd", Kind: KindPlugin},
 	},
 	Binaries: []Binary{
@@ -79,7 +80,7 @@ var Repo = Registry{
 			Ldflags: "-X " + Root + "/internal/bundle.trustedReleaseKeys={{ .Env.WARREN_RELEASE_KEYS }}"},
 		{Name: "warren-exec", Module: "plugins/warren-exec", Main: ".", Platforms: Platforms, Released: true},
 		{Name: "warren-systemd", Module: "plugins/warren-systemd", Main: ".", Platforms: linuxOnly, Released: true},
-		{Name: "warren-link-tcp", Module: ".", Main: "./plugins/warren-link-tcp", Platforms: Platforms, Released: true, Template: "plugins/warren-link-tcp/warren-link-tcp.warren.yaml"},
+		{Name: "warren-link-tcp", Module: "plugins/warren-link-tcp", Main: ".", Platforms: Platforms, Released: true, Template: "warren-link-tcp.warren.yaml"},
 		{Name: "warren-link-ssh", Module: ".", Main: "./plugins/warren-link-ssh", Platforms: Platforms, Released: true, Template: "plugins/warren-link-ssh/warren-link-ssh.warren.yaml"},
 		{Name: "warren-tailscale", Module: ".", Main: "./plugins/warren-tailscale", Platforms: Platforms, Released: true, Template: "plugins/warren-tailscale/warren-tailscale.warren.yaml"},
 		{Name: "warren-update", Module: ".", Main: "./plugins/warren-update", Platforms: Platforms, Released: true, Template: "plugins/warren-update/warren-update.warren.yaml"},
