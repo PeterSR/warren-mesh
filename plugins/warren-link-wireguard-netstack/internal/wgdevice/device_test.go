@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wglink"
@@ -87,8 +88,12 @@ func TestBusyPortIsRecognised(t *testing.T) {
 // success on another port. The netstack's own "up" request reaches the device
 // on its own goroutine at any time. The test starts with the device down (that
 // request has been served and the device taken down again) and plays the
-// request's worst moment: between the two steps of Up, it tries to bring the
-// device up and fails on the busy port, which resets the device's port to 0.
+// request's worst moment for the old order (the port written, then Up):
+// between the two steps it tries to bring the device up and fails on the busy
+// port, which resets the device's port to 0. With the current order (Up, then
+// the port, then a read back) the hook's Up is a no-op, so the test is a
+// guard on the result: Up never reports success on a port that is not the
+// asked one, whichever of the two guards would have caught it.
 func TestUpNeverSucceedsOnAnotherPort(t *testing.T) {
 	held, err := net.ListenUDP("udp", &net.UDPAddr{})
 	if err != nil {
@@ -120,5 +125,31 @@ func TestUpNeverSucceedsOnAnotherPort(t *testing.T) {
 	}
 	if st, _ := d.State(); int(st.ListenPort) != port {
 		t.Errorf("bound %d, want %d", st.ListenPort, port)
+	}
+}
+
+// The reset puts a peer that has a concrete endpoint back on its candidate set,
+// so the next initiation fans out again.
+func TestApplyResetWritesTheSetEndpoint(t *testing.T) {
+	d := testDevice(t, 0)
+	if err := d.Up(); err != nil {
+		t.Fatal(err)
+	}
+	p := peer(1, "127.0.0.1:9")
+	if err := d.Apply(Actions{Candidates: []wglink.Peer{p}, Add: []wglink.Peer{p}}, 25); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.IpcSet("public_key=" + p.Key + "\nendpoint=127.0.0.1:9\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := d.IpcGet(); !strings.Contains(got, "endpoint=127.0.0.1:9\n") {
+		t.Fatalf("no concrete endpoint to reset:\n%s", got)
+	}
+	if err := d.Apply(Actions{Reset: []string{p.Key}}, 25); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := d.IpcGet()
+	if !strings.Contains(got, "endpoint=set:"+p.Key+"\n") {
+		t.Errorf("after the reset:\n%s", got)
 	}
 }

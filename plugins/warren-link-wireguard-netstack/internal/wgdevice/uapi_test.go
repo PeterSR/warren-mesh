@@ -60,6 +60,11 @@ func TestTextsAreBuiltOnlyFromValidatedValues(t *testing.T) {
 		t.Error("a negative keepalive was written")
 	}
 	bad = p
+	bad.Addr = p.Addr.WithZone("eth0")
+	if _, err := AddPeerText(bad, 25); err == nil {
+		t.Error("a zoned address was written")
+	}
+	bad = p
 	bad.Addr = netip.Addr{}
 	if _, err := AddPeerText(bad, 25); err == nil {
 		t.Error("no address was written")

@@ -159,6 +159,12 @@ type Net struct {
 	Limits *Limiter
 
 	wg sync.WaitGroup // the goroutines handing connections to Warren
+
+	// Trace and beforeAdd are test hooks. Trace is told "handoff-ended" as a
+	// handoff finishes, still counted by Wait; beforeAdd runs after a peer was
+	// looked up and before its channel is added to the registry.
+	Trace     func(string)
+	beforeAdd func()
 	// DialFailed is called with the key of a peer a dial to failed.
 	DialFailed func(key string)
 }
@@ -190,6 +196,9 @@ func (n *Net) Dial(ctx context.Context, address string) (net.Conn, error) {
 		return nil, err
 	}
 	oc := own.Wrap(c)
+	if n.beforeAdd != nil {
+		n.beforeAdd()
+	}
 	n.Chans.Add(key, oc)
 	n.recheck(key, oc)
 	return oc, nil
@@ -266,10 +275,20 @@ func (n *Net) admit(ctx context.Context, conn net.Conn, c Incomer) {
 		return
 	}
 	oc := own.Wrap(conn)
+	if n.beforeAdd != nil {
+		n.beforeAdd()
+	}
 	n.Chans.Add(key, oc)
 	n.recheck(key, oc)
 	n.wg.Add(1)
-	joined.Go(&n.wg, func() { c.Incoming(ctx, oc, wglink.RouteAddress(key), release) })
+	joined.Go(&n.wg, func() {
+		defer func() {
+			if n.Trace != nil {
+				n.Trace("handoff-ended")
+			}
+		}()
+		c.Incoming(ctx, oc, wglink.RouteAddress(key), release)
+	})
 }
 
 // Wait returns once every connection handed to Warren has been let go: cancel

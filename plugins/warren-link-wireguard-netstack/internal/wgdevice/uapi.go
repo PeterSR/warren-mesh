@@ -110,7 +110,7 @@ func AddPeerText(p wglink.Peer, keepalive int) (string, error) {
 	if err := checkKey(p.Key); err != nil {
 		return "", err
 	}
-	if !p.Addr.IsValid() || !p.Addr.Is6() || keepalive < 0 || keepalive > wglink.MaxKeepalive {
+	if !p.Addr.IsValid() || !p.Addr.Is6() || p.Addr.Zone() != "" || keepalive < 0 || keepalive > wglink.MaxKeepalive {
 		return "", errors.New("wgdevice: bad peer address or keepalive")
 	}
 	return fmt.Sprintf("public_key=%s\nendpoint=%s%s\npersistent_keepalive_interval=%d\nreplace_allowed_ips=true\nallowed_ip=%s/128\n",

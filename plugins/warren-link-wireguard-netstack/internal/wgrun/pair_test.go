@@ -103,12 +103,12 @@ type node struct {
 	ifaces func() ([]wglink.Iface, error)
 	lookup wglink.LookupFunc
 	clock  Clock
-	stall  bool // the store loop lingers as it ends, to show Run waits for it
+	stall  string // a trace point at which the run lingers as it ends, to show Run waits for it
 }
 
 func (n *node) trace(kind string) {
 	n.tr.hit(kind)
-	if n.stall && kind == "store-loop-ended" {
+	if n.stall == kind {
 		time.Sleep(300 * time.Millisecond) // testwait:ok a deliberately slow end, the thing under test
 	}
 }
@@ -374,14 +374,18 @@ func TestRestartPublishesNothingAndComesBack(t *testing.T) {
 	if len(a.fake.Puts()) != 1 {
 		t.Fatalf("puts %d", len(a.fake.Puts()))
 	}
-	// wireguard-go whitens the timestamp of an initiation to 2^24 ns (about
-	// 16.8 ms), and B drops an initiation whose stamp is not after the last it
-	// took from A. The restarted device's first initiation is therefore
-	// accepted only once the whitened clock is past the whitened time of the
-	// last handshake (an initiation is never later than the handshake it
-	// made). Wait for that exact condition, so the restart never needs the 5 s
-	// retransmit.
+	// wireguard-go drops an initiation for either of two reasons, and then
+	// only its 5 s retransmit gets through. (1) It came within 20 ms of the
+	// last initiation the peer accepted (HandshakeInitationRate, a flood
+	// limit). (2) Its TAI64N stamp, whitened to 2^24 ns (about 16.8 ms), is not
+	// after the last stamp the peer took (a replay). An initiation is never
+	// later than the handshake it made, and A and B share this host's clock, so
+	// the restarted device's first initiation is accepted once the clock is
+	// past the last handshake by 20 ms and by the whitening, and the whitened
+	// clock is past the whitened handshake time. Wait for that exact
+	// condition, so the restart never needs the retransmit.
 	const whiten = 1<<24 - 1
+	const flood = 20 * time.Millisecond
 	var last int64
 	for _, l := range strings.Split(a.ipc(), "\n") {
 		if v, ok := strings.CutPrefix(l, "last_handshake_time_sec="); ok {
@@ -397,7 +401,8 @@ func TestRestartPublishesNothingAndComesBack(t *testing.T) {
 		t.Fatal("A has no handshake time")
 	}
 	testwait.For(t, "the whitened clock to pass the last handshake", func() bool {
-		return time.Now().UnixNano()&^whiten > last&^whiten
+		now := time.Now().UnixNano()
+		return now&^whiten > last&^whiten && now > last+int64(flood)+int64(time.Millisecond)
 	})
 	if code := a.stop(); code != 0 {
 		t.Fatalf("exit %d", code)
@@ -418,7 +423,7 @@ func TestRestartPublishesNothingAndComesBack(t *testing.T) {
 	if err := roundTrip(c, "again"); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(began); took > 3*time.Second {
+	if took := time.Since(began); took > time.Second {
 		t.Errorf("the restart took %v: it waited for wireguard-go's 5 s retransmit", took)
 	}
 }
@@ -952,10 +957,17 @@ func TestPublishRefusedFreezesAndLeavingStopsPublishing(t *testing.T) {
 // Run returns only when everything it started has ended: no goroutine of the
 // plugin is left to touch the closed device or store.
 func TestRunJoinsEverythingItStarted(t *testing.T) {
+	// One part of the run lingers as it ends, in turn: Run must wait for each.
+	for _, stall := range []string{"store-loop-ended", "handoff-ended"} {
+		t.Run(stall, func(t *testing.T) { runJoins(t, stall) })
+	}
+}
+
+func runJoins(t *testing.T, stall string) {
 	defer joined.SetAfterDone(300 * time.Millisecond)()
 	before := goroutineStacks()
 	a, b := newNode(t, "a"), newNode(t, "b")
-	a.stall, b.stall = true, true
+	a.stall, b.stall = stall, stall
 	a.start(true)
 	b.start(true)
 	connect(t, a, b)
@@ -964,10 +976,15 @@ func TestRunJoinsEverythingItStarted(t *testing.T) {
 	if err := roundTrip(c, "up"); err != nil {
 		t.Fatal(err)
 	}
-	if code := a.stop(); code != 0 {
+	// Both end at once, so a's end does not let b's channel finish early, and
+	// the handoff b holds is still ending, stalled in its trace hook, when b's
+	// Run returns unless Run waits for it.
+	a.cancel()
+	b.cancel()
+	if code := a.exit(); code != 0 {
 		t.Errorf("a exited %d", code)
 	}
-	if code := b.stop(); code != 0 {
+	if code := b.exit(); code != 0 {
 		t.Errorf("b exited %d", code)
 	}
 	if leaked := leakedAfter(before); len(leaked) > 0 {
@@ -1015,4 +1032,26 @@ func leakedAfter(before map[string]string) []string {
 		}
 	}
 	return out
+}
+
+// A publish that Warren answered counts as stored until the next view says
+// otherwise: the run does not send the same body again while it waits for the
+// watch to catch up.
+func TestAnsweredPublishCountsAsStored(t *testing.T) {
+	d := Deps{}.withDefaults()
+	body := []byte(`{"key":"k"}`)
+	r := &runner{d: d, inFlight: true, view: View{Own: []byte(`{"key":"old"}`)}, haveView: true, active: true, want: body}
+	r.published(pubResult{body: body})
+	if r.inFlight {
+		t.Error("still in flight")
+	}
+	if !bytes.Equal(r.view.Own, body) {
+		t.Fatalf("the view holds %s after an answered put", r.view.Own)
+	}
+	now := time.Now()
+	p := Publish{Now: now.Add(time.Hour), Min: time.Millisecond, Last: now, Want: r.want, Have: r.view.Own,
+		CanPublish: true, HaveView: true}
+	if do, _ := p.Decide(); do {
+		t.Error("an answered body was published again")
+	}
 }

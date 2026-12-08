@@ -2,10 +2,14 @@ package wgnet
 
 import (
 	"context"
+	"errors"
 	"golang.zx2c4.com/wireguard/tun/netstack"
+	"io"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -104,8 +108,8 @@ func TestServeHandsOverPeersOnlyAndTracksChannels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readOrTimeout(c); err == nil {
-		t.Error("a stranger was kept")
+	if _, err := readOrTimeout(c); !errors.Is(err, io.EOF) {
+		t.Errorf("a stranger was not closed: %v", err)
 	}
 	c.Close()
 
@@ -179,8 +183,8 @@ func TestServeLimitsPendingPerKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer over.Close()
-	if _, err := readOrTimeout(over); err == nil {
-		t.Fatal("a connection over the per key limit was kept")
+	if _, err := readOrTimeout(over); !errors.Is(err, io.EOF) {
+		t.Fatalf("a connection over the per key limit was not closed: %v", err)
 	}
 	rel[0]()
 	again, err := net.Dial("tcp", ln.Addr().String())
@@ -247,4 +251,59 @@ func TestRecheckClosesAChannelOfAGonePeer(t *testing.T) {
 		t.Error("the channel of a known peer was closed")
 	default:
 	}
+}
+
+// A peer that is taken out of the table between its lookup and the channel
+// being added to the registry (the removal interrupts what the registry holds
+// at that moment) must not leave a channel open: the accept path looks again
+// after adding.
+func TestAdmitClosesAChannelOfAPeerRemovedMeanwhile(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	n := New(nil, nil)
+	n.Peers.Replace(map[string]netip.Addr{k1: netip.MustParseAddr("127.0.0.1")})
+	n.beforeAdd = func() { n.Peers.Replace(nil) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	in := holdingInc{got: make(chan func(), 2)}
+	go n.Serve(ctx, ln, in)
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// Closed with a reset or an end, not the safety-net timeout of a kept one.
+	if _, err := readOrTimeout(c); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("the channel of a removed peer stayed open: %v", err)
+	}
+}
+
+// The same for a dial: the peer goes while the dial is in flight.
+func TestDialClosesAChannelOfAPeerRemovedMeanwhile(t *testing.T) {
+	tnet := testNet(t)
+	ln, err := tnet.ListenTCPAddrPort(netip.MustParseAddrPort("[fd00::1]:" + strconv.Itoa(int(wglink.InnerPort))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	n := New(tnet, nil)
+	n.Peers.Replace(map[string]netip.Addr{k1: netip.MustParseAddr("fd00::1")})
+	n.beforeAdd = func() { n.Peers.Replace(nil) }
+	c, err := n.Dial(context.Background(), wglink.RouteAddress(k1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Closed(t, c.(*own.Conn).Done(), "the channel of a peer removed during the dial")
 }

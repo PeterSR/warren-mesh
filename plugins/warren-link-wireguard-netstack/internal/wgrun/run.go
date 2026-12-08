@@ -160,6 +160,10 @@ func Run(ctx context.Context, d Deps) int {
 	if code >= 0 {
 		return code
 	}
+	// The program is checked once, before the key is derived. A running
+	// plugin that loses access polls Self and Derive again but does not
+	// re-judge the program: that must not end the store loop silently.
+	w.vet = nil
 	log.Info("up", "port", port, "key", self.Key)
 	if d.Ready != nil {
 		d.Ready(handle{dev: dev, port: port, key: self.Key})
@@ -302,6 +306,7 @@ func (r *runner) run(parent context.Context) int {
 		default:
 		}
 	})
+	r.nw.Trace = d.Trace
 	r.mgr = wgdevice.NewManager(wgdevice.Config{Keepalive: r.cfg.Keepalive, PendingPoll: d.Timers.PendingPoll,
 		SteadyPoll: d.Timers.SteadyPoll, QuietAfter: d.Timers.QuietAfter, FullRound: d.Timers.FullRound, LeftGrace: d.Timers.LeftGrace})
 	r.check = wglink.AddrCheck{Tunnel: r.self.Prefix, AllowLoopback: r.cfg.AllowLoopbackEndpoints}
