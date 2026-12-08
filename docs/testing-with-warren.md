@@ -66,4 +66,5 @@ condition of your own.
 ## Later
 
 A pinned release download, checksum verified and cached in place of the
-checkout step, comes once Warren has releases.
+checkout step, comes once Warren has releases. A CI setup action
+(`warren-mesh/setup-warren`, a repository of its own) is planned alongside it.

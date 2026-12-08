@@ -22,7 +22,8 @@
 //
 // A pinned release download, checksum verified and cached, will replace the
 // checkout step once Warren has releases; it is tracked as TST-5 in Warren's
-// follow-ups.
+// follow-ups. A CI setup action (warren-mesh/setup-warren, a repository of its
+// own) is planned alongside it.
 //
 // This package is outside the SDK's compatibility promise until Warren has a
 // release; it may change in any release.
