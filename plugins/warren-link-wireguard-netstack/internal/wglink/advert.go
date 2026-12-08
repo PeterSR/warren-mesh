@@ -195,9 +195,9 @@ type AddrCheck struct {
 	AllowLoopback bool
 }
 
-// Valid reports whether the check has the tunnel prefix it needs; without it
+// Valid reports whether the check has the tunnel /48 it needs; without it
 // the tunnel /48 would silently go unchecked.
-func (c AddrCheck) Valid() bool { return c.Tunnel.IsValid() }
+func (c AddrCheck) Valid() bool { return c.Tunnel.IsValid() && c.Tunnel.Bits() == 48 }
 
 // Allowed reports whether a may be a destination. An IPv4-mapped IPv6 address
 // is judged as the IPv4 address it stands for. Unspecified, multicast,

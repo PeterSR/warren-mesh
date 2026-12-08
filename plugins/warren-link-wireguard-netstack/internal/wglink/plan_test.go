@@ -235,7 +235,8 @@ func TestPlanNamesAndResolved(t *testing.T) {
 		"dead.example.org": {},
 	}
 	peers, names, _ := Plan(testSelf(), ads, nil, resolved)
-	allNames := []string{"a.example.org", "b.example.org", "dead.example.org"}
+	// Priority order: each peer's first name (peers by key), then second names.
+	allNames := []string{"b.example.org", "a.example.org", "dead.example.org"}
 	if !reflect.DeepEqual(names, allNames) {
 		t.Errorf("names %v", names)
 	}
@@ -305,7 +306,7 @@ func TestPlanNamesSkipsSelfAndLeftOut(t *testing.T) {
 		ad("b", 4, "y", "b.example.org:3"),
 	}
 	_, names, _ := Plan(self, ads, nil, nil)
-	if want := []string{"a.example.org", "b.example.org"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"b.example.org", "a.example.org"}; !reflect.DeepEqual(names, want) {
 		t.Errorf("names %v", names)
 	}
 }
@@ -375,6 +376,121 @@ func TestPlanTunnelAddressCollision(t *testing.T) {
 		t.Errorf("notes %q", notes)
 	}
 	if len(names) != 0 {
+		t.Errorf("names %v", names)
+	}
+}
+
+func TestPlanDNSClaimantsCannotCrowdOutTheRealHolder(t *testing.T) {
+	// Each bogus claimant's first candidate is a name with four answers. The real holder has one literal.
+	mk := func(bogus int) ([]Advert, map[string][]netip.Addr) {
+		resolved := map[string][]netip.Addr{}
+		var ads []Advert
+		for i := 0; i < bogus; i++ {
+			host := fmt.Sprintf("evil%02d.example.org", i)
+			resolved[host] = addrs(fmt.Sprintf("198.51.%d.1", i), fmt.Sprintf("198.51.%d.2", i), fmt.Sprintf("198.51.%d.3", i), fmt.Sprintf("198.51.%d.4", i))
+			ads = append(ads, ad(fmt.Sprintf("n-a%02d", i), 2, "bogus", host+":1"))
+		}
+		return append(ads, ad("n-z-real", 2, "real", "203.0.113.1:7782")), resolved
+	}
+	real := ap("203.0.113.1:7782")
+	for _, bogus := range []int{8, 10, 20, 31} { // fewer than 32 claimants sort before the real holder
+		ads, resolved := mk(bogus)
+		peers, _, _ := Plan(testSelf(), ads, nil, resolved)
+		p := peers[0]
+		if !slices.Contains(p.Candidates, real) || !slices.Contains(p.Quiet, real) {
+			t.Errorf("%d bogus claimants: the real holder is missing (%d candidates, %d quiet)", bogus, len(p.Candidates), len(p.Quiet))
+		}
+		if len(p.Candidates) != MaxPeerCandidates && bogus+1 >= MaxPeerCandidates {
+			t.Errorf("%d candidates", len(p.Candidates))
+		}
+		// Each claimant stands for one address in the first round: the quiet set holds one per claimant.
+		if len(p.Quiet) != bogus+1 {
+			t.Errorf("%d quiet addresses for %d claimants", len(p.Quiet), bogus+1)
+		}
+	}
+	// With a learned endpoint one slot is spent, so 31 claimants fit and 32 do not.
+	ads, resolved := mk(31)
+	learned := map[string]netip.AddrPort{key(2): ap("192.0.2.9:9")}
+	peers, _, _ := Plan(testSelf(), ads, learned, resolved)
+	if slices.Contains(peers[0].Candidates, real) {
+		t.Error("the bound moved: with a learned endpoint and 31 claimants before it, the holder is expected to miss round 0")
+	}
+}
+
+func TestPlanNamesPriorityOrder(t *testing.T) {
+	// Peers by key; each has several names. Names come out first names first.
+	ads := []Advert{
+		ad("a", 2, "x", "a1.example.org:1", "a2.example.org:1", "a3.example.org:1"),
+		ad("b", 3, "y", "b1.example.org:1", "shared.example.org:1"),
+		ad("c", 4, "z", "shared.example.org:1", "c2.example.org:1"),
+	}
+	_, names, _ := Plan(testSelf(), ads, nil, nil)
+	want := []string{"a1.example.org", "b1.example.org", "shared.example.org", "a2.example.org", "c2.example.org", "a3.example.org"}
+	if !reflect.DeepEqual(names, want) {
+		t.Errorf("names %v", names)
+	}
+}
+
+func TestPlanHostileNamesCannotPushOutAnHonestFirstName(t *testing.T) {
+	var ads []Advert
+	// 130 hostile members with 8 names each that sort first: 1040 names, more than the 1024 wanted.
+	for i := 0; i < 130; i++ {
+		var addrs []string
+		for j := 0; j < 8; j++ {
+			addrs = append(addrs, fmt.Sprintf("0%03d-%d.evil.example:1", i, j))
+		}
+		ads = append(ads, ad(fmt.Sprintf("evil%03d", i), 10+i, "evil", addrs...))
+	}
+	ads = append(ads, ad("honest", 5000, "home", "home.example.org:7782"))
+	_, names, _ := Plan(testSelf(), ads, nil, nil)
+	if len(names) != 130*8+1 {
+		t.Fatalf("%d names", len(names))
+	}
+	c := NewCache(testCheck)
+	done := map[string]bool{}
+	for round := 0; round < 5000; round++ {
+		start := c.Begin(t0, names)
+		if len(start) == 0 {
+			break
+		}
+		for _, n := range start {
+			done[n] = true
+			c.Finish(t0, n, addrsOf1(), nil)
+		}
+	}
+	if c.Over() != 130*8+1-MaxNames {
+		t.Errorf("over %d", c.Over())
+	}
+	if !done["home.example.org"] {
+		t.Error("the honest member's first name was pushed out")
+	}
+	for i := 0; i < 130; i++ {
+		if !done[fmt.Sprintf("0%03d-0.evil.example", i)] {
+			t.Errorf("hostile member %d's first name is missing: first names come before second names", i)
+		}
+	}
+}
+
+func addrsOf1() []netip.Addr { return []netip.Addr{netip.MustParseAddr("203.0.113.1")} }
+
+func TestPlanNamesThatCannotFitAreNotWanted(t *testing.T) {
+	// 32 claimants whose first candidate is a literal fill the 32 slots: their later names cannot matter.
+	var ads []Advert
+	for i := 0; i < 32; i++ {
+		ads = append(ads, ad(fmt.Sprintf("n%02d", i), 2, "x", fmt.Sprintf("10.0.0.%d:1", i), fmt.Sprintf("late%02d.example.org:1", i)))
+	}
+	ads = append(ads, ad("n99", 2, "x", "first.example.org:1")) // its first round-0 slot is the 33rd
+	_, names, _ := Plan(testSelf(), ads, nil, nil)
+	if len(names) != 0 {
+		t.Errorf("names %v", names)
+	}
+	// One claimant with eight unresolved names: each could fill a slot.
+	var many []string
+	for i := 0; i < 8; i++ {
+		many = append(many, fmt.Sprintf("m%d.example.org:1", i))
+	}
+	_, names, _ = Plan(testSelf(), []Advert{ad("a", 2, "x", many...)}, nil, nil)
+	if len(names) != 8 {
 		t.Errorf("names %v", names)
 	}
 }

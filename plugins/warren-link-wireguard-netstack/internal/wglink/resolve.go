@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/netip"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 )
@@ -13,7 +12,7 @@ import (
 const (
 	MaxAnswers  = 4
 	MaxInFlight = 4
-	MaxNames    = 256
+	MaxNames    = 1024
 	AnswerTTL   = 5 * time.Minute
 	FailureTTL  = 30 * time.Second
 	LookupTime  = 5 * time.Second
@@ -46,36 +45,72 @@ func NewCache(check AddrCheck) *Cache {
 }
 
 // Begin sets the wanted names and says which of them to look up now. names is
-// the whole set the current plan needs (Plan's names), lower case. At most
-// MaxNames of them, the first in sorted order, are wanted; the rest are not
-// looked up (Over says how many). A wanted name is never evicted, so the work
-// is bounded by construction: each wanted name is looked up again only once its
-// answer is due, and fewer than MaxInFlight lookups run. A name is looked up
-// when it has no entry or its entry is due, and is not already in flight; the
-// answer is sorted by name and its names are now in flight. Names held but no
-// longer wanted are kept (least recently used first out) until the room is needed.
+// the whole set the current plan needs (Plan's names), lower case, in priority
+// order. At most MaxNames of them, the first in that order, are wanted; the rest
+// are not looked up (Over says how many). A wanted name is never evicted, so the
+// work is bounded by construction: each wanted name is looked up again only once
+// its answer is due, and at most MaxInFlight lookups run. Free slots go to the
+// name that has waited longest: names with no answer first, then the earliest
+// due time, then the name, so names that hang cannot starve the others. The
+// answer lists the names to look up now, in that order; they are now in flight.
+// Names held but no longer wanted are kept (least recently used first out) until
+// the room is needed.
 func (c *Cache) Begin(now time.Time, names []string) []string {
-	sorted := slices.Clone(names)
-	sort.Strings(sorted)
-	sorted = slices.Compact(sorted)
-	c.over = max(0, len(sorted)-MaxNames)
-	sorted = sorted[:len(sorted)-c.over]
-	c.wanted = make(map[string]bool, len(sorted))
-	var start []string
-	for _, n := range sorted {
+	list := make([]string, 0, len(names))
+	seen := make(map[string]bool, len(names))
+	for _, n := range names {
+		if !seen[n] {
+			seen[n] = true
+			list = append(list, n)
+		}
+	}
+	c.over = max(0, len(list)-MaxNames)
+	list = list[:len(list)-c.over]
+	c.wanted = make(map[string]bool, len(list))
+	type due struct {
+		name string
+		has  bool
+		at   time.Time
+	}
+	var dues []due
+	for _, n := range list {
 		c.wanted[n] = true
-		if e, ok := c.entries[n]; ok {
+		e, has := c.entries[n]
+		if has {
 			c.tick++
 			e.used = c.tick
 			if now.Before(e.expires) {
 				continue
 			}
 		}
-		if c.inflight[n] || len(c.inflight) >= MaxInFlight {
+		if c.inflight[n] {
 			continue
 		}
-		c.inflight[n] = true
-		start = append(start, n)
+		d := due{name: n, has: has}
+		if has {
+			d.at = e.expires
+		}
+		dues = append(dues, d)
+	}
+	slices.SortFunc(dues, func(a, b due) int {
+		switch {
+		case a.has != b.has:
+			if !a.has {
+				return -1
+			}
+			return 1
+		case !a.at.Equal(b.at):
+			return a.at.Compare(b.at)
+		}
+		return cmpString(a.name, b.name)
+	})
+	var start []string
+	for _, d := range dues {
+		if len(c.inflight) >= MaxInFlight {
+			break
+		}
+		c.inflight[d.name] = true
+		start = append(start, d.name)
 	}
 	return start
 }
@@ -83,16 +118,18 @@ func (c *Cache) Begin(now time.Time, names []string) []string {
 // Over is how many wanted names the last Begin left out for being over MaxNames.
 func (c *Cache) Over() int { return c.over }
 
-// NextDue is the earliest time a held, wanted answer that is not being looked
-// up falls due, so a shell can arm one timer to call Begin again then. It
-// reports false when there is none. A name with no entry is not here: Begin
-// starts it at once, or Finish does when a lookup slot frees.
-func (c *Cache) NextDue() (time.Time, bool) {
+// NextDue is the earliest time after now at which a held, wanted answer that is
+// not being looked up falls due, so a shell can arm one timer to call Begin
+// again then. It reports false when there is none. Only future times count: a
+// name that is already due but waits for a lookup slot is started by Finish when
+// a slot frees, and a name with no entry is started by Begin or Finish, so a
+// timer on a past time would only spin.
+func (c *Cache) NextDue(now time.Time) (time.Time, bool) {
 	var next time.Time
 	found := false
 	for n := range c.wanted {
 		e, ok := c.entries[n]
-		if !ok || c.inflight[n] {
+		if !ok || c.inflight[n] || !e.expires.After(now) {
 			continue
 		}
 		if !found || e.expires.Before(next) {
@@ -196,7 +233,7 @@ func NewResolver(lookup LookupFunc, now func() time.Time, check AddrCheck) *Reso
 	return &Resolver{lookup: lookup, now: now, timeout: LookupTime, cache: NewCache(check), changed: make(chan struct{}, 1)}
 }
 
-// Want sets the names wanted, which must be Plan's names and nothing else, and
+// Want sets the names wanted, which must be Plan's names in Plan's order and nothing else, and
 // starts the lookups that are due. It does not wait for them. ctx is the run's
 // context: lookups, and the ones they start in turn, run under it, so it must
 // outlive them and be cancelled only at the end of the run. Do not call Want
@@ -241,11 +278,20 @@ func (r *Resolver) Refresh(ctx context.Context) {
 	r.startLocked(ctx)
 }
 
-// NextDue is Cache.NextDue under the resolver's lock.
+// NextDue is Cache.NextDue at the resolver's clock, under its lock: the next
+// future time to call Refresh at.
 func (r *Resolver) NextDue() (time.Time, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.cache.NextDue()
+	return r.cache.NextDue(r.now())
+}
+
+// Over is how many wanted names the last Want or Refresh left out for being over
+// MaxNames, for the shell to log.
+func (r *Resolver) Over() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cache.Over()
 }
 
 // Changed signals, once however many answers changed, that the plan should be

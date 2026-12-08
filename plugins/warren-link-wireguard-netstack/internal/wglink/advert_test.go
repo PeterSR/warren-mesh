@@ -328,7 +328,8 @@ func TestParseNeedsTunnelPrefix(t *testing.T) {
 	if _, err := ParseBody("n", body(`{"v":1,"key":"`+vecPub+`"}`), AddrCheck{}); err == nil {
 		t.Error("an address check with no tunnel prefix was accepted")
 	}
-	if (AddrCheck{AllowLoopback: true}).Valid() || !testCheck.Valid() {
+	if (AddrCheck{AllowLoopback: true}).Valid() || !testCheck.Valid() ||
+		(AddrCheck{Tunnel: netip.MustParsePrefix("fd00::/64")}).Valid() || (AddrCheck{Tunnel: netip.MustParsePrefix("fd00::/8")}).Valid() {
 		t.Error("Valid")
 	}
 }
