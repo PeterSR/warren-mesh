@@ -25,12 +25,12 @@ spec:
 listed kinds the role can read. The `kind` and full key `scope` filters
 further narrow that grant, as does `name=<exact object name>`, which may be
 repeated up to 8 times (an object is kept if its name is any of them; more
-than 8, or an empty or over-long name, is `400 bad-request`). The sorted
-names are part of the cursor's version, so a cursor from one filter is not
-taken for another's. A watch with a name filter answers only when a
-matching object changes; Warren still rescans on every store change, the
-saving is in answers and client work. The view includes live, valid mesh wishes and
-facts, and this node's committed objects. A request to change an object,
+than 8, or a name that is empty, over 128 bytes or has a character outside
+`a-z0-9.-`, is `400 bad-request`). The sorted names are part of the cursor's
+version, so a cursor from one filter is not taken for another's. A watch
+with a name filter answers only when a matching object changes; Warren
+still rescans on every store change, the saving is in answers and client
+work. The view includes live, valid mesh wishes and facts, and this node's committed objects. A request to change an object,
 another node's committed workload, a tombstone, and a staged object are
 outside the view.
 

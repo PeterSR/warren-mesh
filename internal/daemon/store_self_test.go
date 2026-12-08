@@ -123,8 +123,9 @@ func TestStoreSelfAndDerive(t *testing.T) {
 	}
 }
 
-// writes are the four write paths of a store socket, each of which must
-// be refused on its own terms.
+// storeWrites are the write paths of a store socket, each of which must be
+// refused on its own terms. WG-3's secret create and delete (the fourth path
+// of the design's 4.1) must join this table when they land.
 var storeWrites = []struct{ name, method, path, body string }{
 	{"publish", "PUT", "/v1/store/objects", `{"apiVersion":"warren/v1","kind":"Status","metadata":{"name":"x.link.ready"},"body":{"state":"ok"}}`},
 	{"children put", "PUT", "/v1/store/children/mine", `{"spec":{}}`},

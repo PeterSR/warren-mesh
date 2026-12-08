@@ -238,6 +238,14 @@ func TestStoreViewNameFilter(t *testing.T) {
 	if v := view("&since="+a.Version, 200); !v.Reset {
 		t.Fatal("a cursor of a filtered view was taken for the whole view")
 	}
+	// Filters with the same result still do not share a cursor.
+	none := view("&name=x.runner.nope", 200)
+	if v := view("&name=x.runner.none&since="+none.Version, 200); !v.Reset {
+		t.Fatal("a cursor was taken for another filter with the same result")
+	}
+	if v := view("&name=x.runner.nope&name=x.runner.none&since="+none.Version, 200); !v.Reset {
+		t.Fatal("a cursor was taken for a wider filter with the same result")
+	}
 	ab := view("&name=x.runner.a&name=x.runner.b", 200)
 	if v := view("&name=x.runner.b&name=x.runner.a&name=x.runner.b&since="+ab.Version, 200); v.Reset {
 		t.Fatal("order and repeats changed the cursor")
@@ -259,6 +267,9 @@ func TestStoreViewNameFilter(t *testing.T) {
 	}
 
 	view("&name=", 400)
+	view("&name=a%00b", 400)
+	view("&name=A", 400)
+	view("&name=a/b", 400)
 	view("&name="+strings.Repeat("a", 129), 400)
 	many := ""
 	for i := 0; i < 9; i++ {

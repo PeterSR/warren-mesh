@@ -83,7 +83,9 @@ paths:
         separated by mesh id, the program behind the socket (never a request
         value) and the purpose. Nothing is stored: the same inputs always
         give the same key. Warren never returns the node key or anything it
-        can be recovered from. Answers while the node is leaving.
+        can be recovered from. Answers while the node is leaving. The purpose
+        is checked before the grant, so a bad purpose is 400 even for a role
+        without `keys: true`.
       requestBody:
         required: true
         content:
@@ -281,10 +283,10 @@ components:
       description: >-
         An exact object name. Repeat it up to 8 times to keep objects with
         any of those names; narrows the view like `kind` and `scope`.
-        Each name is 1 to 128 bytes.
+        Each name is 1 to 128 bytes of `a-z0-9.-`.
       style: form
       explode: true
-      schema: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 128}}
+      schema: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 128, pattern: '^[a-z0-9.-]+$'}}
     Since:
       name: since
       in: query
@@ -311,7 +313,7 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
     BadView:
-      description: "An unknown kind, a scope that is not a key, more than 8 names or an empty or over-long one, or a cursor over 64 bytes (code bad-request)."
+      description: "An unknown kind, a scope that is not a key, more than 8 names or one that is empty, over-long or has a character outside `a-z0-9.-`, or a cursor over 64 bytes (code bad-request)."
       headers:
         X-Warren-Error:
           schema: {type: string}

@@ -27,7 +27,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A StoreAccess role with `keys: true` may ask `store.sock` for a key derived from the node key (`POST /v1/store/keys/derive`), separated by mesh id, program and purpose; and any role may read `GET /v1/store/self` (mesh id, node key, program, `active` or `leaving`). `sdk/store` gains `Self` and `DeriveKey`. An older Warren refuses the new `keys` field ([store API](docs/store-api.md#derived-keys)).
 
-- `GET /v1/store/objects` and `/watch` accept `name=<exact object name>`, repeated up to 8 times, and `sdk/store.Filter` gains `Names`, so a watcher is woken only for the objects it cares about ([store API](docs/store-api.md#read-and-watch)).
+- `GET /v1/store/objects` and `/watch` accept `name=<exact object name>`, repeated up to 8 times, and `sdk/store.Filter` gains `Names` (a slice, so a `Filter` can no longer be compared with `==` or used as a map key), so a watcher is woken only for the objects it cares about ([store API](docs/store-api.md#read-and-watch)).
 
 ### Changed
 

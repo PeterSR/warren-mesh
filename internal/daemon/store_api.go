@@ -148,6 +148,9 @@ func (d *Daemon) storeMux(ctx context.Context, role receive.StoreRole) *upgrade.
 			upgrade.WriteBodyError(w, err)
 			return
 		}
+		// The check and the apply are not one step: a departure that lands
+		// between them lets this one call through, which is harmless (signing
+		// is refused while departing), as with a revocation in that window.
 		if err := d.node.Engine().StoreCanApply(role, receive.StoreWrite); err != nil {
 			writeStoreError(w, err)
 			return
@@ -200,11 +203,24 @@ func (d *Daemon) storeDerive(w http.ResponseWriter, r *http.Request, role receiv
 	upgrade.WriteJSON(w, 200, map[string]string{"purpose": req.Purpose, "key": base64.RawURLEncoding.EncodeToString(key)})
 }
 
-// Limits of the name filter of the store view.
-const (
-	maxViewNames   = 8
-	maxViewNameLen = 128
-)
+// maxViewNames bounds the repeated name parameter of the store view.
+const maxViewNames = 8
+
+// validViewName holds a name to the characters every object name grammar
+// uses (DNS labels, Status names with dots, base32 ids), so a name cannot
+// carry bytes that blur the cursor's framing, such as a NUL.
+func validViewName(n string) bool {
+	if n == "" || len(n) > object.MaxStatusName {
+		return false
+	}
+	for i := 0; i < len(n); i++ {
+		c := n[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
 
 // viewNames reads the repeated name parameter: sorted, without duplicates.
 func viewNames(q url.Values) ([]string, bool) {
@@ -213,7 +229,7 @@ func viewNames(q url.Values) ([]string, bool) {
 		return nil, false
 	}
 	for _, n := range names {
-		if n == "" || len(n) > maxViewNameLen {
+		if !validViewName(n) {
 			return nil, false
 		}
 	}
