@@ -272,7 +272,11 @@ func TestAdmitClosesAChannelOfAPeerRemovedMeanwhile(t *testing.T) {
 	go n.Serve(ctx, ln, in)
 	c, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
-		t.Fatal(err)
+		// The server may close before the connect call returns.
+		if !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatal(err)
+		}
+		return
 	}
 	defer c.Close()
 	// Closed with a reset or an end, not the safety-net timeout of a kept one.
