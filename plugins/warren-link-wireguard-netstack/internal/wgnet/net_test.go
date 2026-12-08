@@ -2,10 +2,12 @@ package wgnet
 
 import (
 	"context"
+	"golang.zx2c4.com/wireguard/tun/netstack"
 	"net"
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wglink"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
@@ -102,7 +104,7 @@ func TestServeHandsOverPeersOnlyAndTracksChannels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Read(make([]byte, 1)); err == nil {
+	if _, err := readOrTimeout(c); err == nil {
 		t.Error("a stranger was kept")
 	}
 	c.Close()
@@ -131,4 +133,118 @@ func TestServeHandsOverPeersOnlyAndTracksChannels(t *testing.T) {
 	oc.Close()
 	testwait.For(t, "the registry to forget the channel", func() bool { return n.Chans.Count(k1) == 0 })
 	got.release()
+}
+
+// readOrTimeout reads one byte; the deadline is a safety net so a regression
+// fails instead of hanging.
+func readOrTimeout(c net.Conn) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok a safety-net bound on a blocking read
+	return c.Read(make([]byte, 1))
+}
+
+type holdingInc struct{ got chan func() }
+
+func (h holdingInc) Incoming(_ context.Context, nc net.Conn, _ string, past func()) {
+	h.got <- past
+	_, _ = nc.Read(make([]byte, 1)) // held until the test closes it
+}
+
+// The pending limit is wired into the accept path: with the per key limit
+// taken and none released, the next connection from that peer is closed, and
+// it is let in again once one is released.
+func TestServeLimitsPendingPerKey(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	n := New(nil, nil)
+	n.Peers.Replace(map[string]netip.Addr{k1: netip.MustParseAddr("127.0.0.1")})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	in := holdingInc{got: make(chan func(), MaxPendingKey+2)}
+	go n.Serve(ctx, ln, in)
+	var rel []func()
+	for range MaxPendingKey {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		r, _ := testwait.Recv(t, in.got, "a pending connection")
+		rel = append(rel, r)
+	}
+	over, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer over.Close()
+	if _, err := readOrTimeout(over); err == nil {
+		t.Fatal("a connection over the per key limit was kept")
+	}
+	rel[0]()
+	again, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	testwait.Recv(t, in.got, "the connection after a release")
+}
+
+func testNet(t *testing.T) *netstack.Net {
+	t.Helper()
+	_, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("fd00::1")}, nil, 1420)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tnet
+}
+
+// A dial that fails reports the peer, so its endpoint is reset; one that was
+// only cancelled says nothing about it.
+func TestDialReportsFailuresButNotCancels(t *testing.T) {
+	failed := make(chan string, 4)
+	n := New(testNet(t), func(k string) { failed <- k })
+	n.Peers.Replace(map[string]netip.Addr{k1: netip.MustParseAddr("fd00::2")})
+
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := n.Dial(cctx, wglink.RouteAddress(k1)); err == nil {
+		t.Fatal("a cancelled dial succeeded")
+	}
+	select {
+	case k := <-failed:
+		t.Fatalf("a cancelled dial reported %s", k)
+	default:
+	}
+
+	dctx, dcancel := context.WithDeadline(context.Background(), time.Unix(1, 0)) // already past
+	defer dcancel()
+	if _, err := n.Dial(dctx, wglink.RouteAddress(k1)); err == nil {
+		t.Fatal("a dial past its deadline succeeded")
+	}
+	if k, _ := testwait.Recv(t, failed, "the failure report"); k != k1 {
+		t.Errorf("reported %q", k)
+	}
+}
+
+// A channel added for a peer that has gone from the table is closed at once.
+func TestRecheckClosesAChannelOfAGonePeer(t *testing.T) {
+	n := New(nil, nil)
+	a, b := net.Pipe()
+	defer b.Close()
+	oc := own.Wrap(a)
+	defer oc.Close()
+	n.Chans.Add(k1, oc)
+	n.recheck(k1, oc)
+	testwait.Closed(t, oc.Done(), "the channel of a peer that is not in the table")
+	oc2 := own.Wrap(func() net.Conn { x, y := net.Pipe(); t.Cleanup(func() { y.Close() }); return x }())
+	defer oc2.Close()
+	n.Peers.Replace(map[string]netip.Addr{k1: netip.MustParseAddr("fd00::2")})
+	n.recheck(k1, oc2)
+	select {
+	case <-oc2.Done():
+		t.Error("the channel of a known peer was closed")
+	default:
+	}
 }

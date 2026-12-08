@@ -148,6 +148,21 @@ func (m *Manager) Apply(now time.Time, peers []wglink.Peer) Actions {
 			a.Routes = a.Routes || r.everShook
 		}
 	}
+	// Peers in their grace count toward the cap and are the first to go when
+	// it binds, the longest gone first.
+	for len(m.recs) > wglink.MaxPeers {
+		var oldest string
+		for _, key := range m.keys() {
+			if r := m.recs[key]; !r.inPlan && (oldest == "" || r.graceAt.Before(m.recs[oldest].graceAt)) {
+				oldest = key
+			}
+		}
+		if oldest == "" {
+			break
+		}
+		a.Remove = append(a.Remove, oldest)
+		delete(m.recs, oldest)
+	}
 	return a
 }
 

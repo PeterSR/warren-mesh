@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wglink"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 func testDevice(t *testing.T, port int) *Device {
@@ -79,5 +80,45 @@ func TestBusyPortIsRecognised(t *testing.T) {
 	}
 	if IsAddrInUse(nil) || IsAddrInUse(io.EOF) {
 		t.Error("recognised something else")
+	}
+}
+
+// A port that is busy when the device is told to bind it must never end as a
+// success on another port. The netstack's own "up" request reaches the device
+// on its own goroutine at any time. The test starts with the device down (that
+// request has been served and the device taken down again) and plays the
+// request's worst moment: between the two steps of Up, it tries to bring the
+// device up and fails on the busy port, which resets the device's port to 0.
+func TestUpNeverSucceedsOnAnotherPort(t *testing.T) {
+	held, err := net.ListenUDP("udp", &net.UDPAddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	port := held.LocalAddr().(*net.UDPAddr).Port
+	d := testDevice(t, port)
+	testwait.For(t, "the netstack's own up request", func() bool {
+		st, err := d.State()
+		return err == nil && st.ListenPort != 0
+	})
+	if err := d.dev.Down(); err != nil {
+		t.Fatal(err)
+	}
+	d.betweenSteps = func() { _ = d.dev.Up() }
+	err = d.Up()
+	if err == nil {
+		st, _ := d.State()
+		t.Fatalf("Up reported success on port %d, not the busy %d", st.ListenPort, port)
+	}
+	if !IsAddrInUse(err) {
+		t.Errorf("not a busy port error: %v", err)
+	}
+	held.Close()
+	d.betweenSteps = nil
+	if err := d.Up(); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := d.State(); int(st.ListenPort) != port {
+		t.Errorf("bound %d, want %d", st.ListenPort, port)
 	}
 }

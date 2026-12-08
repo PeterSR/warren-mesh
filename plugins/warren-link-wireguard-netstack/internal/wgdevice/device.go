@@ -22,6 +22,8 @@ type Device struct {
 	Net  *netstack.Net
 	Addr netip.Addr // this node's tunnel address
 	port int
+
+	betweenSteps func() // a test hook: runs between the two steps of Up
 }
 
 // Open builds the netstack and the device with its private key. Up binds
@@ -44,15 +46,34 @@ func Open(addr netip.Addr, mtu int, priv [32]byte, listenPort int, log *slog.Log
 	return &Device{dev: dev, Bind: bind, Net: tnet, Addr: addr, port: listenPort}, nil
 }
 
-// Up makes one attempt to bind the UDP port and bring the device up. The
-// netstack asks the device to come up by itself when it is created, so the
-// port is set here, where a busy port is an error to retry, and Up is called
-// explicitly because a device whose own attempt failed stays down.
+// Up makes one attempt to bind the UDP port and bring the device up.
+//
+// The netstack asks the device to come up by itself when it is created, on
+// wireguard-go's own goroutine and at a time nobody controls. A bind that
+// fails resets the device's port to 0 and takes the device down, so a port
+// written before that attempt is lost and a later Up binds a random port. The
+// order here leaves no such window: bring the device up first (it binds some
+// port, or is up already), then write the port, which rebinds it and fails
+// while the port is busy, leaving the device up so the next attempt tries
+// again. The port actually bound is read back and must be the one asked for.
 func (d *Device) Up() error {
+	if err := d.dev.Up(); err != nil {
+		return err
+	}
+	if d.betweenSteps != nil {
+		d.betweenSteps()
+	}
 	if err := d.dev.IpcSet(fmt.Sprintf("listen_port=%d\n", d.port)); err != nil {
 		return err
 	}
-	return d.dev.Up()
+	st, err := d.State()
+	if err != nil {
+		return err
+	}
+	if d.port != 0 && int(st.ListenPort) != d.port {
+		return fmt.Errorf("the device bound UDP port %d, not the configured %d: %w", st.ListenPort, d.port, syscall.EADDRINUSE)
+	}
+	return nil
 }
 
 // IsAddrInUse reports whether err is a refusal to bind a port that is taken.

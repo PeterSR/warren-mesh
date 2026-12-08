@@ -1,6 +1,7 @@
 package wgdevice
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -277,5 +278,64 @@ func TestNextCheckDoesNotSpin(t *testing.T) {
 			t.Fatalf("still due at the time it was observed: %v", now.Sub(t0))
 		}
 		now = now.Add(time.Millisecond)
+	}
+}
+
+func TestGracePeersCountTowardTheCapAndGoFirst(t *testing.T) {
+	m := NewManager(testCfg)
+	var plan []wglink.Peer
+	mk := func(i int) wglink.Peer {
+		k := fmt.Sprintf("%064x", i+1)
+		return wglink.Peer{Key: k, Addr: netip.AddrFrom16([16]byte{0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, byte(i >> 16), byte(i >> 8), byte(i)})}
+	}
+	for i := range wglink.MaxPeers {
+		plan = append(plan, mk(i))
+	}
+	m.Apply(at(0), plan)
+	// Peers leave the plan one after another, then new ones come: the plan is
+	// full again, so those in their grace must go, the longest gone first.
+	m.Apply(at(1), plan[2:])
+	if got := len(m.Known()); got != wglink.MaxPeers {
+		t.Fatalf("known %d", got)
+	}
+	m.Apply(at(2), plan[3:])
+	plan2 := append(slices.Clone(plan[3:]), mk(5000), mk(5001), mk(5002))
+	a := m.Apply(at(3), plan2)
+	want := []string{plan[0].Key, plan[1].Key, plan[2].Key} // the longest gone first
+	if !slices.Equal(a.Remove, want) {
+		t.Fatalf("removed %v", a.Remove)
+	}
+	if got := len(m.Known()); got != wglink.MaxPeers {
+		t.Errorf("known %d, want the cap", got)
+	}
+}
+
+func TestLearnedNeedsAFreshHandshake(t *testing.T) {
+	m := NewManager(testCfg)
+	p := peer(1, "192.0.2.1:1")
+	m.Apply(at(0), []wglink.Peer{p})
+	if a := m.Observe(at(1000), state(at(10), "192.0.2.5:1", p.Key)); a.Learned {
+		t.Error("an endpoint was learned from a handshake 990 s old")
+	}
+	if _, ok := m.Learned()[p.Key]; ok {
+		t.Error("learned entry exists")
+	}
+	if a := m.Observe(at(1001), state(at(1000), "192.0.2.5:1", p.Key)); !a.Learned {
+		t.Error("a fresh handshake did not teach the endpoint")
+	}
+}
+
+func TestRenamedPeerResendsRoutes(t *testing.T) {
+	m := NewManager(testCfg)
+	p := peer(1, "192.0.2.1:1")
+	m.Apply(at(0), []wglink.Peer{p})
+	m.Observe(at(1), state(at(1), "192.0.2.1:1", p.Key))
+	p.Name = "renamed"
+	a := m.Apply(at(2), []wglink.Peer{p})
+	if !a.Routes {
+		t.Error("a new name did not change the routes")
+	}
+	if rs := m.Routes(); len(rs) != 1 || rs[0].Name != "renamed" {
+		t.Errorf("routes %+v", rs)
 	}
 }

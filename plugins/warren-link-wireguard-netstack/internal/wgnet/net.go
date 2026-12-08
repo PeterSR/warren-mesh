@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wglink"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
 	"golang.zx2c4.com/wireguard/tun/netstack"
@@ -156,6 +157,8 @@ type Net struct {
 	Peers  *PeerTable
 	Chans  *Registry
 	Limits *Limiter
+
+	wg sync.WaitGroup // the goroutines handing connections to Warren
 	// DialFailed is called with the key of a peer a dial to failed.
 	DialFailed func(key string)
 }
@@ -180,14 +183,26 @@ func (n *Net) Dial(ctx context.Context, address string) (net.Conn, error) {
 	}
 	c, err := n.Stack.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(addr, wglink.InnerPort))
 	if err != nil {
-		if n.DialFailed != nil {
+		// A dial that was cancelled says nothing about the peer.
+		if n.DialFailed != nil && !errors.Is(err, context.Canceled) {
 			n.DialFailed(key)
 		}
 		return nil, err
 	}
 	oc := own.Wrap(c)
 	n.Chans.Add(key, oc)
+	n.recheck(key, oc)
 	return oc, nil
+}
+
+// recheck closes a channel added to the registry for a peer that went in the
+// meantime. The peer's removal replaces the table first and interrupts its
+// channels after, so a channel added before the interrupt is closed by it, and
+// one added after it sees the peer gone here.
+func (n *Net) recheck(key string, oc *own.Conn) {
+	if _, ok := n.Peers.Addr(key); !ok {
+		oc.Interrupt()
+	}
 }
 
 // Poke opens one connection to the peer and drops it, to start a handshake
@@ -252,8 +267,14 @@ func (n *Net) admit(ctx context.Context, conn net.Conn, c Incomer) {
 	}
 	oc := own.Wrap(conn)
 	n.Chans.Add(key, oc)
-	go c.Incoming(ctx, oc, wglink.RouteAddress(key), release)
+	n.recheck(key, oc)
+	n.wg.Add(1)
+	joined.Go(&n.wg, func() { c.Incoming(ctx, oc, wglink.RouteAddress(key), release) })
 }
+
+// Wait returns once every connection handed to Warren has been let go: cancel
+// the context given to Serve first.
+func (n *Net) Wait() { n.wg.Wait() }
 
 // Listen starts the listener on the node's own tunnel address.
 func (n *Net) Listen(self netip.Addr) (net.Listener, error) {
