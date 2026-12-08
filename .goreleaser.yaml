@@ -40,7 +40,8 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-systemd
-    main: ./plugins/warren-systemd
+    dir: plugins/warren-systemd
+    main: .
     binary: warren-systemd
     env:
       - CGO_ENABLED=0
