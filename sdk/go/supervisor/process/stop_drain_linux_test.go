@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/procobs"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/internal/procobs"
 )
 
 // A program that writes a burst when it is asked to stop and ignores the

@@ -211,7 +211,7 @@ The Status always carries its state (when that is a valid one).
 ### Observing a launch's process
 
 Both first-party backends answer "is this launch's process running?" with
-one primitive, `internal/procobs`, which the SDK exports to plugins as
+one primitive, `sdk/go/internal/procobs`, which the SDK exports to plugins as
 `process.Observe`. Its verdict is one of five, and it never depends on the
 order in which a process's files were read:
 

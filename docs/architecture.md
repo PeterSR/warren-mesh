@@ -745,7 +745,7 @@ processes. Two supervisors ship:
   and starts the supervisor.
 
 Both supervisors judge a launch's process with one observation primitive
-(`internal/procobs`, exported to plugins as `process.Observe` in the SDK): a
+(`sdk/go/internal/procobs`, exported to plugins as `process.Observe` in the SDK): a
 launch is launching while its helper holds the launch lock, exited when a
 process handle opened before any read (a pidfd on Linux) says so, and every
 other read of the process only counts if it is still alive afterwards. An
@@ -815,7 +815,7 @@ too); the map is `scripts/layerlint/layers.txt`.
 | Layer | What goes here | May import |
 |---|---|---|
 | lib | Code that works unchanged in another project and names nothing of Warren: `sdk/go/lib/fsutil`, `own` (a network connection with one owner), `httpx` (serving on `own` connections), `h2c`, `hlc`, `semver`, `termsafe`, `upgrade`, `handover`, and the test helpers `testfd`, `testproc`, `openapitest`. | lib |
-| framework | Mechanisms and engines with no Warren nouns (process observation, loops, change sources). Declared in the layers file; `internal/procobs` (process observation) is the first. | lib, framework |
+| framework | Mechanisms and engines with no Warren nouns (process observation, loops, change sources). Declared in the layers file; `sdk/go/internal/procobs` (process observation) is the first. | lib, framework |
 | vocabulary | Names Warren's nouns, holds no long-lived runtime state and opens no sockets: `object`, `grammar`, `nodekey`, `member`, `apierr`, `invite`, `burrowproof`, `seal`, `platform`, and the SDK's contract packages (`sdk/go`, `sdk/go/selector`, `sdk/go/version`, `sdk/go/store`, `sdk/go/fetch`, `sdk/go/link`, `sdk/go/admission`, `sdk/go/client`). | lib, framework, vocabulary |
 | engine | A Warren subsystem with state and I/O: `store`, `receive`, `peer`, `mesh`, `svc`, `artifact`, `bundle`, `preset`, `admission`, `linkapi`, `supapi`, `sdk/go/supervisor` and its `process` backend, `sdk/go/link/bootstrap`, `sdk/go/link/tcplink`. | everything below |
 | composition | `internal/daemon`: wires the engines together. | everything below |

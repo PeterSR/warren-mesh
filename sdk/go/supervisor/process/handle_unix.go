@@ -2,7 +2,7 @@
 
 package process
 
-import "github.com/warren-mesh/warren-mesh/internal/procobs"
+import "github.com/warren-mesh/warren-mesh/sdk/go/internal/procobs"
 
 // Handle refers to one process for as long as it is open (a pidfd on
 // Linux), never to another process that took its pid. A backend whose

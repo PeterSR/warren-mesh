@@ -21,7 +21,7 @@ internal/testproc lib
 sdk/go/lib/upgrade lib
 
 # framework: engines and mechanisms with no Warren nouns; imports lib only.
-internal/procobs framework
+sdk/go/internal/procobs framework
 
 # vocabulary: names Warren's domain nouns; no long-lived runtime state.
 # sdk/go/lib/platform still mixes OS calls with Warren's directory layout; it

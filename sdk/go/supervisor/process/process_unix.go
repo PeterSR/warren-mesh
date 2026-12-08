@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/procobs"
+	"github.com/warren-mesh/warren-mesh/sdk/go/internal/procobs"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )

@@ -8,3 +8,4 @@ internal/own sdk/go/lib/own
 internal/httpx sdk/go/lib/httpx
 internal/grammar sdk/go/lib/grammar
 internal/platform sdk/go/lib/platform
+internal/procobs sdk/go/internal/procobs
