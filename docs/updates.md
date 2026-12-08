@@ -245,7 +245,7 @@ request intake limit, the 24 hour request expiry and the 30 minute guard
 window. The NodePolicy request of a key granted `*` by an exact-key rule always
 goes first. The rollback penalty is held in memory only: a restart forgets it
 (only rollbacks done during recovery set it again), and Distribution guards are
-not part of the request ordering. `warren status` lists open guards; `apply|delete|stop|start
+not part of the request ordering. `warren status` lists open guards (the GUARDS table, `guards` with `-o json`); `apply|delete|stop|start
 --node` wait for a guarded change's confirm or rollback (`guard` in the
 answer). No guard applies when the principal is the node itself.
 
@@ -272,7 +272,7 @@ version. Wave n opens when every key of the earlier waves has published
 healthy evidence for the attempt (the Rollout uid and the Distribution
 digest) or is in `skip`. **Missing evidence stalls** (a sleeping laptop);
 `warren rollout skip <rollout> <node>` signs a new Rollout version that skips
-it; a skipped node's failure does not stop the others either. Within an
+it (it prints `rollout <rollout> continues past <node>`); a skipped node's failure does not stop the others either. Within an
 attempt only `paused` and `skip` may change.
 
 Each node journals its progress before publishing it as
@@ -380,7 +380,7 @@ replace it through the same store API ([store-api.md](store-api.md)).
 
 ## Cleanup
 
-Hourly, or with `warren gc`: extracted bundles go unless a committed Program
+Hourly, or with `warren gc` (which prints a line such as `gc removed 3 objects (2 bundles, 1 artifact), freed 1.2 MiB, kept 5`; `-o json` gives the lists): extracted bundles go unless a committed Program
 or an applied (current or pinned) version names them; each mesh rewrites
 `<lib>/refs/<mesh>` with what it references (committed Program artifacts,
 applied bundles and the artifacts they name, the artifacts of the pinned

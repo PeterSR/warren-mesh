@@ -130,7 +130,7 @@ needs its link plugin before it can join) and are committed right after
 | `GET /v1/control/peers` | `warren peers` | other members, local labels, clocks |
 | `PUT /v1/control/peers/{key}/labels` | `warren peers label <node> k=v...` | this node's own labels for a key |
 | `POST /v1/control/clock/reset` | `warren clock reset` | set the clock floor to the wall time |
-| `GET /v1/control/objects` | `warren get [kind [name]] [--node n] [-o yaml\|manifest]` | committed objects, each with `local` when this node's operator applied it; `--node "*"` every stored version; `-o manifest` prints them as `apply -f` takes them back |
+| `GET /v1/control/objects` | `warren get [kind [name]] [--node n] [-o wide\|json\|yaml\|name\|manifest]` | committed objects, each with `local` when this node's operator applied it; `--node "*"` every stored version; `-o manifest` prints them as `apply -f` takes them back |
 | `POST /v1/control/apply` | `warren apply -f f [--node n]`, `warren add <binary>` | commit objects, or request them on another node |
 | `POST /v1/control/delete` | `warren delete <kind> <name>`, `-f f`, `--by <key>`, each with `[--node n]`; `warren delete Distribution <name> --orphan` | tombstones; `by` deletes all a key deployed; `orphan` keeps what a Distribution owns |
 | `POST /v1/control/endorse` | `warren endorse <node> <claim> [revoke]` | endorse (or revoke) a label or ServiceName claim of a member |
@@ -139,6 +139,59 @@ needs its link plugin before it can join) and are committed right after
 | `POST /v1/control/enabled` | `warren stop <program>`, `warren start <program>`, with `[--node n]` | change only `spec.enabled` |
 | `POST /v1/control/secrets` | `warren secret create <name> ...` | create or change one of this node's Secrets ([secrets.md](secrets.md)) |
 | `POST /v1/control/secrets/reveal` | `warren secret reveal <name> [value] [--from n]` | decrypt a Secret this node created or was sealed |
+
+### Output of the `warren` command
+
+The JSON in this document is what the API answers. The `warren` command shows
+it for people, as text, unless you ask for another form with `-o` (or
+`--output`). Text is the default every time, whether or not standard output
+is a terminal, so a script that reads the answer passes `-o json`.
+
+| `-o` | What it prints |
+|---|---|
+| `text` | the default: key and value lines and tables (upper case headers, aligned columns, ages such as `12s`, `5m`, `3h`, `2d`, `<none>` for an empty value), or one line saying what happened |
+| `wide` | the text with more columns |
+| `json` | the API's answer, indented |
+| `yaml` | the same data as YAML |
+| `name` | one `kind/name` per line, where that makes sense (`members`, `peers`, `get`, changes, `gc`, `init`, `join`, `peers label`, `endorse`, `rollout skip`) |
+| `manifest` | `get` only: the objects as `apply -f` takes them |
+
+`--no-headers` leaves the column headers out of a table. A mode a command does
+not take is refused before the command calls the node, so nothing changes
+when it is refused. Text from other nodes (names, labels, reasons) is cleaned
+of what a terminal would act on in every form, and a cell is always one line.
+`warren get` takes a kind by its plural, singular or short name, in any case
+(`programs`, `program`, `Program`, `prog`), and shows a table of the common
+columns and the kind's own:
+
+```
+$ warren get programs
+NAME    NODE     SEQ   AGE   PATH                          ENABLED
+bench   laptop   7     2d    /usr/local/bin/warren-bench   yes
+```
+
+`warren status` shows:
+
+```
+NODE:        laptop
+MESH:        jmvrog2qyvqdjlkr2y2pk2dobzvvxdmf
+STATE:       active
+MEMBERS:     3
+GENERATION:  42
+SUPERVISOR:  systemd
+
+LINKS
+NAME   PROGRAM                 UP    ADDRESS
+tcp    warren-link-tcp         yes   10.0.0.1:7000
+
+PEERS
+NAME          ACTIVE   UP    CLOCK     LAST SEEN
+agent         yes      yes   ok        12s
+```
+
+followed by PROGRAMS, SECRETS and GUARDS tables when there is something to
+list. `get` shows `SEQ`, the signer's sequence number of the version, where the
+JSON has `seq`.
 
 ### Changes
 
@@ -162,7 +215,7 @@ role or NodePolicy commits under the lockout guard: the answer waits until
 this node's Warren confirmed it over a fresh pipe or the guard rolled it back,
 and says which in `guard`. When a change ends early the
 answer has `stopped` with the reason, and the changes listed before it stand;
-the `warren` command prints them and exits 1. A `stale-base` needs a new
+the `warren` command shows them and exits 1. A `stale-base` needs a new
 change after reading the object again.
 
 ### Status

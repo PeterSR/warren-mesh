@@ -35,7 +35,8 @@ warren secret create db --endorsed label:tier=prod --program bench \
     --from-file password=./password.txt
 warren secret create db --for server --for home      # change who gets it, keep the values
 warren secret create db --from-file password=-    # new values from stdin: a new epoch
-warren secret reveal db                           # as JSON
+warren secret reveal db                           # a table of the values
+warren secret reveal db -o json                   # the same as JSON, for a script
 warren secret reveal db password | consumer       # one value, raw (to a pipe)
 warren secret reveal db password --raw            # the same, to a terminal
 warren delete Secret db
@@ -50,9 +51,12 @@ the current values stay; without `--program` the current list stays.
 is meant to be piped; it is the one place Warren does not clean text for the
 terminal, so when standard output is a terminal it refuses unless you pass
 `--raw`, because a Secret's value can come from another member. Without
-a value name it prints JSON in which every character a terminal could act on
-(C1 controls, bidi and other format characters) is written as a `\u` escape,
-so the output parses to the same values and shows nothing hostile.
+a value name it prints the Secret's name, creator and epoch and a table of
+its values (a value that is not text shows as `<binary, N bytes>`), cleaned
+of what a terminal could act on. With `-o json` it prints JSON in which every
+character a terminal could act on (C1 controls, bidi and other format
+characters) is written as a `\u` escape, so the output parses to the same
+values and shows nothing hostile.
 `reveal` works for the creator and for any node a Secret is sealed to; it
 answers the local operator only.
 
@@ -108,7 +112,7 @@ spec:
   `notify` does not, and the program learns of it from `GET /v1/secrets`
   (Programs with a Service only). Env delivery always restarts.
 
-`warren status` lists every entry with its state: `delivered`, `kept`,
+`warren status` lists every entry in its SECRETS table (`-o json`: `secrets`) with its state: `delivered`, `kept`,
 `unavailable` (with the reason), `refused` (the entry asks for something this
 node will not do, including env values that are not UTF-8 text without NUL),
 `write-failed` or `undecryptable` (the delivered version's data key does

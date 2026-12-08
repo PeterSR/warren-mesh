@@ -4,6 +4,7 @@ STATE:       active
 MEMBERS:     3
 GENERATION:  42
 SUPERVISOR:  systemd
+STALE:       1 object deployed by a key the policy no longer accepts
 
 LINKS
 NAME   PROGRAM                 UP    ADDRESS
@@ -19,3 +20,12 @@ PROGRAMS
 NAME    STATE                AGE
 bench   running              3h
 web     stopped (disabled)   2d
+
+SECRETS
+PROGRAM   SECRET   FROM     STATE
+web       db       laptop   delivered
+web       tls      agent    unavailable
+
+GUARDS
+KIND         SUBJECT   STATE   REASON
+NodePolicy   policy    ready   <none>

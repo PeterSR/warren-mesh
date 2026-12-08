@@ -184,18 +184,18 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 	ok(a, "install", "--preset", "linux-exec", "--artifacts", bins, "--trust-key", key.String(), "--node", "alpha",
 		"--link-shared", "tcp="+sharedFile, "--link-config", "tcp="+configFile)
 	var alpha daemon.Status
-	if err := json.Unmarshal([]byte(ok(a, "status")), &alpha); err != nil {
+	if err := json.Unmarshal([]byte(ok(a, "status", "-o", "json")), &alpha); err != nil {
 		t.Fatal(err)
 	}
 	if alpha.Node != "alpha" || alpha.Mesh == "" || alpha.Supervisor != "exec" {
 		t.Fatalf("unexpected genesis: %+v", alpha)
 	}
-	if raw := ok(a, "get", "NodePolicy"); !strings.Contains(raw, `"accept": []`) {
+	if raw := ok(a, "get", "NodePolicy", "-o", "json"); !strings.Contains(raw, `"accept": []`) {
 		t.Fatalf("genesis policy: %s", raw)
 	}
 
 	testwait.For(t, "alpha's tcp and ssh links up", func() bool {
-		raw, err := run(a, "status")
+		raw, err := run(a, "status", "-o", "json")
 		var s daemon.Status
 		return err == nil && json.Unmarshal([]byte(raw), &s) == nil && s.Links["tcp"].Up && s.Links["ssh"].Up
 	})
@@ -219,7 +219,7 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	var beta daemon.Status
-	if err := json.Unmarshal([]byte(ok(b, "status")), &beta); err != nil {
+	if err := json.Unmarshal([]byte(ok(b, "status", "-o", "json")), &beta); err != nil {
 		t.Fatal(err)
 	}
 	if beta.Node != "beta" || beta.Mesh != alpha.Mesh || beta.Staged != 0 {
@@ -231,7 +231,7 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 		t.Fatalf("the target's warren command: %v %s", err, out)
 	}
 	testwait.For(t, "alpha to list beta's key in beta's status", func() bool {
-		raw, err := run(a, "status", "--node", "beta")
+		raw, err := run(a, "status", "--node", "beta", "-o", "json")
 		return err == nil && strings.Contains(raw, beta.Key)
 	})
 	attemptDir := filepath.Join(a, "s", "inst", "burrow")
@@ -287,20 +287,20 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 	}
 
 	for _, dir := range []string{a, b} {
-		if raw := ok(dir, "get", "Link", "tcp"); !strings.Contains(raw, "from-the-sponsor") {
+		if raw := ok(dir, "get", "Link", "tcp", "-o", "json"); !strings.Contains(raw, "from-the-sponsor") {
 			t.Fatalf("the Link's shared section is not the sponsor's on %s: %s", filepath.Base(dir), raw)
 		}
 	}
-	if raw := ok(a, "get", "Link", "tcp"); !strings.Contains(raw, "sponsor-only-value") {
+	if raw := ok(a, "get", "Link", "tcp", "-o", "json"); !strings.Contains(raw, "sponsor-only-value") {
 		t.Fatalf("the sponsor lost its own config: %s", raw)
 	}
-	if raw := ok(b, "get", "Link", "tcp"); strings.Contains(raw, "sponsor-only-value") || strings.Contains(raw, "pernode") {
+	if raw := ok(b, "get", "Link", "tcp", "-o", "json"); strings.Contains(raw, "sponsor-only-value") || strings.Contains(raw, "pernode") {
 		t.Fatalf("the sponsor's per-node config was copied to the target: %s", raw)
 	}
-	if raw := ok(b, "status"); strings.Contains(raw, `"note"`) {
+	if raw := ok(b, "status", "-o", "json"); strings.Contains(raw, `"note"`) {
 		t.Fatalf("the target carries the sponsor's shared section but is warned: %s", raw)
 	}
-	policy := ok(b, "get", "NodePolicy")
+	policy := ok(b, "get", "NodePolicy", "-o", "json")
 	if !strings.Contains(policy, `"name": "admin"`) || !strings.Contains(policy, alpha.Key) || !strings.Contains(policy, `"*"`) {
 		t.Fatalf("missing admin policy: %s", policy)
 	}
@@ -320,7 +320,7 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 		t.Fatalf("remote status without a grant: %s", raw)
 	}
 	var members struct{ Members []struct{ Key string } }
-	if raw := ok(a, "members"); json.Unmarshal([]byte(raw), &members) != nil || len(members.Members) != 2 {
+	if raw := ok(a, "members", "-o", "json"); json.Unmarshal([]byte(raw), &members) != nil || len(members.Members) != 2 {
 		t.Fatalf("expected exactly two members: %s", raw)
 	}
 	same, err := os.ReadFile(betaKeyPath)

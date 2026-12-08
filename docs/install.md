@@ -381,7 +381,8 @@ names a key, which must then hold an authenticated peer session.
 Delivering the invitation to a Windows target (through PowerShell) is not
 tested in CI; reports are welcome.
 
-`warren status --node NAME` and `warren logs [PROGRAM] --node NAME` use the
+`warren status --node NAME` (it takes `-o json` like `warren status`) and
+`warren logs [PROGRAM] --node NAME` use the
 member's peer session. The target's committed policy authorizes each call.
 A policy can grant `status` and `logs` independently. `logs -f` stops
 when the grant is withdrawn.

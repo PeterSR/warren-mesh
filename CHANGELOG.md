@@ -7,6 +7,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The `warren` command prints text by default instead of the control API's JSON: tables for `status`, `members`, `peers` and `get`, and one line for `init`, `join`, `leave`, `gc`, `endorse`, `clock reset`, `rollout skip` and `peers label`. **Scripts that read the old JSON must pass `-o json`**, which prints what the default printed before (`get` used to take `-o yaml` and `-o manifest`, which are unchanged). Every command that shows an answer takes `-o text|wide|json|yaml|name` (also `--output`) and `--no-headers`; text is the default whether or not standard output is a terminal. `warren get` takes a kind by its plural, singular or short name (`programs`, `prog`). The `get` table shows `SEQ` (the version's sequence number, not a generation). `invite` still prints the code alone, and `-o json` gives `{"code": ...}` ([control API](docs/control-api.md#output-of-the-warren-command)).
+
 ### SDK
 
 - The Go SDK is now its own module, `github.com/warren-mesh/warren-mesh/sdk/go`, with packages at

@@ -140,7 +140,8 @@ node key here, else `default`). The local name only picks the directories,
 sockets and supervisor units; it never travels.
 
 `warren init [--node <name>]` starts a new mesh with this node as its first
-member. `warren join` and `warren install --join-file` join an existing one.
+member (it prints `node <name> started mesh <id>`; `-o json` prints the control
+API's answer). `warren join` and `warren install --join-file` join an existing one.
 Several meshes on one machine are several Warren processes, one per local
 mesh name, with nothing shared but the lib directory.
 

@@ -71,12 +71,53 @@
   ],
   "generation": 42,
   "staged": 0,
-  "staleBy": [],
-  "secrets": [],
+  "staleBy": [
+    {
+      "identity": {
+        "kind": "Program",
+        "name": "old"
+      },
+      "digest": "sha256:x",
+      "uid": "u",
+      "by": "ed25519:k"
+    }
+  ],
+  "secrets": [
+    {
+      "program": "web",
+      "secret": "db",
+      "from": "laptop",
+      "as": "env",
+      "onChange": "restart",
+      "state": "delivered",
+      "epoch": "e1"
+    },
+    {
+      "program": "web",
+      "secret": "tls",
+      "from": "agent",
+      "as": "file",
+      "onChange": "notify",
+      "state": "unavailable",
+      "reason": "no epoch yet"
+    }
+  ],
   "store": {
     "bytes": 1258291,
     "limit": 268435456,
     "versions": 14,
     "parked": 0
-  }
+  },
+  "guards": [
+    {
+      "id": 1,
+      "attempt": "a1",
+      "kind": "NodePolicy",
+      "subject": "policy",
+      "subjectKind": "object",
+      "state": "ready",
+      "readyAt": "2026-12-08T12:00:30Z",
+      "confirmDeadline": "2026-12-08T12:05:00Z"
+    }
+  ]
 }

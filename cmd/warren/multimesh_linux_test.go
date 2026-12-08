@@ -148,7 +148,7 @@ func (e *hostEnv) ok(n *hostNode, mesh string, args ...string) string {
 
 func (e *hostEnv) status(n *hostNode, mesh string) (daemon.Status, error) {
 	var s daemon.Status
-	out, err := e.run(n, nil, "--mesh", mesh, "status")
+	out, err := e.run(n, nil, "--mesh", mesh, "status", "-o", "json")
 	if err != nil {
 		return s, fmt.Errorf("%v: %s", err, out)
 	}
@@ -399,11 +399,11 @@ func TestTwoMeshesOnOneHost(t *testing.T) {
 	if err == nil || !strings.Contains(out, "several meshes here (alpha, beta)") {
 		t.Fatalf("no choice among several meshes: %v %s", err, out)
 	}
-	out, err = e.run(host, []string{"WARREN_MESH=beta"}, "status")
+	out, err = e.run(host, []string{"WARREN_MESH=beta"}, "status", "-o", "json")
 	if err != nil || !strings.Contains(out, hb.Key) {
 		t.Fatalf("WARREN_MESH: %v %s", err, out)
 	}
-	out, err = e.run(host, []string{"WARREN_MESH=beta"}, "--mesh", "alpha", "status")
+	out, err = e.run(host, []string{"WARREN_MESH=beta"}, "--mesh", "alpha", "status", "-o", "json")
 	if err != nil || !strings.Contains(out, ha.Key) {
 		t.Fatalf("--mesh must beat WARREN_MESH: %v %s", err, out)
 	}
@@ -482,7 +482,7 @@ func TestTwoMeshesOnOneHost(t *testing.T) {
 	waitGet := func(n *hostNode, mesh, want string) {
 		t.Helper()
 		testwait.For(t, fmt.Sprintf("%s/%s to see %s", n.name, mesh, want), func() bool {
-			out, err := e.run(n, nil, "--mesh", mesh, "get", "Program", "--node", "*")
+			out, err := e.run(n, nil, "--mesh", mesh, "get", "Program", "--node", "*", "-o", "json")
 			return err == nil && strings.Contains(out, want)
 		})
 	}
@@ -502,7 +502,7 @@ func TestTwoMeshesOnOneHost(t *testing.T) {
 		{host, "alpha", "worker-beta", "worker-alpha", []string{hb.Key, pbS.Key}},
 		{host, "beta", "worker-alpha", "worker-beta", []string{ha.Key, paS.Key}},
 	} {
-		got := e.ok(c.n, c.mesh, "get", "Program", "--node", "*")
+		got := e.ok(c.n, c.mesh, "get", "Program", "--node", "*", "-o", "json")
 		if strings.Contains(got, c.other) || !strings.Contains(got, c.own) {
 			t.Fatalf("%s/%s objects: %s", c.n.name, c.mesh, got)
 		}
@@ -511,7 +511,7 @@ func TestTwoMeshesOnOneHost(t *testing.T) {
 			t.Fatalf("%s/%s members: %+v %v", c.n.name, c.mesh, s, err)
 		}
 		for _, k := range c.others {
-			if strings.Contains(e.ok(c.n, c.mesh, "members"), k) {
+			if strings.Contains(e.ok(c.n, c.mesh, "members", "-o", "json"), k) {
 				t.Fatalf("%s/%s lists a member of the other mesh", c.n.name, c.mesh)
 			}
 		}
@@ -683,7 +683,7 @@ func concurrentGC(t *testing.T, e *hostEnv, host *hostNode, hb daemon.Status) {
 				return
 			default:
 			}
-			out, err := e.run(host, nil, "--mesh", "alpha", "gc")
+			out, err := e.run(host, nil, "--mesh", "alpha", "gc", "-o", "json")
 			if err != nil {
 				t.Errorf("gc: %v\n%s", err, out)
 				return

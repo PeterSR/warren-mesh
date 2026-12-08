@@ -5,6 +5,7 @@ STATE:       active
 MEMBERS:     3
 GENERATION:  42
 SUPERVISOR:  systemd
+STALE:       1 object deployed by a key the policy no longer accepts
 STORE:       1.2 MiB of 256.0 MiB, 14 versions, 0 parked
 
 LINKS
@@ -21,3 +22,12 @@ PROGRAMS
 NAME    STATE                AGE   PID      RESTARTS   DETAIL
 bench   running              3h    4242     1          <none>
 web     stopped (disabled)   2d    <none>   0          stopped by the operator
+
+SECRETS
+PROGRAM   SECRET   FROM     STATE         AS     ONCHANGE   EPOCH    REASON
+web       db       laptop   delivered     env    restart    e1       <none>
+web       tls      agent    unavailable   file   notify     <none>   no epoch yet
+
+GUARDS
+KIND         SUBJECT   STATE   REASON   READY AT               CONFIRM BY
+NodePolicy   policy    ready   <none>   2026-12-08T12:00:30Z   2026-12-08T12:05:00Z

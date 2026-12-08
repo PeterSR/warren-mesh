@@ -4,6 +4,7 @@ STATE:       active
 MEMBERS:     3
 GENERATION:  42
 SUPERVISOR:  systemd
+STALE:       1 object deployed by a key the policy no longer accepts
 
 LINKS
 tcp   warren-link-tcp         yes   10.0.0.1:7000
@@ -16,3 +17,10 @@ homeserver2   yes   no    warning   5m
 PROGRAMS
 bench   running              3h
 web     stopped (disabled)   2d
+
+SECRETS
+web   db    laptop   delivered
+web   tls   agent    unavailable
+
+GUARDS
+NodePolicy   policy   ready   <none>

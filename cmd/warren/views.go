@@ -78,9 +78,6 @@ var statusView = outView{text: textOf(func(d *doc, s daemon.Status) {
 		slices.Sort(names)
 		d.kv("CONFLICTS", strings.Join(names, ","))
 	}
-	if len(s.Guards) > 0 {
-		d.kv("GUARDS", plural(len(s.Guards), "open guard"))
-	}
 	if s.StateRegressed > 0 {
 		d.kv("REGRESSED", plural(int(s.StateRegressed), "own version")+" overridden")
 	}
@@ -116,6 +113,24 @@ var statusView = outView{text: textOf(func(d *doc, s daemon.Status) {
 		}
 		d.section("PROGRAMS")
 		d.table([]col{{"NAME", false}, {"STATE", false}, {"AGE", false}, {"PID", true}, {"RESTARTS", true}, {"DETAIL", true}}, rows)
+	}
+	if len(s.Secrets) > 0 {
+		var rows [][]string
+		for _, e := range s.Secrets {
+			rows = append(rows, []string{e.Program, e.Secret, e.From, e.State, e.As, e.OnChange, e.Epoch, e.Reason})
+		}
+		d.section("SECRETS")
+		d.table([]col{{"PROGRAM", false}, {"SECRET", false}, {"FROM", false}, {"STATE", false},
+			{"AS", true}, {"ONCHANGE", true}, {"EPOCH", true}, {"REASON", true}}, rows)
+	}
+	if len(s.Guards) > 0 {
+		var rows [][]string
+		for _, g := range s.Guards {
+			rows = append(rows, []string{g.Kind, g.Subject, g.State, g.Reason, g.ReadyAt, g.ConfirmDeadline})
+		}
+		d.section("GUARDS")
+		d.table([]col{{"KIND", false}, {"SUBJECT", false}, {"STATE", false}, {"REASON", false},
+			{"READY AT", true}, {"CONFIRM BY", true}}, rows)
 	}
 	d.flush()
 })}

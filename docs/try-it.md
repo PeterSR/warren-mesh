@@ -27,6 +27,24 @@ Make sure `~/.local/bin` is on your `PATH`, then:
 warren status
 ```
 
+```
+NODE:        laptop
+MESH:        jmvrog2qyvqdjlkr2y2pk2dobzvvxdmf
+STATE:       active
+MEMBERS:     1
+GENERATION:  9
+SUPERVISOR:  systemd
+
+LINKS
+NAME   PROGRAM          UP    ADDRESS
+tcp    warren-link-tcp  yes   192.168.1.20:7779
+ssh    warren-link-ssh  yes   <none>
+
+PROGRAMS
+NAME    STATE     AGE
+update  running   12s
+```
+
 To download by hand instead, take `warren-linux-amd64` or `warren-linux-arm64` from the release,
 put it on your `PATH` as `warren`, and run `warren install --node laptop`.
 
@@ -35,8 +53,9 @@ fetches the signed preset for your platform (a signed list of the binaries a
 node runs and how to start them) and the programs it names from the same
 release, and checks them against those keys. Warren now runs under a systemd
 user unit and starts when you log in. It started a TCP link on port 7779, an
-SSH link and the update program. `warren status` prints JSON with the node,
-its peers and its programs. Run `warren --help` to list the commands.
+SSH link and the update program. `warren status` prints the node, its links,
+its peers and its programs as text; `-o wide` adds columns and `-o json` prints
+the control API's answer for scripts. Run `warren --help` to list the commands.
 
 ## 2. Add the server
 
@@ -52,6 +71,12 @@ link:
 ssh user@server loginctl enable-linger   # accept the host key; keep Warren running after logout
 warren burrow user@server --node server
 warren members
+```
+
+```
+NAME     KEY                                                   ACTIVE   LEFT
+laptop   ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   yes      no
+server   ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI   yes      no
 ```
 
 The first SSH line accepts the server's host key and runs
