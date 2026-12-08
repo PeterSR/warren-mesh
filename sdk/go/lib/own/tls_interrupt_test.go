@@ -151,6 +151,17 @@ func interruptInsideATLSCloseWrite(t *testing.T, startLate, interruptLate time.D
 	go func() { cw <- c.CloseWrite() }()
 	testwait.Closed(t, g.entered, "CloseWrite to get to the TLS layer")
 	time.Sleep(interruptLate) // testwait:ok the stall hook that delays the Interrupt
+	// Neither CloseWrite nor the writer may have ended: the writer holds the
+	// layer, so CloseWrite waits in it. If one has, the premise is gone (the
+	// writer was not blocked, say because the socket took all 8 MiB) and a nil
+	// from CloseWrite would be right, so say that instead of a wrong verdict.
+	select {
+	case err := <-cw:
+		t.Fatalf("CloseWrite returned %v before the Interrupt: the writer did not hold the layer", err)
+	case w := <-writer:
+		t.Fatalf("the writer ended (n=%d, err=%v) before the Interrupt: the peer's socket took all of the write", w.n, w.err)
+	default:
+	}
 	start := time.Now()
 	c.Interrupt()
 	err, _ := testwait.Recv(t, cw, "CloseWrite to end")
