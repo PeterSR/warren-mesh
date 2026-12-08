@@ -237,6 +237,10 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 	if code != 0 || strings.Contains(out, "ACTIVE") || !strings.Contains(out, "laptop") {
 		t.Errorf("--output text --no-headers: %q", out)
 	}
+	// --no-headers=false is not --no-headers.
+	if out, _, code := run("members", "--no-headers=false"); code != 0 || !strings.Contains(out, "ACTIVE") {
+		t.Errorf("--no-headers=false: exit %d, %q", code, out)
+	}
 	// -o and --no-headers where they would be ignored are refused before any call.
 	for _, args := range [][]string{
 		{"secret", "reveal", "db", "key", "--no-headers"},

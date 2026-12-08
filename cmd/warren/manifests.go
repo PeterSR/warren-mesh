@@ -48,6 +48,13 @@ func readManifests(path, exe string) ([]daemon.Manifest, error) {
 		} else if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+		// yaml.v3's own checks (duplicate keys, alias bombs, anchors that
+		// hold themselves) run when a node is decoded into a value, not when
+		// it is only parsed, so decode it once before reading it by hand.
+		var check any
+		if err := node.Decode(&check); err != nil {
+			return nil, fmt.Errorf("%s: document %d: %w", path, i, err)
+		}
 		doc, err := yamlToJSON(&node, 0)
 		if err != nil {
 			return nil, fmt.Errorf("%s: document %d: %w", path, i, err)
@@ -485,6 +492,18 @@ func yamlToJSON(n *yaml.Node, depth int) (any, error) {
 	if depth > 64 {
 		return nil, errors.New("too deeply nested")
 	}
+	// Only the core schema's tags: a custom tag would be dropped, and
+	// !!binary decoded, without a word.
+	switch n.Kind {
+	case yaml.MappingNode:
+		if t := n.ShortTag(); t != "!!map" {
+			return nil, fmt.Errorf("line %d: the tag %s is not accepted", n.Line, t)
+		}
+	case yaml.SequenceNode:
+		if t := n.ShortTag(); t != "!!seq" {
+			return nil, fmt.Errorf("line %d: the tag %s is not accepted", n.Line, t)
+		}
+	}
 	switch n.Kind {
 	case yaml.DocumentNode:
 		if len(n.Content) == 0 {
@@ -556,16 +575,21 @@ func yamlToJSON(n *yaml.Node, depth int) (any, error) {
 			return json.Number(n.Value), nil
 		case "!!null":
 			return nil, nil
-		case "!!str":
+		case "!!str", "!!timestamp", "!!merge":
+			// A timestamp is the text as written, not a time rewritten.
 			if plainNumber(n) {
 				return json.Number(n.Value), nil
 			}
+			return n.Value, nil
+		case "!!bool":
+			if n.Value == "true" || n.Value == "True" || n.Value == "TRUE" {
+				return true, nil
+			}
+			if n.Value == "false" || n.Value == "False" || n.Value == "FALSE" {
+				return false, nil
+			}
 		}
-		var v any
-		if err := n.Decode(&v); err != nil {
-			return nil, err
-		}
-		return v, nil
+		return nil, fmt.Errorf("line %d: %s is not a JSON value", n.Line, n.ShortTag())
 	}
 	return nil, fmt.Errorf("line %d: unsupported YAML", n.Line)
 }

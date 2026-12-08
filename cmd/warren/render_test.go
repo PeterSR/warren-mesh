@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/warren-mesh/warren-mesh/internal/daemon"
 	"go.yaml.in/yaml/v3"
 	"os"
 	"path/filepath"
@@ -578,7 +579,8 @@ func TestManifestRoundTripKeepsNumbers(t *testing.T) {
 		}
 		spec += fmt.Sprintf(`"n%d":%s`, i, n)
 	}
-	spec += `}}`
+	// Strings that look like numbers stay strings, quoted on output.
+	spec += `,"s1":"1e400","s2":"123456789012345678901234567890","s3":"007"}}`
 	obj := `{"apiVersion":"warren/v1","kind":"Program","metadata":{"name":"x"},"spec":` + spec + `}`
 	raw := []byte(`{"objects":[{"object":` + obj + `}]}`)
 	var buf bytes.Buffer
@@ -600,6 +602,16 @@ func TestManifestRoundTripKeepsNumbers(t *testing.T) {
 		if !strings.Contains(string(ms[0].Spec), fmt.Sprintf(`"n%d":%s`, i, n)) {
 			t.Errorf("%s did not come back as written: %s", n, ms[0].Spec)
 		}
+	}
+	for _, want := range []string{`"s1":"1e400"`, `"s2":"123456789012345678901234567890"`, `"s3":"007"`} {
+		if !strings.Contains(string(ms[0].Spec), want) {
+			t.Errorf("%s did not stay a string: %s", want, ms[0].Spec)
+		}
+	}
+	// Our own output never tags a number, so the tagged forms the reader
+	// refuses cannot be in it.
+	if strings.Contains(buf.String(), "!!") {
+		t.Errorf("a tag in the manifest:\n%s", buf.String())
 	}
 }
 
@@ -653,5 +665,68 @@ func TestSameSpecComparesNumbersAsWritten(t *testing.T) {
 	b := map[string]json.RawMessage{"n": json.RawMessage(`9007199254740992`)}
 	if sameSpec(a, b) || !sameSpec(a, a) {
 		t.Error("sameSpec rounds numbers")
+	}
+}
+
+func readDoc(t *testing.T, doc string) ([]daemon.Manifest, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "m.yaml")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return readManifests(path, "")
+}
+
+const manifestHead = "kind: Program\nmetadata: {name: x}\n"
+
+// What the YAML library checks when it decodes into a value is still
+// checked: duplicate keys, alias bombs and anchors that hold themselves.
+func TestReadManifestsKeepsTheYAMLChecks(t *testing.T) {
+	for name, doc := range map[string]string{
+		"duplicate key in the spec": manifestHead + "spec: {path: /bin/x, dup: 1, dup: 2}\n",
+		"duplicate kind":            manifestHead + "kind: Service\nspec: {path: /bin/x}\n",
+		"self-referencing mapping":  manifestHead + "spec: {path: /bin/x, m: &m {<<: *m}}\n",
+		"self-referencing sequence": manifestHead + "spec: {path: /bin/x, m: &m [*m]}\n",
+	} {
+		if _, err := readDoc(t, doc); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A billion laughs document (a few hundred bytes) is refused fast.
+	var b strings.Builder
+	b.WriteString(manifestHead + "spec:\n  path: /bin/x\n  l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n")
+	for i := 1; i <= 7; i++ {
+		fmt.Fprintf(&b, "  l%d: &l%d [%s]\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*l%d, ", i-1), 10), ", "))
+	}
+	start := time.Now()
+	_, err := readDoc(t, b.String())
+	if err == nil || !strings.Contains(err.Error(), "aliasing") || time.Since(start) > 5*time.Second {
+		t.Errorf("alias bomb (%d bytes): %v after %v", b.Len(), err, time.Since(start))
+	}
+}
+
+func TestReadManifestsTimestampsTagsAndMessages(t *testing.T) {
+	ms, err := readDoc(t, manifestHead+"spec: {path: /bin/x, since: 2001-12-14, at: 2001-12-14T21:59:43.10-05:00}\n")
+	if err != nil || !strings.Contains(string(ms[0].Spec), `"since":"2001-12-14"`) || !strings.Contains(string(ms[0].Spec), `"at":"2001-12-14T21:59:43.10-05:00"`) {
+		t.Errorf("timestamps: %v %s", err, ms[0].Spec)
+	}
+	// A custom tag or !!binary is refused, not dropped or decoded.
+	for _, v := range []string{"!foo bar", "!!binary /w==", "!foo {a: 1}", "!foo [1]"} {
+		if _, err := readDoc(t, manifestHead+"spec: {path: /bin/x, v: "+v+"}\n"); err == nil {
+			t.Errorf("%s was accepted", v)
+		}
+	}
+	// A number JSON cannot say is said so.
+	if _, err := readDoc(t, manifestHead+"spec: {path: /bin/x, n: 0x1F}\n"); err == nil || !strings.Contains(err.Error(), "not a number JSON can say") {
+		t.Errorf("message: %v", err)
+	}
+	// Depth is limited.
+	if _, err := readDoc(t, manifestHead+"spec: {path: /bin/x, d: "+strings.Repeat("[", 100)+strings.Repeat("]", 100)+"}\n"); err == nil || !strings.Contains(err.Error(), "deeply") {
+		t.Errorf("depth: %v", err)
+	}
+	// With several merged mappings the first wins.
+	ms, err = readDoc(t, manifestHead+"spec:\n  path: /bin/x\n  a: &a {k: 1}\n  b: &b {k: 2, j: 3}\n  m:\n    <<: [*a, *b]\n")
+	if err != nil || !strings.Contains(string(ms[0].Spec), `"m":{"j":3,"k":1}`) {
+		t.Errorf("merge order: %v %s", err, ms[0].Spec)
 	}
 }
