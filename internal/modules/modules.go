@@ -71,6 +71,7 @@ var Repo = Registry{
 	Modules: []Module{
 		{Dir: ".", Kind: KindCore},
 		{Dir: "sdk/go", Kind: KindAPI},
+		{Dir: "plugins/warren-bench", Kind: KindPlugin},
 		{Dir: "plugins/warren-exec", Kind: KindPlugin},
 		{Dir: "plugins/warren-link-ssh", Kind: KindPlugin},
 		{Dir: "plugins/warren-link-tcp", Kind: KindPlugin},
@@ -87,7 +88,7 @@ var Repo = Registry{
 		{Name: "warren-link-ssh", Module: "plugins/warren-link-ssh", Main: ".", Platforms: Platforms, Released: true, Template: "warren-link-ssh.warren.yaml"},
 		{Name: "warren-tailscale", Module: "plugins/warren-tailscale", Main: ".", Platforms: Platforms, Released: true, Template: "warren-tailscale.warren.yaml"},
 		{Name: "warren-update", Module: "plugins/warren-update", Main: ".", Platforms: Platforms, Released: true, Template: "warren-update.warren.yaml"},
-		{Name: "warren-bench", Module: ".", Main: "./plugins/warren-bench", Platforms: Platforms, Template: "plugins/warren-bench/warren-bench.warren.yaml"},
+		{Name: "warren-bench", Module: "plugins/warren-bench", Main: ".", Platforms: Platforms, Template: "warren-bench.warren.yaml"},
 	},
 }
 
