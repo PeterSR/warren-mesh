@@ -128,7 +128,7 @@ func newBurrowRig(t *testing.T) *burrowRig {
 	second := buildPreset("target.yaml", freePort(t))
 	path := bins + string(os.PathListSeparator) + os.Getenv("PATH")
 	env := func(dir string) []string {
-		return append(os.Environ(), "PATH="+path, "HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, "c"),
+		return append(os.Environ(), "PATH="+path, "HOME="+dir, "TMPDIR="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, "c"),
 			"WARREN_STATE_DIR="+filepath.Join(dir, "s"), "WARREN_RUNTIME_DIR="+runtimeBase(dir),
 			"WARREN_LIB_DIR="+filepath.Join(dir, "l"), "WARREN_MESH=inst", "WARREN_PRESET_DIR="+filepath.Dir(first),
 			"TARGET_HOME="+b, "TARGET_RUNTIME="+runtimeBase(b), "SSH_TRACE="+filepath.Join(root, "ssh-argv"))
