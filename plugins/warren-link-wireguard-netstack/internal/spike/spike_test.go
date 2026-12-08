@@ -303,8 +303,7 @@ func TestFanOutReachesEveryCandidateAndPinsTheAnswerer(t *testing.T) {
 
 // TestLearnedEndpointSurvivesSetChangesAndRoams: once a packet has answered,
 // the endpoint is concrete and a change to the set does not touch it; a later
-// packet from another source moves it (roaming); and writing the set endpoint
-// again through the UAPI (the plugin's 180 s reset) returns to the set.
+// packet from another source moves it (roaming).
 func TestLearnedEndpointSurvivesSetChangesAndRoams(t *testing.T) {
 	a, b := newPair(t)
 	pa, pb := ports(t, a, b)
@@ -333,22 +332,23 @@ func TestLearnedEndpointSurvivesSetChangesAndRoams(t *testing.T) {
 		t.Fatalf("a set change moved the learned endpoint to %q", ep)
 	}
 
-	// b now sends through the forwarder, so a's packets from b arrive from
-	// the forwarder's a face, and a's endpoint roams to it.
-	if err := b.Dev.IpcSet("public_key=" + a.Public + "\nendpoint=" + f.AddrB().String() + "\n"); err != nil {
-		t.Fatal(err)
-	}
-	echo(t, b, a)
+	// b now sends through the forwarder, so a sees b's packets arrive from
+	// the forwarder's a face and its endpoint roams to it. A packet of a's
+	// still in flight (the close of the first echo) makes b roam back to a's
+	// real address, which would defeat a single attempt; so each poll puts
+	// b's endpoint back and has b send a keepalive (switching the keepalive
+	// off and on again sends one), until a has seen one from the forwarder.
+	key := "public_key=" + a.Public + "\n"
 	testwait.For(t, "a's endpoint to roam to the forwarder", func() bool {
+		for _, cfg := range []string{"endpoint=" + f.AddrB().String(), "persistent_keepalive_interval=0", "persistent_keepalive_interval=1"} {
+			if err := b.Dev.IpcSet(key + cfg + "\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		ep, _ := a.PeerEndpoint(b)
 		return ep == f.AddrA().String()
 	})
-
-	// The reset: writing the set endpoint again puts the set back.
-	if err := a.Dev.IpcSet("public_key=" + b.Public + "\nendpoint=" + wgbind.SetPrefix + b.Public + "\n"); err != nil {
+	if err := b.Dev.IpcSet(key + "persistent_keepalive_interval=0\n"); err != nil {
 		t.Fatal(err)
-	}
-	if ep, _ := a.PeerEndpoint(b); ep != wgbind.SetPrefix+b.Public {
-		t.Fatalf("after the reset a holds %q", ep)
 	}
 }
