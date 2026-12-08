@@ -459,7 +459,7 @@ func TestDeleteRefs(t *testing.T) {
 			t.Errorf("%v accepted: %v", bad, refs)
 		}
 	}
-	if _, _, err := kindArgs([]string{"program/"}); err == nil || !strings.Contains(err.Error(), "needs a name") {
+	if _, _, err := resourceArgs([]string{"program/"}, verbGet); err == nil || !strings.Contains(err.Error(), "needs a name") {
 		t.Errorf("program/: %v", err)
 	}
 }
@@ -720,6 +720,19 @@ func TestReadManifestsKeepsTheYAMLChecks(t *testing.T) {
 	_, err = readDoc(t, b.String())
 	if err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Errorf("scalar alias bomb (%d bytes): %v", b.Len(), err)
+	}
+}
+
+// A key tagged !!merge that is not << is a key like any other: it is not a
+// merge, and a key that is not a string is refused, not followed.
+func TestMergeTaggedKeyIsNotAMerge(t *testing.T) {
+	_, err := readDoc(t, manifestHead+"spec: {path: /bin/x, b: &b {y: 1}, m: {!!merge x: *b}}\n")
+	if err == nil {
+		t.Error("a !!merge tagged key that is not << was accepted")
+	}
+	ms, err := readDoc(t, manifestHead+"spec: {path: /bin/x, b: &b {y: 1}, m: {<<: *b, z: 2}}\n")
+	if err != nil || !strings.Contains(string(ms[0].Spec), `"y":1`) {
+		t.Errorf("a real merge: %v %s", err, ms[0].Spec)
 	}
 }
 

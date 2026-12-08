@@ -76,7 +76,7 @@ A node's state is its committed objects, each signed by the node's own key:
 Mesh-scoped objects this node creates go through the same calls: `apply`
 publishes a `ServiceName`, `Distribution` or `Rollout`, `delete` removes one
 (and a `Secret`), and `secret create` makes a `Secret`
-([updates.md](updates.md), [secrets.md](secrets.md)). `endorse` signs
+([updates.md](updates.md), [secrets.md](secrets.md)). `mesh endorse` signs
 `Endorsement` objects.
 
 The reconciler makes them true: it creates `programs/<program>/` with the role
@@ -182,7 +182,7 @@ is a terminal, so a script that reads the answer passes `-o json`.
 | `wide` | the text with more columns |
 | `json` | the API's answer, indented |
 | `yaml` | the whole answer as YAML, exactly what `json` says (for `get`: the objects with their signer, seq, generation and flags), numbers as received |
-| `name` | one `kind/name` per line (lower case kind), where that makes sense (`members`, `peers`, `get`, changes, `gc`, `init`, `join`, `peers label`, `endorse`, `rollout skip`) |
+| `name` | one `kind/name` per line (lower case kind), where that makes sense (`members`, `peers`, `get`, changes, `node gc`, `mesh init`, `mesh join`, `peers label`, `mesh endorse`, `mesh rollout skip`) |
 | `manifest` | `get` only: one YAML document per object, as `apply -f` takes them |
 
 `--no-headers` leaves the column headers out of a table, and is refused where there is none. `-o name` on a change lists only the objects that took effect (committed, staged or dropped), and a change with an object that was not made (not accepted, stale base, held, rolled back; a dropped unreadable staged object counts as made) exits 1 in every mode after showing the answer. A mode a command does

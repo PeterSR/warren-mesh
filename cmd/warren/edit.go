@@ -232,22 +232,22 @@ func roundTrips(path string, stored json.RawMessage) error {
 func sameManifest(a, b daemon.Manifest) bool {
 	return a.Kind == b.Kind && a.Metadata.Name == b.Metadata.Name &&
 		sameStrings(a.Metadata.Labels, b.Metadata.Labels) && sameStrings(a.Metadata.Annotations, b.Metadata.Annotations) &&
-		sameJSON(a.Spec, b.Spec)
+		sameSpecJSON(a.Spec, b.Spec)
 }
 
 func sameStrings(a, b map[string]string) bool {
 	return len(a) == len(b) && (len(a) == 0 || reflect.DeepEqual(a, b))
 }
 
-func sameJSON(a, b json.RawMessage) bool {
+// sameSpecJSON compares two specs as decoded values, numbers as written
+// (json.Number), an absent spec and an empty one the same.
+func sameSpecJSON(a, b json.RawMessage) bool {
 	norm := func(r json.RawMessage) (any, bool) {
 		if len(bytes.TrimSpace(r)) == 0 {
 			return map[string]any{}, true
 		}
-		d := json.NewDecoder(bytes.NewReader(r))
-		d.UseNumber()
-		var v any
-		if d.Decode(&v) != nil {
+		v, err := decodeJSON(r)
+		if err != nil {
 			return nil, false
 		}
 		if v == nil {
@@ -296,10 +296,15 @@ func applyEdited(ctx context.Context, c *client, w io.Writer, kind, name, node, 
 	}
 	for _, ch := range res.Changes {
 		fmt.Fprintln(w, changeLine(ch.Kind, ch.Name, ch.Outcome, ch.Reason, ch.Generation))
+		if !ch.failed() {
+			continue
+		}
+		line := changeLine(ch.Kind, ch.Name, ch.Outcome, ch.Reason, ch.Generation)
 		switch ch.Outcome {
 		case "stale-base", "not-accepted", "unknown-field", "uid-mismatch", "expired", "guard-unavailable":
-			return refusal{errors.New(changeLine(ch.Kind, ch.Name, ch.Outcome, ch.Reason, ch.Generation))}
+			return refusal{errors.New(line)}
 		}
+		return fmt.Errorf("not made: %s", line)
 	}
 	if res.Stopped != "" {
 		return refusal{fmt.Errorf("stopped: %s", res.Stopped)}

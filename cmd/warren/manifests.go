@@ -488,9 +488,11 @@ var jsonNumber = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9
 // it was written (9007199254740993.0 stays so, an integer past 64 bits stays
 // whole), and anything that is not a JSON number (.inf, 0x1F, +1, 1_000) is
 // refused rather than turned into some other value. Aliases and merge keys
-// are followed, and the JSON it adds up to may not pass budget bytes (counted
-// as it is emitted, so an alias that repeats a large scalar cannot blow up
-// into something no object may be).
+// are followed, and the JSON it adds up to may not pass about budget bytes
+// (counted as it is emitted, so an alias that repeats a large scalar cannot
+// blow up into something no object may be). The count is of the text as
+// written; json.Marshal writes <, > and & and control characters as six byte
+// escapes, so the JSON can reach about six times the budget, still a bound.
 func yamlToJSON(n *yaml.Node, depth int, budget *int) (any, error) {
 	if depth > 64 {
 		return nil, errors.New("too deeply nested")
@@ -585,7 +587,18 @@ func yamlToJSON(n *yaml.Node, depth int, budget *int) (any, error) {
 		}
 		return out, nil
 	case yaml.ScalarNode:
-		if err := spend(len(n.Value) + 2); err != nil {
+		// A number is written as it is, a bool and null are short; only a
+		// string is quoted.
+		cost := len(n.Value) + 2
+		switch n.ShortTag() {
+		case "!!int", "!!float":
+			cost = len(n.Value)
+		case "!!bool":
+			cost = 5
+		case "!!null":
+			cost = 4
+		}
+		if err := spend(cost); err != nil {
 			return nil, err
 		}
 		switch n.ShortTag() {

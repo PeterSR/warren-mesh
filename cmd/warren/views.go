@@ -717,6 +717,7 @@ func revealJSON(name, from, epoch string, data map[string][]byte) []byte {
 	raw, _ := json.Marshal(out)
 	return bytes.TrimSpace(raw)
 }
+
 // deleteRefs reads what delete is given: a kind and a name, or one or more
 // kind/name words.
 func deleteRefs(pos []string) ([]map[string]string, error) {
@@ -726,6 +727,9 @@ func deleteRefs(pos []string) ([]map[string]string, error) {
 			r, name, err := resourceArgs([]string{w}, verbDelete)
 			if err != nil {
 				return nil, err
+			}
+			if name == "" {
+				return nil, fmt.Errorf("%q: kind/name needs a name", w)
 			}
 			refs = append(refs, map[string]string{"kind": r.Name, "name": name})
 		}

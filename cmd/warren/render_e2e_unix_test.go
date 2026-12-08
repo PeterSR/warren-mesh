@@ -261,8 +261,8 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 	// -o and --no-headers where they would be ignored are refused before any call.
 	for _, args := range [][]string{
 		{"secret", "reveal", "db", "key", "--no-headers"},
-		{"invite", "--link", "tcp", "--out", filepath.Join(work, "code"), "-o", "json"},
-		{"gc", "--no-headers"},
+		{"mesh", "invite", "--link", "tcp", "--out", filepath.Join(work, "code"), "-o", "json"},
+		{"node", "gc", "--no-headers"},
 		{"get", "programs", "-o", "json", "--no-headers"},
 	} {
 		_, stderr, code := run(args...)
