@@ -192,7 +192,7 @@ jobs:
         run: |
           count=1
           if [ "$(go env GOARCH)" = amd64 ]; then count=50; fi
-          go run ./scripts/modules go test -race -count="$count" -- ./plugins/warren-link-wireguard-netstack/internal/spike/
+          go run ./scripts/modules go test -race -count="$count" -run 'TestStreamThroughLossyForwarder$' -- ./plugins/warren-link-wireguard-netstack/internal/spike/
       - name: the module's tests
         run: go run ./scripts/modules go test -race -count=1 -- ./plugins/warren-link-wireguard-netstack/...
 

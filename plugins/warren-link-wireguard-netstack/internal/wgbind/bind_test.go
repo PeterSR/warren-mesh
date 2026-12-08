@@ -264,6 +264,21 @@ func TestReceiveFilter(t *testing.T) {
 	}
 	got := make(chan received, 16)
 	done := make(chan struct{}, len(fns))
+	c, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(port)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	from := c.LocalAddr().(*net.UDPAddr).AddrPort()
+	for _, p := range [][]byte{{0, 9}, {5, 9}, {255}, {1, 1}, {2, 2}, {9, 9}, {3, 3}, {4, 4}} {
+		if _, err := c.Write(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Every datagram is queued before the first read, so junk and WireGuard
+	// packets always share a batch (the socket reads them two at a time with
+	// receive offload): a filter that moves a packet between slots fails every
+	// run, not only the runs the scheduler happens to mix.
 	for _, fn := range fns {
 		go func() {
 			defer func() { done <- struct{}{} }()
@@ -291,18 +306,6 @@ func TestReceiveFilter(t *testing.T) {
 				}
 			}
 		}()
-	}
-
-	c, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(port)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	from := c.LocalAddr().(*net.UDPAddr).AddrPort()
-	for _, p := range [][]byte{{0, 9}, {5, 9}, {255}, {1, 1}, {2, 2}, {9, 9}, {3, 3}, {4, 4}} {
-		if _, err := c.Write(p); err != nil {
-			t.Fatal(err)
-		}
 	}
 	for _, want := range []byte{1, 2, 3, 4} {
 		r, ok := testwait.Recv(t, got, "a WireGuard packet through the filter")

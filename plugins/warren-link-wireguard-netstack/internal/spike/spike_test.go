@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -119,7 +118,7 @@ func TestRoamingThroughCandidateSet(t *testing.T) {
 	a, b := newPair(t)
 	pa, pb := ports(t, a, b)
 
-	dead, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}) // bound, never read
+	dead, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}) // never answers; read only to see what it is sent
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,31 +356,62 @@ func TestLearnedEndpointSurvivesSetChangesAndRoams(t *testing.T) {
 }
 
 // TestResetToTheSet is the plugin's 180 s reset at the UAPI: a peer with a
-// concrete endpoint that never sends gets the set endpoint written again, and
-// reads it back. There is no traffic, so nothing can teach it an address in
-// between.
+// concrete endpoint that never sent gets the set endpoint written again, and
+// reads it back. There is no keypair yet, so the first send is an initiation,
+// and it must go to the set's candidate and not to the old endpoint. No
+// traffic exists that could teach the peer an address in between.
 func TestResetToTheSet(t *testing.T) {
 	a, b := newPair(t)
-	_, pb := ports(t, a, b)
-	if err := a.AddPeer(b, loopback(pb).String()); err != nil {
+	old, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if ep, _ := a.PeerEndpoint(b); ep != loopback(pb).String() {
+	defer old.Close()
+	cand, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cand.Close()
+	if err := a.AddPeer(b, old.LocalAddr().(*net.UDPAddr).AddrPort().String()); err != nil {
+		t.Fatal(err)
+	}
+	if ep, _ := a.PeerEndpoint(b); ep != old.LocalAddr().String() {
 		t.Fatalf("a holds %q", ep)
 	}
+	a.Bind.SetCandidates(b.Public, []netip.AddrPort{cand.LocalAddr().(*net.UDPAddr).AddrPort()}, nil)
 	if err := a.Dev.IpcSet("public_key=" + b.Public + "\nendpoint=" + wgbind.SetPrefix + b.Public + "\n"); err != nil {
 		t.Fatal(err)
 	}
 	if ep, _ := a.PeerEndpoint(b); ep != wgbind.SetPrefix+b.Public {
 		t.Fatalf("after the reset a holds %q", ep)
 	}
+
+	// One dial from a to b's tunnel address makes a initiate; the initiation
+	// goes to the set's candidate.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second) // testwait:ok the dial is expected to fail; it only has to start an initiation
+	defer cancel()
+	go a.Net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(b.Addr, 9)) //nolint
+	cand.SetReadDeadline(time.Now().Add(testwait.Timeout()))            // testwait:ok safety-net bound on a blocking read
+	buf := make([]byte, 2048)
+	n, _, err := cand.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("the candidate never saw an initiation: %v", err)
+	}
+	if n != 148 || buf[0] != 1 {
+		t.Fatalf("candidate got %d bytes of type %d, want a 148 byte initiation", n, buf[0])
+	}
 }
 
-// TestStreamSurvivesAJunkFlood sends a burst of datagrams that are not
-// WireGuard at b's port while 16 MiB goes through the tunnel: the stream must
-// arrive intact, and the junk is counted as dropped. (A receive filter that
-// moves packets between slots stalls the tunnel here.)
-func TestStreamSurvivesAJunkFlood(t *testing.T) {
+// TestJunkBeforeTrafficDoesNotStallTheTunnel queues a few dozen datagrams that
+// are not WireGuard at b's port before any traffic, then runs one echo. The
+// junk is ahead of b's first WireGuard packet in the same socket, so a receive
+// filter that moves packets between slots would lose or mangle it. The wait is
+// on the exact count: b drops what was sent, and the echo arrives. This is a
+// smoke test: whether the receive ever reads a junk and a WireGuard datagram in
+// one batch depends on how fast the reader is, so it catches a filter that
+// moves packets only on some runs (about one in three or four). The test that
+// forces mixed batches is the bind's own TestReceiveFilter.
+func TestJunkBeforeTrafficDoesNotStallTheTunnel(t *testing.T) {
 	a, b := newPair(t)
 	_, pb := ports(t, a, b)
 	a.Bind.SetCandidates(b.Public, []netip.AddrPort{loopback(pb)}, nil)
@@ -396,22 +426,24 @@ func TestStreamSurvivesAJunkFlood(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer junk.Close()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for i := 0; i < floodDatagrams; i++ {
-			junk.Write([]byte{0xff, byte(i), 0, 0})
-			if i%64 == 0 {
-				runtime.Gosched()
+	// Two datagrams the bind drops, then one it passes on and the device
+	// drops (type 1, but no handshake). The receive reads two at a time, and
+	// a period of three puts a dropped datagram directly before a passed one
+	// in a batch at one of the alignments.
+	for i := 0; i < junkDatagrams/2; i++ {
+		for _, p := range [][]byte{{0xff, byte(i), 0, 0}, {0xfe, byte(i), 0, 0}, {1, byte(i), 0, 0}} {
+			if _, err := junk.Write(p); err != nil {
+				t.Fatal(err)
 			}
 		}
-	}()
-	carryStream(t, a, b, 8100)
-	testwait.Closed(t, done, "the flood to end")
-	if b.Bind.Dropped() == 0 {
-		t.Error("b dropped nothing; the flood did not reach it")
 	}
+	echo(t, a, b)
+	testwait.For(t, "b to count every junk datagram as dropped", func() bool {
+		return b.Bind.Dropped() == junkDatagrams
+	})
 }
 
-// floodDatagrams is the size of the junk burst.
-const floodDatagrams = 20000
+// junkDatagrams is how many datagrams the bind drops that the test sends (a
+// third as many again pass the bind): few enough that b's socket buffer cannot
+// overflow, which would lose some and break the exact count.
+const junkDatagrams = 64

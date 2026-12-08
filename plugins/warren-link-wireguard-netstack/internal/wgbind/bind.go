@@ -3,7 +3,8 @@
 // sent to at every address of its set; WireGuard's own roaming then replaces
 // the set by the address that answered. The decisions (which addresses, which
 // list, which packets) are in sets.go and take no clock and no socket; this
-// file is the thin shell over the inner bind.
+// file is the thin shell over the inner bind. Wrapping StdNetBind turns off
+// wireguard-go's Linux route listener (5.11); the 180 s endpoint reset recovers.
 package wgbind
 
 import (
@@ -31,7 +32,8 @@ func New() *Bind {
 // Sets is the table of candidate sets, for callers that hold plan peers.
 func (b *Bind) Sets() *Sets { return b.sets }
 
-// SetCandidates replaces the full and quiet lists of the set named key. The
+// SetCandidates replaces the full and quiet lists of the set named key (lower-case
+// hex, as ParseEndpoint folds it). The
 // caller (the planner) has already checked the addresses; the bind only
 // unmaps, drops invalid, port 0 and duplicate ones, and caps the lists.
 func (b *Bind) SetCandidates(key string, full, quiet []netip.AddrPort) {
@@ -69,6 +71,8 @@ func (b *Bind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	if !ok {
 		return b.StdNetBind.Send(bufs, ep)
 	}
+	// Repeating StdNetBind.Send with the same bufs is safe: when it coalesces
+	// for GSO it rewrites the same bytes into the same spare capacity.
 	return fanOut(b.sets.Targets(se.key), func(a netip.AddrPort) error {
 		return b.StdNetBind.Send(bufs, &conn.StdNetEndpoint{AddrPort: a})
 	})
