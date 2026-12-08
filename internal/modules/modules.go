@@ -8,6 +8,7 @@ package modules
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,11 +131,32 @@ func (r Registry) ReleaseOnly(dir string) bool {
 	return n > 0
 }
 
+// RequireReleaseGoEnv names the environment variable that turns a skip off
+// ReleaseGo into an error: the CI job that is the only full coverage of a
+// release-toolchain module sets it, so a Go that is not ReleaseGo cannot make
+// the job a green no-op.
+const RequireReleaseGoEnv = "WARREN_REQUIRE_RELEASE_GO"
+
+// RequireReleaseGo reports whether RequireReleaseGoEnv is set to 1.
+func RequireReleaseGo() bool { return os.Getenv(RequireReleaseGoEnv) == "1" }
+
 // SkipOnGo reports whether a module is skipped by tools running on the Go
 // version goVersion (the output of go env GOVERSION, such as "go1.26.8"):
 // those of a module that is ReleaseOnly when it is not ReleaseGo.
 func (r Registry) SkipOnGo(dir, goVersion string) bool {
 	return r.ReleaseOnly(dir) && goVersion != "go"+ReleaseGo
+}
+
+// SkipDecision is SkipOnGo with the requirement applied: where require is set
+// (RequireReleaseGo), a module that would be skipped is an error instead.
+func (r Registry) SkipDecision(dir, goVersion string, require bool) (skip bool, err error) {
+	if !r.SkipOnGo(dir, goVersion) {
+		return false, nil
+	}
+	if require {
+		return false, fmt.Errorf("%s is built and tested on go%s only, this is %s, and %s is set", dir, ReleaseGo, goVersion, RequireReleaseGoEnv)
+	}
+	return true, nil
 }
 
 // Tools are the linters the module tool runs, pinned in one place.

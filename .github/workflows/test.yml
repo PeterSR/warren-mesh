@@ -168,6 +168,8 @@ jobs:
     timeout-minutes: 40
     env:
       GOTOOLCHAIN: local
+      # A skip off the release Go is an error here, not a green job that tested nothing.
+      WARREN_REQUIRE_RELEASE_GO: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

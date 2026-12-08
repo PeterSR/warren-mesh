@@ -204,3 +204,30 @@ func builds(s string) string {
 	block, _, _ := strings.Cut(rest, "\narchives:")
 	return block
 }
+
+func TestSkipDecisionAndRequirement(t *testing.T) {
+	r := Registry{Modules: synth.Modules, Binaries: []Binary{{Name: "d", Module: "bin/p-y", GoToolchain: ToolchainRelease}}}
+	for _, c := range []struct {
+		dir, goVersion string
+		require        bool
+		skip, err      bool
+	}{
+		{"bin/p-y", "go1.0.1", false, true, false},
+		{"bin/p-y", "go1.0.1", true, false, true},
+		{"bin/p-y", "go" + ReleaseGo, true, false, false},
+		{"api", "go1.0.1", true, false, false},
+	} {
+		skip, err := r.SkipDecision(c.dir, c.goVersion, c.require)
+		if skip != c.skip || (err != nil) != c.err {
+			t.Errorf("SkipDecision(%q, %q, %v) = %v, %v", c.dir, c.goVersion, c.require, skip, err)
+		}
+	}
+	t.Setenv(RequireReleaseGoEnv, "")
+	if RequireReleaseGo() {
+		t.Error("required with the variable empty")
+	}
+	t.Setenv(RequireReleaseGoEnv, "1")
+	if !RequireReleaseGo() {
+		t.Error("not required with the variable 1")
+	}
+}

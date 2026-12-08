@@ -51,6 +51,9 @@ func BuildReal(t testing.TB, ctx context.Context, dir string, names ...string) {
 	t.Helper()
 	err := BuildRealTo(ctx, dir, names...)
 	if errors.Is(err, ErrNeedsReleaseGo) {
+		if modules.RequireReleaseGo() {
+			t.Fatalf("%v (%s is set)", err, modules.RequireReleaseGoEnv)
+		}
 		t.Skip(err)
 	}
 	if err != nil {

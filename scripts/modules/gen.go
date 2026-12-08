@@ -383,6 +383,16 @@ func (t *tool) checkDependabot() []string {
 	return out
 }
 
+// linkedGoLineProblem says what is wrong with a module a binary links when
+// its go line is above ReleaseGo, for a binary built on the release Go (any
+// other Go is told by the go command itself); "" if nothing is.
+func linkedGoLineProblem(b modules.Binary, path, ver, goLine string) string {
+	if b.GoToolchain != modules.ToolchainRelease || version.Compare("go"+goLine, "go"+modules.ReleaseGo) <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s links %s %s, whose go line %s is above ReleaseGo %s", b.Name, path, ver, goLine, modules.ReleaseGo)
+}
+
 // checkLinked fails when a third-party module is linked into the binaries at
 // two versions. Modules that only sit in a module graph without providing a
 // linked package are not compared.
@@ -408,9 +418,8 @@ func (t *tool) checkLinked() []string {
 				if len(f) < 2 || modules.InRepo(f[0]) {
 					continue
 				}
-				if len(f) == 3 && b.GoToolchain == modules.ToolchainRelease && version.Compare("go"+f[2], "go"+modules.ReleaseGo) > 0 {
-					msg := fmt.Sprintf("%s links %s %s, whose go line %s is above ReleaseGo %s", b.Name, f[0], f[1], f[2], modules.ReleaseGo)
-					if !seen[msg] {
+				if len(f) == 3 {
+					if msg := linkedGoLineProblem(b, f[0], f[1], f[2]); msg != "" && !seen[msg] {
 						seen[msg] = true
 						out = append(out, msg)
 					}

@@ -98,7 +98,11 @@ func (t *tool) plan(prog string, args []string) ([]spec, error) {
 	if i < 0 {
 		var out []spec
 		for _, m := range t.reg.Modules {
-			if t.skipped(m.Dir, prog, args) {
+			skip, err := t.skipped(m.Dir, prog, args)
+			if err != nil {
+				return nil, err
+			}
+			if skip {
 				continue
 			}
 			out = append(out, spec{Module: m.Dir, Name: prog, Args: args, Env: env})
@@ -114,7 +118,11 @@ func (t *tool) plan(prog string, args []string) ([]spec, error) {
 	}
 	var out []spec
 	for _, dir := range order {
-		if t.skipped(dir, prog, args[:i]) {
+		skip, err := t.skipped(dir, prog, args[:i])
+		if err != nil {
+			return nil, err
+		}
+		if skip {
 			continue
 		}
 		a := append(slices.Clone(args[:i]), byMod[dir]...)
@@ -125,20 +133,23 @@ func (t *tool) plan(prog string, args []string) ([]spec, error) {
 
 // skipped reports whether a module is left out of a command because it is
 // built on ReleaseGo only and the Go in use is not that, and says so on
-// stderr. go mod commands run everywhere.
-func (t *tool) skipped(dir, prog string, args []string) bool {
+// stderr. go mod commands run everywhere. Where the environment says the
+// release Go is required (modules.RequireReleaseGoEnv), a skip is an error
+// instead, so that a job that must test the module cannot pass by testing
+// nothing.
+func (t *tool) skipped(dir, prog string, args []string) (bool, error) {
 	if filepath.Base(prog) == "go" && len(args) > 0 && args[0] == "mod" {
-		return false
+		return false, nil
 	}
 	if !t.reg.ReleaseOnly(dir) {
-		return false
+		return false, nil
 	}
 	v := t.goVersion()
-	if !t.reg.SkipOnGo(dir, v) {
-		return false
+	if skip, err := t.reg.SkipDecision(dir, v, modules.RequireReleaseGo()); !skip {
+		return false, err
 	}
 	fmt.Fprintf(t.stderr, "== %s: skipped, it is built and tested on go%s only (this is %s)\n", dir, modules.ReleaseGo, v)
-	return true
+	return true, nil
 }
 
 // goVersion is the Go the children run: go env GOVERSION at the repository
@@ -256,7 +267,11 @@ func (t *tool) buildSpecs(outDir string, trim bool, vcs, ldflags string, names [
 		if len(names) > 0 && !slices.Contains(names, b.Name) {
 			continue
 		}
-		if t.skipped(b.Module, "go", []string{"build"}) {
+		skip, err := t.skipped(b.Module, "go", []string{"build"})
+		if err != nil {
+			return nil, err
+		}
+		if skip {
 			continue
 		}
 		a := []string{"build"}

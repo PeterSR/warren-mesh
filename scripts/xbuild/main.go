@@ -24,7 +24,13 @@ func main() {
 		goos, goarch, _ := strings.Cut(t, "/")
 		ok := true
 		for _, m := range modules.Repo.Modules {
-			if modules.Repo.SkipOnGo(m.Dir, goVersion) {
+			skip, err := modules.Repo.SkipDecision(m.Dir, goVersion, modules.RequireReleaseGo())
+			if err != nil {
+				fmt.Printf("FAIL %s: %v\n", t, err)
+				ok = false
+				continue
+			}
+			if skip {
 				fmt.Printf("skip %s (module %s is built on go%s only, this is %s)\n", t, m.Dir, modules.ReleaseGo, goVersion)
 				continue
 			}

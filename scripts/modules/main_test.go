@@ -464,6 +464,18 @@ func TestReleaseOnlyModuleIsSkippedOffReleaseGo(t *testing.T) {
 	if out != "" || !strings.Contains(errb, "skipped") {
 		t.Errorf("a routed command: stdout %q, stderr %q", out, errb)
 	}
+	t.Setenv(modules.RequireReleaseGoEnv, "1")
+	tl, _, _ := newTool(r, dir)
+	tl.version = "go1.0.1"
+	if err := tl.run([]string{"go", "list", "-m"}); err == nil || !strings.Contains(err.Error(), modules.RequireReleaseGoEnv) {
+		t.Errorf("a skip with the release Go required: %v", err)
+	}
+	tl, _, _ = newTool(r, dir)
+	tl.version = "go1.0.1"
+	if err := tl.run([]string{"go", "mod", "edit", "-print"}); err != nil {
+		t.Errorf("go mod with the release Go required: %v", err)
+	}
+	t.Setenv(modules.RequireReleaseGoEnv, "")
 	_, errb = list("go1.0.1", "go", "mod", "edit", "-print")
 	if strings.Contains(errb, "skipped") {
 		t.Errorf("go mod was skipped: %q", errb)
@@ -472,5 +484,26 @@ func TestReleaseOnlyModuleIsSkippedOffReleaseGo(t *testing.T) {
 	_, errb = list("go1.0.1", "build", "-o", outDir)
 	if _, err := os.Stat(filepath.Join(outDir, "p-y")); err == nil || !strings.Contains(errb, "skipped") {
 		t.Errorf("a build off the release Go: %v %q", err, errb)
+	}
+}
+
+func TestLinkedGoLineProblem(t *testing.T) {
+	rel := modules.Binary{Name: "p", GoToolchain: modules.ToolchainRelease}
+	std := modules.Binary{Name: "q"}
+	for _, c := range []struct {
+		b       modules.Binary
+		goLine  string
+		problem bool
+	}{
+		{rel, "1.26.3", false},
+		{rel, modules.ReleaseGo, false},
+		{rel, "1.99.0", true},
+		{rel, "1.100", true},
+		{std, "1.99.0", false},
+	} {
+		got := linkedGoLineProblem(c.b, "example.com/m", "v1.0.0", c.goLine)
+		if (got != "") != c.problem {
+			t.Errorf("%s with go line %s: %q", c.b.Name, c.goLine, got)
+		}
 	}
 }
