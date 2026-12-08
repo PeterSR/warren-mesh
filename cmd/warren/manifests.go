@@ -55,7 +55,8 @@ func readManifests(path, exe string) ([]daemon.Manifest, error) {
 		if err := node.Decode(&check); err != nil {
 			return nil, fmt.Errorf("%s: document %d: %w", path, i, err)
 		}
-		doc, err := yamlToJSON(&node, 0)
+		budget := object.MaxPayload
+		doc, err := yamlToJSON(&node, 0, &budget)
 		if err != nil {
 			return nil, fmt.Errorf("%s: document %d: %w", path, i, err)
 		}
@@ -487,10 +488,18 @@ var jsonNumber = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9
 // it was written (9007199254740993.0 stays so, an integer past 64 bits stays
 // whole), and anything that is not a JSON number (.inf, 0x1F, +1, 1_000) is
 // refused rather than turned into some other value. Aliases and merge keys
-// are followed.
-func yamlToJSON(n *yaml.Node, depth int) (any, error) {
+// are followed, and the JSON it adds up to may not pass budget bytes (counted
+// as it is emitted, so an alias that repeats a large scalar cannot blow up
+// into something no object may be).
+func yamlToJSON(n *yaml.Node, depth int, budget *int) (any, error) {
 	if depth > 64 {
 		return nil, errors.New("too deeply nested")
+	}
+	spend := func(n int) error {
+		if *budget -= n; *budget < 0 {
+			return fmt.Errorf("the document is too large: it is more than %d bytes of JSON once aliases are followed", object.MaxPayload)
+		}
+		return nil
 	}
 	// Only the core schema's tags: a custom tag would be dropped, and
 	// !!binary decoded, without a word.
@@ -509,13 +518,16 @@ func yamlToJSON(n *yaml.Node, depth int) (any, error) {
 		if len(n.Content) == 0 {
 			return nil, nil
 		}
-		return yamlToJSON(n.Content[0], depth+1)
+		return yamlToJSON(n.Content[0], depth+1, budget)
 	case yaml.AliasNode:
-		return yamlToJSON(n.Alias, depth+1)
+		return yamlToJSON(n.Alias, depth+1, budget)
 	case yaml.SequenceNode:
+		if err := spend(2 + len(n.Content)); err != nil {
+			return nil, err
+		}
 		out := make([]any, 0, len(n.Content))
 		for _, c := range n.Content {
-			v, err := yamlToJSON(c, depth+1)
+			v, err := yamlToJSON(c, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -523,18 +535,24 @@ func yamlToJSON(n *yaml.Node, depth int) (any, error) {
 		}
 		return out, nil
 	case yaml.MappingNode:
+		if err := spend(2); err != nil {
+			return nil, err
+		}
 		out := map[string]any{}
 		var merges []*yaml.Node
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
-			if k.ShortTag() == "!!merge" {
+			if k.Kind == yaml.ScalarNode && k.Value == "<<" && k.ShortTag() == "!!merge" {
 				merges = append(merges, v)
 				continue
 			}
 			if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
 				return nil, fmt.Errorf("line %d: a key must be a string", k.Line)
 			}
-			val, err := yamlToJSON(v, depth+1)
+			if err := spend(len(k.Value) + 4); err != nil {
+				return nil, err
+			}
+			val, err := yamlToJSON(v, depth+1, budget)
 			if err != nil {
 				return nil, err
 			}
@@ -550,7 +568,7 @@ func yamlToJSON(n *yaml.Node, depth int) (any, error) {
 				srcs = m.Content
 			}
 			for _, src := range srcs {
-				v, err := yamlToJSON(src, depth+1)
+				v, err := yamlToJSON(src, depth+1, budget)
 				if err != nil {
 					return nil, err
 				}
@@ -567,6 +585,9 @@ func yamlToJSON(n *yaml.Node, depth int) (any, error) {
 		}
 		return out, nil
 	case yaml.ScalarNode:
+		if err := spend(len(n.Value) + 2); err != nil {
+			return nil, err
+		}
 		switch n.ShortTag() {
 		case "!!int", "!!float":
 			if !jsonNumber.MatchString(n.Value) {

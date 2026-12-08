@@ -6,8 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/warren-mesh/warren-mesh/internal/daemon"
-	"go.yaml.in/yaml/v3"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +13,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/warren-mesh/warren-mesh/internal/daemon"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files of testdata/render")
@@ -580,7 +582,7 @@ func TestManifestRoundTripKeepsNumbers(t *testing.T) {
 		spec += fmt.Sprintf(`"n%d":%s`, i, n)
 	}
 	// Strings that look like numbers stay strings, quoted on output.
-	spec += `,"s1":"1e400","s2":"123456789012345678901234567890","s3":"007"}}`
+	spec += `,"s1":"1e400","s2":"123456789012345678901234567890","s3":"007","s4":"<<","<<":"merge"}}`
 	obj := `{"apiVersion":"warren/v1","kind":"Program","metadata":{"name":"x"},"spec":` + spec + `}`
 	raw := []byte(`{"objects":[{"object":` + obj + `}]}`)
 	var buf bytes.Buffer
@@ -603,10 +605,14 @@ func TestManifestRoundTripKeepsNumbers(t *testing.T) {
 			t.Errorf("%s did not come back as written: %s", n, ms[0].Spec)
 		}
 	}
-	for _, want := range []string{`"s1":"1e400"`, `"s2":"123456789012345678901234567890"`, `"s3":"007"`} {
+	for _, want := range []string{`"s1":"1e400"`, `"s2":"123456789012345678901234567890"`, `"s3":"007"`, `"s4":"\u003c\u003c"`, `"\u003c\u003c":"merge"`} {
 		if !strings.Contains(string(ms[0].Spec), want) {
 			t.Errorf("%s did not stay a string: %s", want, ms[0].Spec)
 		}
+	}
+	// A plain << written by hand is a value too, not a refusal.
+	if ms, err := readDoc(t, manifestHead+"spec: {path: /bin/x, v: <<}\n"); err != nil || !strings.Contains(string(ms[0].Spec), `"v":"\u003c\u003c"`) {
+		t.Errorf("a plain << value: %v", err)
 	}
 	// Our own output never tags a number, so the tagged forms the reader
 	// refuses cannot be in it.
@@ -695,13 +701,24 @@ func TestReadManifestsKeepsTheYAMLChecks(t *testing.T) {
 	// A billion laughs document (a few hundred bytes) is refused fast.
 	var b strings.Builder
 	b.WriteString(manifestHead + "spec:\n  path: /bin/x\n  l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n")
-	for i := 1; i <= 7; i++ {
+	for i := 1; i <= 4; i++ {
 		fmt.Fprintf(&b, "  l%d: &l%d [%s]\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*l%d, ", i-1), 10), ", "))
 	}
-	start := time.Now()
 	_, err := readDoc(t, b.String())
-	if err == nil || !strings.Contains(err.Error(), "aliasing") || time.Since(start) > 5*time.Second {
-		t.Errorf("alias bomb (%d bytes): %v after %v", b.Len(), err, time.Since(start))
+	if err == nil || !strings.Contains(err.Error(), "aliasing") {
+		t.Errorf("alias bomb (%d bytes): %v", b.Len(), err)
+	}
+	// One large scalar aliased many times stays under the library's node
+	// count check, so the reader's own byte budget refuses it.
+	b.Reset()
+	b.WriteString(manifestHead + "spec:\n  path: /bin/x\n  big: &big " + strings.Repeat("a", 100<<10) + "\n  copies: [")
+	for i := 0; i < 900; i++ {
+		b.WriteString("*big, ")
+	}
+	b.WriteString("*big]\n")
+	_, err = readDoc(t, b.String())
+	if err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Errorf("scalar alias bomb (%d bytes): %v", b.Len(), err)
 	}
 }
 

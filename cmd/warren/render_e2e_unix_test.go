@@ -261,3 +261,22 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 		t.Errorf("-o on a command outside the layer: exit %d, %q", code, stderr)
 	}
 }
+
+// --no-headers=false is the flag at its default, not a flag given: it must
+// not be refused on a command that has no tables, where --no-headers is.
+func TestNoHeadersFalseIsNotGiven(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "warren")
+	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("cannot build the command: %v\n%s", err, out)
+	}
+	run := func(flag string) (string, error) {
+		out, err := exec.Command(exe, "preset", "keys", flag).CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run("--no-headers=false"); err != nil || strings.Contains(out, "not available") {
+		t.Errorf("--no-headers=false was refused: %v %s", err, out)
+	}
+	if out, err := run("--no-headers"); err == nil || !strings.Contains(out, "not available") {
+		t.Errorf("--no-headers was not refused: %v %s", err, out)
+	}
+}
