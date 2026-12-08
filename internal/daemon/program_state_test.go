@@ -252,28 +252,44 @@ func TestProgramStateDirKeptWhenNothingWasDeleted(t *testing.T) {
 
 	commitNode(t, d)
 	apply(t, d, prog("app", "/bin/true"))
-	if err := os.WriteFile(filepath.Join(stateDirOf(root, "app"), "key"), []byte("k"), 0o600); err != nil {
+	key := filepath.Join(stateDirOf(root, "app"), "key")
+	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A rollback: the database is now older than the newest generation this
-	// run scanned, so the delete below is a generation below delGen.
+	// From here the passes are driven by hand: the loop is stopped (a pass
+	// checks the context first) and any pass in flight is waited out.
+	d.stop()
+	d.recMu.Lock()
+	d.recMu.Unlock()
+	if _, err := d.Delete(context.Background(), "", []ObjectRef{{Kind: object.KindProgram, Name: "app"}}); err != nil {
+		t.Fatal(err)
+	}
 	gen, err := d.node.Store().LastGen()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A rollback: the database is now older than the newest generation this
+	// run scanned, so the delete is in a generation below delGen.
 	d.stateMu.Lock()
 	d.delGen = gen + 10
 	d.stateMu.Unlock()
-	deleteProgram(t, d, "app")
-	d.instanceStatus(nil)
-	if !exists(filepath.Join(stateDirOf(root, "app"), "key")) {
-		t.Fatal("a pass whose generation was below delGen removed state")
-	}
+	d.retireDeleted(gen)
 	d.stateMu.Lock()
 	moved := d.delGen
 	d.stateMu.Unlock()
-	if last, _ := d.node.Store().LastGen(); moved != last {
-		t.Fatalf("delGen %d did not follow the rollback to %d", moved, last)
+	if moved != gen {
+		t.Fatalf("delGen %d did not follow the rollback to %d", moved, gen)
+	}
+	if !exists(key) || len(retired(root)) != 0 {
+		t.Fatal("a pass whose generation was below delGen removed state")
+	}
+	// The same range scanned from before the delete retires it.
+	d.stateMu.Lock()
+	d.delGen = gen - 1
+	d.stateMu.Unlock()
+	d.retireDeleted(gen)
+	if exists(key) || len(retired(root)) != 1 {
+		t.Fatalf("the delete was not retired: %v", retired(root))
 	}
 }
 
