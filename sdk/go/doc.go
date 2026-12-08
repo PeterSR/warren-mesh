@@ -15,10 +15,12 @@
 //   - sdk/go/fetch: the URL fetch policy for artifacts.
 //   - sdk/go/version: the release version.
 //
-// Warren's first-party plugins (cmd/warren-*) import these packages, never
-// the core's internal packages, and the SDK itself uses only internal lib
-// and framework packages, apart from a short frozen list (both are checked
-// by go run ./scripts/layerlint). No exported identifier
-// of an SDK package exposes anything from internal/
-// (TestSDKExportsNoInternalTypes).
+// The SDK is a Go module of its own and imports nothing else of this
+// repository. Warren's first-party plugins (plugins/...), each a module of
+// its own, import these packages, never the core's internal packages (both
+// are checked by go run ./scripts/layerlint and, with the workspace off, by
+// the compiler). The packages under sdk/go/lib and sdk/go/testkit are shared
+// by Warren and the SDK and are outside the compatibility promise. No exported
+// identifier of an SDK package exposes anything from them or from
+// sdk/go/internal (TestSDKExportsNoInternalTypes).
 package sdk

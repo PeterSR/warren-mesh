@@ -31,8 +31,11 @@ var prerelease = ""
 // of those and says so, for example 0.1.1-dev.20261205170804.g1a2b3c4 (the commit time, then the
 // short hash, with .dirty before the hash for a modified tree): "dev" sorts before
 // "rc", and the suffix is a semver pre-release (no build metadata, which
-// bundle and preset versions refuse). A binary installed with `go install
-// module@v0.1.1` is that release.
+// bundle and preset versions refuse). A build from a module cache without VCS
+// settings (a third party building a tagged version) is that release; a
+// `go install module@version` build is no longer a supported way to get a Warren
+// program, because the modules carry replace directives. Releases come from
+// goreleaser and install.sh.
 var Version = compose(Release, channel, prerelease, debug.ReadBuildInfo)
 
 // Published is the release whose presets and bundles a named preset is
@@ -71,8 +74,8 @@ func compose(release, channel, pre string, read func() (*debug.BuildInfo, bool))
 			dirty = s.Value == "true"
 		}
 	}
-	// A module-mode `go install module@v0.1.1` records the module version and
-	// no VCS settings. Since Go 1.24 a plain build in a checkout at the tag
+	// A build from a module cache records the module version and no VCS
+	// settings. Since Go 1.24 a plain build in a checkout at the tag
 	// records the tag as the main module version too, but with the revision,
 	// so the revision is what tells a build of the tag's source from the tag.
 	if rev == "" {

@@ -177,7 +177,7 @@ yourself:
 ```sh
 git clone https://github.com/warren-mesh/warren-mesh
 cd warren-mesh
-go build -o ~/warren-build/bin/ ./cmd/...
+go run ./scripts/modules build -o ~/warren-build/bin/
 export PATH=~/warren-build/bin:$PATH
 TRUST_KEY=$(warren preset keygen --out ~/warren-build/local.key | awk '/^trust key/ {print $3}')
 warren preset build --name linux-systemd --platform "$(go env GOOS)/$(go env GOARCH)" \

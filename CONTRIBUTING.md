@@ -39,8 +39,9 @@ and actionlint (see `.github/workflows/test.yml`).
 The OpenAPI documents under `docs/openapi` are the contracts. Tests hold every
 handler against its document: the routes, the examples, and the request bodies
 broken one rule at a time. A change to an API changes its document with it.
-The plugins under `cmd/` other than `cmd/warren` import only the SDK under
-`sdk/go/`, never `internal/`; a test checks it.
+The plugins under `plugins/` are Go modules of their own that import only the
+SDK under `sdk/go/`, never `internal/`; the compiler (with the workspace off),
+`go run ./scripts/modules gen -check` and the layer lint check it.
 
 Two smoke tests need more than Go: `go run ./scripts/release/dryrun` runs the
 release pipeline with throwaway keys (goreleaser), and

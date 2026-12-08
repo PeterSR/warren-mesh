@@ -26,10 +26,13 @@ func TestCompose(t *testing.T) {
 	}{
 		{"release", "release", "", info(rev), "0.1.1"},
 		{"release candidate", "release", "rc.1", info(rev), "0.1.1-rc.1"},
-		{"go install of the tag", "dev", "", func() (*debug.BuildInfo, bool) {
+		// A build from the module cache by a third party records the module
+		// version and no VCS settings (a go install of a version is no longer
+		// a supported way to get a Warren program, but compose still handles it).
+		{"module cache build of the tag", "dev", "", func() (*debug.BuildInfo, bool) {
 			return &debug.BuildInfo{Main: debug.Module{Version: "v0.1.1"}}, true
 		}, "0.1.1"},
-		{"go install of another version", "dev", "", func() (*debug.BuildInfo, bool) {
+		{"module cache build of another version", "dev", "", func() (*debug.BuildInfo, bool) {
 			return &debug.BuildInfo{Main: debug.Module{Version: "v0.1.0"}}, true
 		}, "0.1.1-dev"},
 		// Go 1.24 stamps the tag on a plain build of a checkout at the tag, with

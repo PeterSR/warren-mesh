@@ -68,8 +68,13 @@ language. For Go, the SDK under [sdk/go/](../sdk/go) carries them:
 | `sdk/go/fetch` | the URL fetch policy for artifacts |
 | `sdk/go/version` | the release version |
 
-First-party plugins (`cmd/warren-*`) are written against the SDK and import
-nothing else of Warren; a test checks it.
+The SDK is a Go module of its own (`sdk/go`, tagged `sdk/go/vX.Y.Z` with every
+Warren release) and requires nothing else of this repository. Packages under
+`sdk/go/lib` and `sdk/go/testkit` are shared by Warren and the SDK and are
+outside its compatibility promise. First-party plugins live under `plugins/`,
+each a module of its own that requires only the SDK; the compiler enforces it
+with the workspace off (`GOWORK=off`, which every tool and CI job sets), and
+`go run ./scripts/modules gen -check` and `go run ./scripts/layerlint` check it.
 
 ## Layer 1: links
 
