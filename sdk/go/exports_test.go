@@ -17,7 +17,7 @@ const module = "github.com/warren-mesh/warren-mesh/"
 // ./scripts/layerlint. This test checks what the SDK exposes.
 
 // No exported identifier of an SDK package exposes a type, constant or
-// function from the core's internal/ tree: a program outside this module
+// function from outside the SDK's public packages (the core's internal/ tree, or the SDK's own lib/, testkit/ and internal/ packages): a program outside this module
 // could not name it. Exported functions and methods (signatures), exported
 // types (their definition, with unexported struct fields left out),
 // exported variables and constants (their declared types and values) are
@@ -60,7 +60,7 @@ func TestSDKExportsNoInternalTypes(t *testing.T) {
 			ast.Inspect(n, func(n ast.Node) bool {
 				if sel, ok := n.(*ast.SelectorExpr); ok {
 					if id, ok := sel.X.(*ast.Ident); ok && internal[id.Name] {
-						t.Errorf("%s: %s exposes %s.%s from internal/", fset.Position(sel.Pos()), what, id.Name, sel.Sel.Name)
+						t.Errorf("%s: %s exposes %s.%s from an unexported or non-public package", fset.Position(sel.Pos()), what, id.Name, sel.Sel.Name)
 					}
 				}
 				return true

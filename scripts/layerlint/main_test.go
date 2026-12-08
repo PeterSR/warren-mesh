@@ -71,6 +71,7 @@ func TestCheck(t *testing.T) {
 		{"plugin may use its own packages", []Package{{Path: "bin/p-y", Imports: []string{"bin/p-y/internal/fake"}}}, nil, ""},
 		{"plugin may not use another plugin", []Package{{Path: "bin/p-y", Imports: []string{"bin/p-x/internal/fake"}}}, nil, "a plugin imports from the repository only the SDK"},
 		{"SDK baseline line is refused", []Package{{Path: "api/voc1", Imports: []string{"core/voc1"}}}, []string{"api/voc1 -> core/voc1"}, "the SDK imports nothing of the repository outside the SDK"},
+		{"SDK baseline line is refused with its reason", []Package{{Path: "api/voc1", Imports: []string{"core/voc1"}}}, []string{"api/voc1 -> core/voc1"}, "the SDK rule takes no baseline; delete the line"},
 		{"test-only from non-test fails", []Package{{Path: "core/eng1", Imports: []string{"core/e2e"}}}, nil, "test-only"},
 		{"test-only from a test is fine", []Package{{Path: "core/eng1", Tests: []string{"core/e2e"}}}, nil, ""},
 		{"test-only may import anything", []Package{{Path: "core/e2e", Imports: []string{"core/comp1"}}}, nil, ""},

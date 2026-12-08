@@ -118,7 +118,8 @@ environment's secrets.
 4. Run `go run ./scripts/modules release-prep X.Y.Z[-rc.N]`, which sets `require
    github.com/warren-mesh/warren-mesh/sdk/go vX.Y.Z` in every module (the replace directives stay,
    so the repository still builds against its own SDK). Put changes to the SDK in an `### SDK`
-   subsection of the version's CHANGELOG section.
+   subsection of the version's CHANGELOG section, and replace every `vNEXT` in the CHANGELOG with
+   `vX.Y.Z` (`grep -n vNEXT CHANGELOG.md`).
 5. Commit and get it onto `main`, then tag the commit twice, the release and the SDK module, and push
    both atomically (the SDK tag goes only to the organization repository, where the module path
    resolves):

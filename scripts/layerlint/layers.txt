@@ -6,15 +6,15 @@
 #
 # lib: works unchanged in another project; imports nothing of the module
 # outside lib. No baseline, ever.
-sdk/go/lib/fsutil lib
-sdk/go/lib/handover lib
-sdk/go/lib/h2c lib
 internal/hlc lib
 internal/modules lib
+internal/termsafe lib
+sdk/go/lib/fsutil lib
+sdk/go/lib/h2c lib
+sdk/go/lib/handover lib
 sdk/go/lib/httpx lib
 sdk/go/lib/own lib
 sdk/go/lib/semver lib
-internal/termsafe lib
 sdk/go/lib/upgrade lib
 
 # framework: engines and mechanisms with no Warren nouns; imports lib only.
@@ -25,17 +25,17 @@ sdk/go/internal/procobs framework
 # is placed here until it is split (see docs/architecture.md, "Layers").
 internal/apierr vocabulary
 internal/burrowproof vocabulary
-sdk/go/lib/grammar vocabulary
 internal/invite vocabulary
 internal/member vocabulary
 internal/nodekey vocabulary
 internal/object vocabulary
-sdk/go/lib/platform vocabulary
 internal/seal vocabulary
 sdk/go vocabulary
 sdk/go/admission vocabulary
 sdk/go/client vocabulary
 sdk/go/fetch vocabulary
+sdk/go/lib/grammar vocabulary
+sdk/go/lib/platform vocabulary
 sdk/go/link vocabulary
 sdk/go/selector vocabulary
 sdk/go/store vocabulary
@@ -63,23 +63,23 @@ sdk/go/supervisor/userunit engine
 # fingerprints here; mechanisms go in framework packages.
 internal/daemon composition
 
-# cmd: programs. Plugins (plugins/...) may not import
-# internal/ at all.
+# cmd: programs. A plugin (plugins/...) imports from the repository only the
+# SDK and its own packages.
 cmd/... cmd
 plugins/... cmd
 scripts/... cmd
 
 # test-only: test harnesses, fakes and end to end tests. Importable only from
 # test files and other test-only packages.
+internal/apidocs test-only
+internal/e2e/... test-only
+internal/testbin test-only
+plugins/warren-tailscale/internal/tailscale/fakets test-only
+plugins/warren-tailscale/internal/tslink/warrenfake test-only
+scripts/installtest test-only
 sdk/go/testkit/conntest test-only
 sdk/go/testkit/openapitest test-only
 sdk/go/testkit/testfd test-only
 sdk/go/testkit/testproc test-only
-internal/testbin test-only
-internal/apidocs test-only
 sdk/go/testkit/testwait test-only
-internal/e2e/... test-only
 sdk/go/testkit/warrentest/... test-only
-scripts/installtest test-only
-plugins/warren-tailscale/internal/tailscale/fakets test-only
-plugins/warren-tailscale/internal/tslink/warrenfake test-only

@@ -814,13 +814,13 @@ too); the map is `scripts/layerlint/layers.txt`.
 
 | Layer | What goes here | May import |
 |---|---|---|
-| lib | Code that works unchanged in another project and names nothing of Warren: `sdk/go/lib/fsutil`, `own` (a network connection with one owner), `httpx` (serving on `own` connections), `h2c`, `hlc`, `semver`, `termsafe`, `upgrade`, `handover`, and the test helpers `testfd`, `testproc`, `openapitest`. | lib |
+| lib | Code that works unchanged in another project and names nothing of Warren: `sdk/go/lib/fsutil`, `own` (a network connection with one owner), `httpx` (serving on `own` connections), `h2c`, `hlc`, `semver`, `termsafe`, `upgrade` and `handover`. | lib |
 | framework | Mechanisms and engines with no Warren nouns (process observation, loops, change sources). Declared in the layers file; `sdk/go/internal/procobs` (process observation) is the first. | lib, framework |
 | vocabulary | Names Warren's nouns, holds no long-lived runtime state and opens no sockets: `object`, `grammar`, `nodekey`, `member`, `apierr`, `invite`, `burrowproof`, `seal`, `platform`, and the SDK's contract packages (`sdk/go`, `sdk/go/selector`, `sdk/go/version`, `sdk/go/store`, `sdk/go/fetch`, `sdk/go/link`, `sdk/go/admission`, `sdk/go/client`). | lib, framework, vocabulary |
 | engine | A Warren subsystem with state and I/O: `store`, `receive`, `peer`, `mesh`, `svc`, `artifact`, `bundle`, `preset`, `admission`, `linkapi`, `supapi`, `sdk/go/supervisor` and its `process` backend, `sdk/go/link/bootstrap`, `sdk/go/link/tcplink`. | everything below |
 | composition | `internal/daemon`: wires the engines together. | everything below |
 | cmd | Programs: `cmd/...`, `plugins/...` and `scripts/...`. | everything below |
-| test-only | Harnesses, fakes and end to end tests (`internal/e2e`, `scripts/installtest`, the Tailscale fakes), and the test helpers `testwait`, `conntest` (the connection conformance suite and leak check). | anything; imported only from test files and other test-only packages |
+| test-only | Harnesses, fakes and end to end tests (`internal/e2e`, `scripts/installtest`, the Tailscale fakes), and the test kit packages `sdk/go/testkit/testwait`, `conntest` (the connection conformance suite and leak check), `testfd`, `testproc`, `openapitest` and `warrentest`. | anything; imported only from test files and other test-only packages |
 
 Further rules. lib has no baseline, ever. Test files may reach across layers
 (a conformance test, an end to end test), except that the tests of lib and
