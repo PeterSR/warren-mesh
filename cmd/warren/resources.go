@@ -34,7 +34,6 @@ const (
 	verbStart    verb = "start"
 )
 
-var allVerbs = []verb{verbGet, verbDescribe, verbApply, verbEdit, verbDelete, verbLogs, verbStop, verbStart}
 
 type resource struct {
 	Name     string // the kind, or the view's name
