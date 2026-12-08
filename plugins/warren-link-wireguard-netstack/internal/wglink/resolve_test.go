@@ -71,6 +71,15 @@ func TestCacheAnswerRules(t *testing.T) {
 	}
 }
 
+func TestCacheAnswerCapAtExactlyFiveGood(t *testing.T) {
+	c := NewCache(testCheck)
+	c.Begin(t0, []string{"a"})
+	c.Finish(t0, "a", addrs("203.0.113.5", "203.0.113.4", "203.0.113.3", "203.0.113.2", "203.0.113.1"), nil)
+	if got := c.Resolved()["a"]; !reflect.DeepEqual(got, addrs("203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4")) {
+		t.Errorf("answer %v", got)
+	}
+}
+
 func TestCacheLoopbackAllowed(t *testing.T) {
 	c := NewCache(AddrCheck{Tunnel: testCheck.Tunnel, AllowLoopback: true})
 	c.Begin(t0, []string{"a"})
@@ -241,7 +250,7 @@ func TestResolverBoundedAndSignals(t *testing.T) {
 	}
 	testwait.For(t, "ten answers", func() bool {
 		select {
-		case <-r.Changed():
+		case <-r.Wake():
 		default:
 		}
 		res := r.Resolved()
@@ -274,12 +283,12 @@ func TestResolverLateAnswerSignals(t *testing.T) {
 		t.Fatal("answered before the lookup finished")
 	}
 	select {
-	case <-r.Changed():
+	case <-r.Wake():
 		t.Fatal("signalled before an answer")
 	default:
 	}
 	close(l.release[ns[0]])
-	testwait.Recv(t, r.Changed(), "the change signal")
+	testwait.Recv(t, r.Wake(), "the change signal")
 	if got := r.Resolved()[ns[0]]; !reflect.DeepEqual(got, addrs("203.0.113.1")) {
 		t.Errorf("answer %v", got)
 	}
@@ -595,39 +604,68 @@ func TestCacheLongestWaitingFirst(t *testing.T) {
 	}
 }
 
-// A stepped simulation: names that hang for a whole lookup time and then fail
-// must not keep an honest name from being refreshed on its schedule.
+// simulate runs a Cache the way a shell does, jumping from event to event: the
+// next lookup to finish, the next time NextDue reports, and the next change of
+// the wanted names (every churn, if it is not zero). Names for which hangs says
+// so take LookupTime and fail; the others answer at once. answered is called
+// for each good answer. No wall clock, no sleeps.
+func simulate(c *Cache, end time.Time, names func(now time.Time) []string, churn time.Duration,
+	hangs func(string) bool, answered func(name string, now time.Time)) {
+	finishAt := map[string]time.Time{}
+	for now := t0; !now.After(end); {
+		for n, at := range finishAt {
+			if at.After(now) {
+				continue
+			}
+			delete(finishAt, n)
+			if hangs(n) {
+				c.Finish(now, n, nil, context.DeadlineExceeded)
+			} else {
+				c.Finish(now, n, addrs("203.0.113.1"), nil)
+				answered(n, now)
+			}
+		}
+		for _, n := range c.Begin(now, names(now)) {
+			if hangs(n) {
+				finishAt[n] = now.Add(LookupTime)
+			} else {
+				finishAt[n] = now
+			}
+		}
+		var next time.Time
+		have := false
+		consider := func(x time.Time, ok bool) {
+			if ok && (!have || x.Before(next)) {
+				next, have = x, true
+			}
+		}
+		for _, at := range finishAt {
+			consider(at, true)
+		}
+		consider(c.NextDue(now))
+		if churn > 0 {
+			consider(t0.Add((now.Sub(t0)/churn+1)*churn), true)
+		}
+		if !have {
+			return
+		}
+		now = next
+	}
+}
+
+// Names that hang for a whole lookup time and then fail must not keep an
+// honest name from being refreshed on its schedule.
 func TestCacheHangingNamesDoNotStarveHonestOnes(t *testing.T) {
-	for _, hanging := range []int{8, 28, 40, 100, 256} {
+	for _, hanging := range []int{8, 28, 40, 100, MaxNames} {
 		t.Run(fmt.Sprint(hanging), func(t *testing.T) {
-			c := NewCache(testCheck)
 			ns := []string{"home.example.org"}
 			for i := 0; i < hanging; i++ {
 				ns = append(ns, fmt.Sprintf("%04d.evil.example", i)) // sort before the honest name
 			}
-			finishAt := map[string]time.Time{}
 			var honest []time.Time
-			end := t0.Add(2 * time.Hour)
-			for now := t0; now.Before(end); now = now.Add(time.Second) {
-				for n, at := range finishAt {
-					if !now.Before(at) {
-						delete(finishAt, n)
-						if n == "home.example.org" {
-							c.Finish(now, n, addrs("203.0.113.1"), nil)
-						} else {
-							c.Finish(now, n, nil, context.DeadlineExceeded)
-						}
-					}
-				}
-				for _, n := range c.Begin(now, ns) {
-					if n == "home.example.org" {
-						honest = append(honest, now)
-						finishAt[n] = now // answers at once
-					} else {
-						finishAt[n] = now.Add(LookupTime)
-					}
-				}
-			}
+			simulate(NewCache(testCheck), t0.Add(2*time.Hour), func(time.Time) []string { return ns }, 0,
+				func(n string) bool { return n != "home.example.org" },
+				func(n string, now time.Time) { honest = append(honest, now) })
 			if len(honest) < 2 {
 				t.Fatalf("honest name looked up %d times in two hours", len(honest))
 			}
@@ -643,6 +681,101 @@ func TestCacheHangingNamesDoNotStarveHonestOnes(t *testing.T) {
 				t.Errorf("first honest lookup after %v", first)
 			}
 		})
+	}
+}
+
+// Hostile members republish eight fresh names every ten seconds, and their DNS
+// hangs. Names with no answer are served by when they were first wanted, not by
+// name, so the honest name (first in Plan's order, sorting after them) is not
+// starved, neither for its first lookup nor for its refreshes.
+func TestCacheChurningHangingNamesDoNotStarveHonestOnes(t *testing.T) {
+	const churn = 10 * time.Second
+	names := func(now time.Time) []string {
+		epoch := int(now.Sub(t0) / churn)
+		ns := []string{"home.example.org"}
+		for m := 0; m < 2; m++ {
+			for j := 0; j < 8; j++ {
+				ns = append(ns, fmt.Sprintf("a%d-%d-%03d.evil.example", m, j, epoch)) // sort before the honest name
+			}
+		}
+		return ns
+	}
+	var honest []time.Time
+	simulate(NewCache(testCheck), t0.Add(time.Hour), names, churn,
+		func(n string) bool { return n != "home.example.org" },
+		func(n string, now time.Time) { honest = append(honest, now) })
+	if len(honest) < 10 {
+		t.Fatalf("honest name looked up %d times in an hour", len(honest))
+	}
+	if honest[0] != t0 {
+		t.Errorf("first honest lookup at +%v", honest[0].Sub(t0))
+	}
+	for i := 1; i < len(honest); i++ {
+		if gap := honest[i].Sub(honest[i-1]); gap > AnswerTTL+time.Minute {
+			t.Errorf("honest name waited %v between lookups", gap)
+		}
+	}
+}
+
+// The shell contract: after a lookup fails, with no other event, the shell is
+// woken, finds the retry time in NextDue, and Refresh at that time looks the
+// name up again; and every finished lookup wakes it, changed answer or not.
+func TestResolverWakesOnEveryFinishAndRetriesAtTheHold(t *testing.T) {
+	var clock atomic.Int64
+	now := func() time.Time { return t0.Add(time.Duration(clock.Load())) }
+	var calls atomic.Int32
+	r := NewResolver(func(ctx context.Context, host string) ([]netip.Addr, error) {
+		if calls.Add(1) == 1 {
+			return nil, errors.New("DNS is not up yet")
+		}
+		return addrs("203.0.113.1"), nil
+	}, now, testCheck)
+	ctx := t.Context()
+	woken := func() bool {
+		select {
+		case <-r.Wake():
+			return true
+		default:
+			return false
+		}
+	}
+	n := []string{"a.example.org"}
+	r.Want(ctx, n)
+	if _, ok := r.NextDue(); ok {
+		// Not a requirement, but it is why the wake matters: the lookup may still be in flight.
+		t.Log("lookup already finished")
+	}
+	r.Wait()
+	if !woken() {
+		t.Fatal("a failed lookup did not wake the shell")
+	}
+	due, ok := r.NextDue()
+	if !ok || !due.Equal(t0.Add(FailureTTL)) {
+		t.Fatalf("due %v %v", due, ok)
+	}
+	r.Refresh(ctx) // too early
+	r.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("%d lookups before the hold ended", calls.Load())
+	}
+	clock.Store(int64(FailureTTL))
+	r.Refresh(ctx)
+	r.Wait()
+	if calls.Load() != 2 || !woken() {
+		t.Fatalf("%d lookups at the hold, woken %v", calls.Load(), woken())
+	}
+	if got := r.Resolved()[n[0]]; !reflect.DeepEqual(got, addrs("203.0.113.1")) {
+		t.Errorf("answer %v", got)
+	}
+	// A refresh that returns the same answer still wakes the shell, which must re-arm its timer.
+	clock.Store(int64(FailureTTL + AnswerTTL))
+	r.Refresh(ctx)
+	r.Wait()
+	if calls.Load() != 3 || !woken() {
+		t.Errorf("%d lookups, woken %v", calls.Load(), woken())
+	}
+	if d, ok := r.NextDue(); !ok || !d.Equal(t0.Add(FailureTTL+2*AnswerTTL)) {
+		t.Errorf("due %v %v", d, ok)
 	}
 }
 

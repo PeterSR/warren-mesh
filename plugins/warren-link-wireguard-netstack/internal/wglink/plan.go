@@ -27,11 +27,100 @@ type Peer struct {
 	Quiet      []netip.AddrPort // the reduced set: the learned endpoint and each claimant's first address
 }
 
+// claim is one node's advert of a key.
+type claim struct {
+	node, name string
+	cands      []Candidate
+}
+
+// entry is one slot-sized item of a claimant's list: an address (a literal,
+// or one answer of a name), or the placeholder of a name with no answer yet.
+type entry struct {
+	ap      netip.AddrPort
+	name    string // the DNS name it came from, empty for a literal
+	pending bool   // a name with no answer: it holds one slot until it has
+}
+
+// seat is the one walk behind a peer's Candidates, its Quiet set and the names
+// that are wanted, so what is wanted and what would be seated cannot drift
+// apart. Each claimant's candidates become a list of entries (a name standing
+// for its answers in place, or for one placeholder slot while it has none), and
+// round r takes each claimant's r-th entry, until MaxPeerCandidates slots are
+// used. The learned endpoint, if any, is the first slot. A name is wanted when
+// one of its entries is reached before the slots run out, in the order reached.
+func seat(cs []claim, learned netip.AddrPort, resolved map[string][]netip.Addr) (cands, quiet []netip.AddrPort, names []string) {
+	lists := make([][]entry, len(cs))
+	maxLen := 0
+	for i, c := range cs {
+		for _, cand := range c.cands {
+			hp, err := splitHostPort(cand.Addr)
+			if err != nil {
+				continue
+			}
+			if hp.ip.IsValid() {
+				lists[i] = append(lists[i], entry{ap: netip.AddrPortFrom(hp.ip.Unmap(), hp.port)})
+				continue
+			}
+			answers := resolved[hp.host]
+			if len(answers) == 0 {
+				lists[i] = append(lists[i], entry{name: hp.host, pending: true})
+			}
+			for _, a := range answers {
+				lists[i] = append(lists[i], entry{ap: netip.AddrPortFrom(a.Unmap(), hp.port), name: hp.host})
+			}
+		}
+		maxLen = max(maxLen, len(lists[i]))
+	}
+	seen := map[netip.AddrPort]bool{}
+	slots := 0
+	if learned.IsValid() {
+		seen[learned] = true
+		cands, quiet, slots = append(cands, learned), append(quiet, learned), 1
+	}
+walk:
+	for round := 0; round < maxLen; round++ {
+		for _, list := range lists {
+			if round >= len(list) {
+				continue
+			}
+			if slots >= MaxPeerCandidates {
+				break walk
+			}
+			e := list[round]
+			if e.name != "" && !slices.Contains(names, e.name) {
+				names = append(names, e.name)
+			}
+			if e.pending {
+				slots++
+			} else if !seen[e.ap] {
+				seen[e.ap] = true
+				cands = append(cands, e.ap)
+				slots++
+			}
+		}
+	}
+	// The first address of each claimant, even when another claimant already
+	// listed it, stands for it in the quiet set if it was seated.
+	for _, list := range lists {
+		for _, e := range list {
+			if e.pending {
+				continue
+			}
+			if seen[e.ap] && !slices.Contains(quiet, e.ap) {
+				quiet = append(quiet, e.ap)
+			}
+			break
+		}
+	}
+	return cands, quiet, names
+}
+
 // Plan turns the adverts into the peers this node should have. It is a pure
 // function: names are resolved outside it, and it takes the resolver's cache
 // as a map keyed by lower-case host (a name not in it contributes nothing yet).
-// names is the DNS names of the kept peers' adverts that could still fill a
-// slot, without duplicates, in priority order: every kept peer's first name,
+// names is the DNS names of the kept peers' adverts that the walk of seat
+// reaches before a peer's slots run out (an unresolved name holds one slot), without
+// duplicates, in priority order: every kept peer's first name,
 // then every second name, and so on, in peer order. It is the only input the
 // resolver's Want should get: it is what is wanted, held names included, so
 // held answers are refreshed, names of peers left out are never looked up, and
@@ -46,10 +135,6 @@ type Peer struct {
 // never pushes out an uncontested one. A peer whose tunnel address equals this
 // node's or that of an earlier peer is left out, with a note.
 func Plan(self Self, ads []Advert, learned map[string]netip.AddrPort, resolved map[string][]netip.Addr) (peers []Peer, names []string, notes []string) {
-	type claim struct {
-		node, name string
-		cands      []Candidate
-	}
 	byKey := map[string][]claim{}
 	for _, ad := range ads {
 		if ad.Node == self.Node || ad.Key == self.Key || !ValidKey(ad.Key) {
@@ -99,88 +184,14 @@ func Plan(self Self, ads []Advert, learned map[string]netip.AddrPort, resolved m
 			continue
 		}
 		taken[p.Addr] = "key " + k
-		var pnames []string // this peer's DNS names in priority order
-		seen := map[netip.AddrPort]bool{}
-		add := func(ap netip.AddrPort) {
-			if seen[ap] || len(p.Candidates) >= MaxPeerCandidates {
-				return
-			}
-			seen[ap] = true
-			p.Candidates = append(p.Candidates, ap)
-		}
-		if l, ok := learned[k]; ok && l.IsValid() {
-			add(l)
-			p.Quiet = append(p.Quiet, l)
-		}
 		for _, c := range cs {
 			p.Claimants = append(p.Claimants, c.node)
 		}
 		if !p.Contested {
 			p.Name = cs[0].name
 		}
-		// Each claimant's candidates become a list of addresses first, a name
-		// standing for its answers in place, so that one claimant cannot take
-		// more than one slot a round with a name that answers with several.
-		lists := make([][]netip.AddrPort, len(cs))
-		potential, maxLen := 0, 0
-		for i, c := range cs {
-			maxLen = max(maxLen, len(c.cands))
-			for _, cand := range c.cands {
-				hp, err := splitHostPort(cand.Addr)
-				if err != nil {
-					continue
-				}
-				if hp.ip.IsValid() {
-					lists[i] = append(lists[i], netip.AddrPortFrom(hp.ip.Unmap(), hp.port))
-					continue
-				}
-				for _, a := range resolved[hp.host] {
-					lists[i] = append(lists[i], netip.AddrPortFrom(a.Unmap(), hp.port))
-				}
-			}
-		}
-		// A name is wanted while the peer's slots could still be filled by it,
-		// walking the candidates round by round as the claimants list them; an
-		// unresolved name counts as one slot.
-		for round := 0; round < maxLen; round++ {
-			for _, c := range cs {
-				if round >= len(c.cands) || potential >= MaxPeerCandidates {
-					continue
-				}
-				hp, err := splitHostPort(c.cands[round].Addr)
-				if err != nil {
-					continue
-				}
-				if hp.ip.IsValid() {
-					potential++
-					continue
-				}
-				if !slices.Contains(pnames, hp.host) {
-					pnames = append(pnames, hp.host)
-				}
-				potential += max(1, len(resolved[hp.host]))
-			}
-		}
-		// Round robin: round r takes each claimant's r-th address.
-		for round := 0; ; round++ {
-			more := false
-			for i := range cs {
-				if round >= len(lists[i]) {
-					continue
-				}
-				more = true
-				ap := lists[i][round]
-				add(ap)
-				// The claimant's first address, even when another claimant
-				// already listed it, stands for it in the quiet set.
-				if round == 0 && seen[ap] && !slices.Contains(p.Quiet, ap) {
-					p.Quiet = append(p.Quiet, ap)
-				}
-			}
-			if !more {
-				break
-			}
-		}
+		cands, quiet, pnames := seat(cs, learned[k], resolved)
+		p.Candidates, p.Quiet = cands, quiet
 		peers = append(peers, p)
 		perPeer = append(perPeer, pnames)
 	}

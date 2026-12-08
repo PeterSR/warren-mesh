@@ -25,6 +25,7 @@ type Cache struct {
 	entries  map[string]*cacheEntry
 	inflight map[string]bool
 	wanted   map[string]bool
+	first    map[string]time.Time // when a wanted name was first wanted
 	over     int
 	tick     uint64
 }
@@ -41,7 +42,7 @@ func NewCache(check AddrCheck) *Cache {
 	if !check.Valid() {
 		panic("wglink: NewCache needs an address check with the tunnel prefix")
 	}
-	return &Cache{check: check, entries: map[string]*cacheEntry{}, inflight: map[string]bool{}, wanted: map[string]bool{}}
+	return &Cache{check: check, entries: map[string]*cacheEntry{}, inflight: map[string]bool{}, wanted: map[string]bool{}, first: map[string]time.Time{}}
 }
 
 // Begin sets the wanted names and says which of them to look up now. names is
@@ -50,11 +51,13 @@ func NewCache(check AddrCheck) *Cache {
 // are not looked up (Over says how many). A wanted name is never evicted, so the
 // work is bounded by construction: each wanted name is looked up again only once
 // its answer is due, and at most MaxInFlight lookups run. Free slots go to the
-// name that has waited longest: names with no answer first, then the earliest
-// due time, then the name, so names that hang cannot starve the others. The
+// name that has waited longest, on one clock: a name with no answer waits from
+// when it was first wanted, a held name from its due time; ties go to the name
+// earlier in names, so names that hang or churn cannot starve the others. The
 // answer lists the names to look up now, in that order; they are now in flight.
-// Names held but no longer wanted are kept (least recently used first out) until
-// the room is needed.
+// Names held but no longer wanted are kept (least recently used first out)
+// until the room is needed. After Finish, call Begin again with the same names
+// to start a lookup that was waiting for the slot (Resolver does).
 func (c *Cache) Begin(now time.Time, names []string) []string {
 	list := make([]string, 0, len(names))
 	seen := make(map[string]bool, len(names))
@@ -67,42 +70,41 @@ func (c *Cache) Begin(now time.Time, names []string) []string {
 	c.over = max(0, len(list)-MaxNames)
 	list = list[:len(list)-c.over]
 	c.wanted = make(map[string]bool, len(list))
+	first := make(map[string]time.Time, len(list))
 	type due struct {
 		name string
-		has  bool
 		at   time.Time
+		idx  int
 	}
 	var dues []due
-	for _, n := range list {
+	for i, n := range list {
 		c.wanted[n] = true
+		if t, ok := c.first[n]; ok {
+			first[n] = t
+		} else {
+			first[n] = now
+		}
 		e, has := c.entries[n]
+		at := first[n]
 		if has {
 			c.tick++
 			e.used = c.tick
 			if now.Before(e.expires) {
 				continue
 			}
+			at = e.expires
 		}
 		if c.inflight[n] {
 			continue
 		}
-		d := due{name: n, has: has}
-		if has {
-			d.at = e.expires
-		}
-		dues = append(dues, d)
+		dues = append(dues, due{n, at, i})
 	}
+	c.first = first
 	slices.SortFunc(dues, func(a, b due) int {
-		switch {
-		case a.has != b.has:
-			if !a.has {
-				return -1
-			}
-			return 1
-		case !a.at.Equal(b.at):
+		if !a.at.Equal(b.at) {
 			return a.at.Compare(b.at)
 		}
-		return cmpString(a.name, b.name)
+		return a.idx - b.idx
 	})
 	var start []string
 	for _, d := range dues {
@@ -143,7 +145,8 @@ func (c *Cache) NextDue(now time.Time) (time.Time, bool) {
 // and cut to MaxAnswers. On an error the last answer stays (a name that
 // stopped answering keeps its peers' candidates) and is tried again after
 // FailureTTL; with none, the empty answer is held for FailureTTL. It reports
-// whether the answer the plan sees changed, which is the signal to plan again.
+// whether the answer the plan sees changed. A direct user of Cache must call
+// Begin again after Finish to start the lookups that were waiting for the slot.
 func (c *Cache) Finish(now time.Time, name string, addrs []netip.Addr, err error) (changed bool) {
 	delete(c.inflight, name)
 	old, had := c.entries[name]
@@ -215,22 +218,33 @@ func (c *Cache) Resolved() map[string][]netip.Addr {
 type LookupFunc func(ctx context.Context, host string) ([]netip.Addr, error)
 
 // Resolver is the shell around Cache: it runs the lookups, at most MaxInFlight
-// at once, each under LookupTime, and signals when an answer changes.
+// at once, each under LookupTime, and wakes its owner when one finishes.
+//
+// The contract for the run loop, in one place. After each plan, call Want with
+// Plan's names. Then wait for the first of: a watch answer or poll change (plan
+// again), Wake (plan again: Resolved may have changed; applying an identical
+// plan changes nothing), and a timer. Arm that timer at NextDue (a future time,
+// if there is one) after every Want, Refresh and Wake, and call Refresh when it
+// fires. Wake fires after every finished lookup, changed answer or not, because
+// a lookup in flight when the timer was armed leaves NextDue without its next
+// due time until it finishes; re-arming on Wake is what keeps a failed lookup
+// retried after its hold. The context given to Want and Refresh is the run's:
+// it outlives every lookup, and nothing is called after it is cancelled.
 type Resolver struct {
 	lookup  LookupFunc
 	now     func() time.Time
 	timeout time.Duration
 
-	mu      sync.Mutex
-	cache   *Cache
-	wanted  []string
-	changed chan struct{}
-	wg      sync.WaitGroup
+	mu     sync.Mutex
+	cache  *Cache
+	wanted []string
+	wake   chan struct{}
+	wg     sync.WaitGroup
 }
 
 // NewResolver returns a resolver. now is the clock, passed in so tests own it.
 func NewResolver(lookup LookupFunc, now func() time.Time, check AddrCheck) *Resolver {
-	return &Resolver{lookup: lookup, now: now, timeout: LookupTime, cache: NewCache(check), changed: make(chan struct{}, 1)}
+	return &Resolver{lookup: lookup, now: now, timeout: LookupTime, cache: NewCache(check), wake: make(chan struct{}, 1)}
 }
 
 // Want sets the names wanted, which must be Plan's names in Plan's order and nothing else, and
@@ -259,11 +273,10 @@ func (r *Resolver) run(ctx context.Context, name string) {
 	cancel()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.cache.Finish(r.now(), name, addrs, err) {
-		select {
-		case r.changed <- struct{}{}:
-		default:
-		}
+	r.cache.Finish(r.now(), name, addrs, err)
+	select {
+	case r.wake <- struct{}{}:
+	default:
 	}
 	if ctx.Err() == nil {
 		r.startLocked(ctx)
@@ -294,9 +307,9 @@ func (r *Resolver) Over() int {
 	return r.cache.Over()
 }
 
-// Changed signals, once however many answers changed, that the plan should be
-// made again.
-func (r *Resolver) Changed() <-chan struct{} { return r.changed }
+// Wake signals, once however many lookups finished since it was last read,
+// that the run loop should plan again and re-arm its timer from NextDue.
+func (r *Resolver) Wake() <-chan struct{} { return r.wake }
 
 // Resolved is the cache for Plan.
 func (r *Resolver) Resolved() map[string][]netip.Addr {

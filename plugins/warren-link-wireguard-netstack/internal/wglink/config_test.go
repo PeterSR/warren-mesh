@@ -30,6 +30,15 @@ func TestConfigValues(t *testing.T) {
 	}
 }
 
+func TestConfigKeepaliveBoundary(t *testing.T) {
+	if c, _, err := ParseConfig([]byte(`{"keepalive": 3600}`)); err != nil || c.Keepalive != 3600 {
+		t.Errorf("3600: %+v %v", c, err)
+	}
+	if _, _, err := ParseConfig([]byte(`{"keepalive": 3601}`)); err == nil {
+		t.Error("3601 accepted")
+	}
+}
+
 func TestConfigErrors(t *testing.T) {
 	nine := `["a:1","a:2","a:3","a:4","a:5","a:6","a:7","a:8","a:9"]`
 	tests := []struct {

@@ -74,6 +74,10 @@ func TestPlanSkipsSelf(t *testing.T) {
 	if len(peers[1].Candidates) != 0 || len(peers[1].Quiet) != 0 {
 		t.Errorf("empty peer %+v", peers[1])
 	}
+	// The skips are silent: no note, in particular no tunnel-address collision with self.
+	if _, _, notes := Plan(self, ads, nil, nil); len(notes) != 0 {
+		t.Errorf("notes %q", notes)
+	}
 }
 
 func TestPlanLearnedFirst(t *testing.T) {
@@ -492,5 +496,113 @@ func TestPlanNamesThatCannotFitAreNotWanted(t *testing.T) {
 	_, names, _ = Plan(testSelf(), []Advert{ad("a", 2, "x", many...)}, nil, nil)
 	if len(names) != 8 {
 		t.Errorf("names %v", names)
+	}
+}
+
+func TestPlanWantedNamesFollowTheSeating(t *testing.T) {
+	// The holder advertises only a name, still unresolved. Eight bogus claimants sort before it, each with
+	// one name that resolves to four addresses. Round 0 seats nine entries, so the holder's name is wanted.
+	resolved := map[string][]netip.Addr{}
+	var ads []Advert
+	for i := 0; i < 8; i++ {
+		host := fmt.Sprintf("evil%02d.example.org", i)
+		resolved[host] = addrs(fmt.Sprintf("198.51.%d.1", i), fmt.Sprintf("198.51.%d.2", i), fmt.Sprintf("198.51.%d.3", i), fmt.Sprintf("198.51.%d.4", i))
+		ads = append(ads, ad(fmt.Sprintf("n-a%02d", i), 2, "bogus", host+":1"))
+	}
+	ads = append(ads, ad("n-z-real", 2, "real", "real.example.org:7782"))
+	_, names, _ := Plan(testSelf(), ads, nil, resolved)
+	if !slices.Contains(names, "real.example.org") {
+		t.Fatalf("the holder's name is not wanted: %v", names)
+	}
+	// And once it resolves, the same plan seats its first answer in Candidates and in Quiet.
+	resolved["real.example.org"] = addrs("203.0.113.1")
+	peers, _, _ := Plan(testSelf(), ads, nil, resolved)
+	if real := ap("203.0.113.1:7782"); !slices.Contains(peers[0].Candidates, real) || !slices.Contains(peers[0].Quiet, real) {
+		t.Errorf("the holder's answer is not seated: %v", peers[0].Candidates)
+	}
+}
+
+func TestPlanLateEntryOfOneClaimantIsWanted(t *testing.T) {
+	// One bogus claimant has eight names of four answers (32 addresses); the holder's eighth entry is a name.
+	// Round robin seats it (round 7 holds 16 entries), so it must be wanted.
+	resolved := map[string][]netip.Addr{}
+	var bogus []string
+	for i := 0; i < 8; i++ {
+		host := fmt.Sprintf("evil%d.example.org", i)
+		resolved[host] = addrs(fmt.Sprintf("198.51.%d.1", i), fmt.Sprintf("198.51.%d.2", i), fmt.Sprintf("198.51.%d.3", i), fmt.Sprintf("198.51.%d.4", i))
+		bogus = append(bogus, host+":1")
+	}
+	var holder []string
+	for i := 0; i < 7; i++ {
+		holder = append(holder, fmt.Sprintf("10.9.0.%d:1", i))
+	}
+	holder = append(holder, "late.example.org:1")
+	ads := []Advert{ad("n-a", 2, "bogus", bogus...), ad("n-z", 2, "real", holder...)}
+	_, names, _ := Plan(testSelf(), ads, nil, resolved)
+	if !slices.Contains(names, "late.example.org") {
+		t.Fatalf("the late name is not wanted: %v", names)
+	}
+	resolved["late.example.org"] = addrs("203.0.113.9")
+	peers, _, _ := Plan(testSelf(), ads, nil, resolved)
+	if !slices.Contains(peers[0].Candidates, ap("203.0.113.9:1")) {
+		t.Errorf("round robin does not seat it: %v", peers[0].Candidates)
+	}
+}
+
+func TestPlanDuplicatesDoNotUseSlots(t *testing.T) {
+	// Three claimants list the same ten literals, then a name: only ten slots are used, so the name is wanted.
+	var lits []string
+	for i := 0; i < 10; i++ {
+		lits = append(lits, fmt.Sprintf("10.0.0.%d:1", i))
+	}
+	lits = append(lits, "late.example.org:1")
+	ads := []Advert{ad("a", 2, "x", lits...), ad("b", 2, "x", lits...), ad("c", 2, "x", lits...)}
+	peers, names, _ := Plan(testSelf(), ads, nil, nil)
+	if !reflect.DeepEqual(names, []string{"late.example.org"}) || len(peers[0].Candidates) != 10 {
+		t.Errorf("names %v, %d candidates", names, len(peers[0].Candidates))
+	}
+}
+
+func TestPlanNoNameSeatedThatIsNotWanted(t *testing.T) {
+	// Whatever the shape, a name that contributes a seated address is in names.
+	for claimants := 1; claimants <= 12; claimants++ {
+		for perClaimant := 1; perClaimant <= 8; perClaimant++ {
+			resolved := map[string][]netip.Addr{}
+			var ads []Advert
+			for i := 0; i < claimants; i++ {
+				var cs []string
+				for j := 0; j < perClaimant; j++ {
+					host := fmt.Sprintf("h%d-%d.example.org", i, j)
+					resolved[host] = addrs(fmt.Sprintf("198.51.%d.%d", i, j*4+1), fmt.Sprintf("198.51.%d.%d", i, j*4+2),
+						fmt.Sprintf("198.51.%d.%d", i, j*4+3), fmt.Sprintf("198.51.%d.%d", i, j*4+4))
+					cs = append(cs, host+":1")
+				}
+				ads = append(ads, ad(fmt.Sprintf("n%02d", i), 2, "x", cs...))
+			}
+			peers, names, _ := Plan(testSelf(), ads, nil, resolved)
+			wanted := map[string]bool{}
+			for _, n := range names {
+				wanted[n] = true
+			}
+			for host, as := range resolved {
+				for _, a := range as {
+					if slices.Contains(peers[0].Candidates, netip.AddrPortFrom(a, 1)) && !wanted[host] {
+						t.Fatalf("%d claimants x %d names: %s is seated but not wanted", claimants, perClaimant, host)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestPlanUnresolvedNamesHoldASlot(t *testing.T) {
+	// 33 claimants with one unresolved name each: the names hold the 32 slots of round 0, so the last is not wanted.
+	var ads []Advert
+	for i := 0; i < 33; i++ {
+		ads = append(ads, ad(fmt.Sprintf("n%02d", i), 2, "x", fmt.Sprintf("h%02d.example.org:1", i)))
+	}
+	_, names, _ := Plan(testSelf(), ads, nil, nil)
+	if len(names) != MaxPeerCandidates || slices.Contains(names, "h32.example.org") || !slices.Contains(names, "h31.example.org") {
+		t.Errorf("%d names, last %q", len(names), names[len(names)-1])
 	}
 }
