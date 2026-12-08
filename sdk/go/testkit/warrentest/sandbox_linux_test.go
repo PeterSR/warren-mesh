@@ -573,7 +573,7 @@ func TestRaceProcessPackagesFitAgentCap(t *testing.T) {
 		t.Skip("no go tool")
 	}
 	root := moduleRoot(t)
-	for _, pkg := range []string{"./sdk/go/supervisor/process", "./sdk/go/internal/procobs"} {
+	for _, pkg := range []string{"./supervisor/process", "./internal/procobs"} {
 		bin := filepath.Join(t.TempDir(), filepath.Base(pkg)+".test")
 		build := exec.Command("go", "test", "-race", "-c", "-o", bin, pkg)
 		build.Dir = root

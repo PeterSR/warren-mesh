@@ -20,3 +20,7 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
+
+require github.com/warren-mesh/warren-mesh/sdk/go v0.0.0-00010101000000-000000000000
+
+replace github.com/warren-mesh/warren-mesh/sdk/go => ./sdk/go

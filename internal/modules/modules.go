@@ -70,6 +70,7 @@ type Registry struct {
 var Repo = Registry{
 	Modules: []Module{
 		{Dir: ".", Kind: KindCore},
+		{Dir: "sdk/go", Kind: KindAPI},
 	},
 	Binaries: []Binary{
 		{Name: "warren", Module: ".", Main: "./cmd/warren", Platforms: Platforms, Released: true,
