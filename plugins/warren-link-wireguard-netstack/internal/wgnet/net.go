@@ -40,12 +40,26 @@ func NewPeerTable() *PeerTable {
 	return &PeerTable{byKey: map[string]netip.Addr{}, byAddr: map[netip.Addr]string{}}
 }
 
-// Replace sets the table to peers (key -> tunnel address). Two peers with one
-// tunnel address cannot both be told apart by their source, so the lower key
-// keeps the address and the other is left out of the table (design 5.6).
+// Replace sets the table to peers (key -> tunnel address).
+//
+// Two peers with one tunnel address cannot be told apart by their source.
+// wireguard-go gives an address to the peer written last, and the run never
+// writes a peer whose address another peer holds (Manager.Apply), so this does
+// not happen in practice. Should it, the table follows the same rule as the
+// manager: the incumbent, the key that held the address in the table before,
+// keeps it while it is still among peers with that address, and otherwise the
+// lowest key does. Either way the answer never depends on map order, and the
+// other peer is left out of the table.
 func (t *PeerTable) Replace(peers map[string]netip.Addr) {
+	t.mu.RLock()
+	old := t.byAddr
+	t.mu.RUnlock()
 	byAddr := make(map[netip.Addr]string, len(peers))
 	for k, a := range peers {
+		if inc, ok := old[a]; ok && peers[inc] == a {
+			byAddr[a] = inc
+			continue
+		}
 		if held, dup := byAddr[a]; !dup || k < held {
 			byAddr[a] = k
 		}
@@ -171,11 +185,11 @@ type Net struct {
 	// looked up and before its channel is added to the registry.
 	Trace     func(string)
 	beforeAdd func()
-	// midRemoval runs inside RemovePeers, between its two steps.
+	// midRemoval runs inside ReplacePeers, between its two steps.
 	midRemoval func()
 	// Sleep waits d, or until done is closed, and reports whether d passed.
-	// It is the accept loop's backoff; New sets real time and the run sets its
-	// own clock.
+	// It is the accept loop's backoff; nil means real time and the run sets
+	// its own clock.
 	Sleep func(d time.Duration, done <-chan struct{}) bool
 	// DialFailed is called with the key of a peer a dial to failed.
 	DialFailed func(key string)
@@ -183,7 +197,7 @@ type Net struct {
 
 // New returns a Net over stack.
 func New(stack *netstack.Net, dialFailed func(key string)) *Net {
-	return &Net{Stack: stack, Peers: NewPeerTable(), Chans: NewRegistry(), Limits: NewLimiter(), DialFailed: dialFailed, Sleep: realSleep}
+	return &Net{Stack: stack, Peers: NewPeerTable(), Chans: NewRegistry(), Limits: NewLimiter(), DialFailed: dialFailed}
 }
 
 func realSleep(d time.Duration, done <-chan struct{}) bool {
@@ -197,11 +211,12 @@ func realSleep(d time.Duration, done <-chan struct{}) bool {
 	}
 }
 
-// RemovePeers replaces the peer table with known and then interrupts the
-// channels of the removed keys, in that order and nowhere else: recheck is
-// correct only because of it. A channel added before the interrupt is closed
-// by the interrupt; one added after it finds its peer gone from the table.
-func (n *Net) RemovePeers(known map[string]netip.Addr, removed []string) {
+// ReplacePeers sets the peer table to known and then interrupts the channels
+// of the removed keys (empty when peers were only added), in that order:
+// recheck is correct only because of it. A channel added before the interrupt
+// is closed by the interrupt; one added after it finds its peer gone from the
+// table. Every removal goes through here, the run's shutdown included.
+func (n *Net) ReplacePeers(known map[string]netip.Addr, removed []string) {
 	n.Peers.Replace(known)
 	if n.midRemoval != nil {
 		n.midRemoval()
@@ -244,7 +259,7 @@ func (n *Net) Dial(ctx context.Context, address string) (net.Conn, error) {
 // recheck closes a channel added to the registry for a peer that went in the
 // meantime. The peer's removal replaces the table first and interrupts its
 // channels after, so a channel added before the interrupt is closed by it, and
-// one added after it sees the peer gone here. RemovePeers owns that order.
+// one added after it sees the peer gone here. ReplacePeers owns that order.
 func (n *Net) recheck(key string, oc *own.Conn) {
 	if _, ok := n.Peers.Addr(key); !ok {
 		oc.Interrupt()
@@ -282,7 +297,11 @@ func (n *Net) Serve(ctx context.Context, ln net.Listener, c Incomer) {
 				return
 			}
 			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
-			if !n.Sleep(delay, ctx.Done()) {
+			sleep := n.Sleep
+			if sleep == nil {
+				sleep = realSleep
+			}
+			if !sleep(delay, ctx.Done()) {
 				return
 			}
 			continue

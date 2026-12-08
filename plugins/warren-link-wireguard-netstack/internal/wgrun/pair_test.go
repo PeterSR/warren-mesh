@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -85,6 +86,7 @@ type node struct {
 	dir    string
 	ready  chan Handle
 	name   string
+	host   string // the host name; "host-<name>.example" if empty
 	nodeID string
 	port   int            // 0 until the plugin has run once, then the port it bound; a node that must listen on a given port is given it first
 	cfg    map[string]any // extra Link config
@@ -151,7 +153,7 @@ func (n *node) start(wait bool) {
 	n.ready = ready
 	done := n.done
 	deps := Deps{Dir: n.dir, ConfigJSON: n.config(), Timers: n.timers,
-		Log: slog.New(slog.NewTextHandler(n.log, nil)), Hostname: "host-" + n.name + ".example", Trace: n.trace,
+		Log: slog.New(slog.NewTextHandler(n.log, nil)), Hostname: n.hostname(), Trace: n.trace,
 		Ready: func(h Handle) { ready <- h }, Ifaces: n.ifaces, Lookup: n.lookup, Clock: n.clock}
 	go func() { done <- Run(ctx, deps) }()
 	n.t.Cleanup(func() {
@@ -164,6 +166,13 @@ func (n *node) start(wait bool) {
 	if wait {
 		n.waitReady()
 	}
+}
+
+func (n *node) hostname() string {
+	if n.host != "" {
+		return n.host
+	}
+	return "host-" + n.name + ".example"
 }
 
 func (n *node) waitReady() {
@@ -423,6 +432,12 @@ func TestRestartPublishesNothingAndComesBack(t *testing.T) {
 	if n := len(a.fake.Puts()); n != 1 {
 		t.Errorf("a restart published (%d puts)", n)
 	}
+	// The fake still lists the route of the run before, and the dial socket
+	// of the new run appears a moment after its device: wait for the socket.
+	testwait.For(t, "the restarted plugin's dial socket", func() bool {
+		_, err := os.Stat(filepath.Join(a.dir, "dial.sock"))
+		return err == nil
+	})
 	a.waitRoute(b.key(), true)
 	c := dial(t, a, b.key())
 	echoIncoming(t, b)
@@ -471,9 +486,13 @@ func TestWaitsForTheSocketAndMembership(t *testing.T) {
 		t.Errorf("log %q", a.log.String())
 	}
 
-	// Membership: it comes up, holds a routes request with no routes, and publishes.
-	held.Close()
+	// Membership: it comes up, holds a routes request with no routes, and
+	// publishes. It tries the port now, and finds it busy: that is the first
+	// time. The port is let go after that, and the plugin's own retry takes
+	// it, so no other process can slip in between with the test none the wiser.
 	a.fake.Refuse()
+	a.tr.waitFor(t, "port-busy", 1)
+	held.Close()
 	ready := make(chan struct{})
 	go func() { _ = a.fake.WaitLink(testwait.Timeout()); close(ready) }()
 	testwait.Closed(t, ready, "a routes request")
@@ -1003,16 +1022,16 @@ func TestRunJoinsEverythingItStarted(t *testing.T) {
 		stall   string
 		stalled []string // the nodes held at the stall
 		parked  []string // frames of a Run waiting for it
-		not     string   // a frame that makes it a different wait
+		not     []string // frames that make it a different wait
 	}{
-		{"store-loop-ended", []string{"a", "b"}, []string{"(*runner).run", "sync.(*WaitGroup).Wait"}, "wgnet.(*Net).Wait"},
-		{"handoff-ended", []string{"b"}, []string{"wgnet.(*Net).Wait"}, ""},
+		{"store-loop-ended", []string{"a", "b"}, []string{"(*runner).run", "sync.(*WaitGroup).Wait"}, []string{"wgnet.(*Net).Wait", "wglink.(*Resolver).Wait"}},
+		{"handoff-ended", []string{"b"}, []string{"wgnet.(*Net).Wait"}, nil},
 	} {
 		t.Run(tc.stall, func(t *testing.T) { runJoins(t, tc.stall, tc.stalled, tc.parked, tc.not) })
 	}
 }
 
-func runJoins(t *testing.T, stall string, stalled, parked []string, not string) {
+func runJoins(t *testing.T, stall string, stalled, parked, not []string) {
 	defer joined.SetAfterDone(300 * time.Millisecond)()
 	before := goroutineStacks()
 	a, b := newNode(t, "a"), newNode(t, "b")
@@ -1057,7 +1076,7 @@ func runJoins(t *testing.T, stall string, stalled, parked []string, not string) 
 				continue
 			}
 			frames, _, _ := strings.Cut(block, "created by")
-			if !slices.ContainsFunc(parked, func(f string) bool { return !strings.Contains(frames, f) }) && (not == "" || !strings.Contains(frames, not)) {
+			if !slices.ContainsFunc(parked, func(f string) bool { return !strings.Contains(frames, f) }) && !slices.ContainsFunc(not, func(f string) bool { return strings.Contains(frames, f) }) {
 				count++
 			}
 		}
@@ -1140,5 +1159,20 @@ func TestAnsweredPublishCountsAsStored(t *testing.T) {
 		CanPublish: true, HaveView: true}
 	if do, _ := p.Decide(); do {
 		t.Error("an answered body was published again")
+	}
+}
+
+// A node's name is the same printable first label in the route list as in the
+// advert, whatever the host is called.
+func TestSelfNameInTheRouteListIsSanitised(t *testing.T) {
+	a := newNode(t, "a")
+	a.host = "bad\u200bname.lan" // a zero width space is not printable
+	a.start(true)
+	a.waitPuts(1)
+	if err := a.fake.WaitLink(testwait.Timeout()); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.fake.Self().Name; got != "badname" {
+		t.Errorf("the route list names this node %q, want %q", got, "badname")
 	}
 }

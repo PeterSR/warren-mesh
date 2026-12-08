@@ -409,3 +409,28 @@ func isDone(c *own.Conn) bool {
 		return false
 	}
 }
+
+// timerLog is a clock that remembers the timers it was asked for.
+type timerLog struct {
+	*fakeClock
+	asked []time.Duration
+}
+
+func (c *timerLog) NewTimer(d time.Duration) Timer {
+	c.asked = append(c.asked, d)
+	return c.fakeClock.NewTimer(d)
+}
+
+// The run's network backs off on the run's clock, not on real time.
+func TestNewNetWaitsOnTheRunsClock(t *testing.T) {
+	clk := &timerLog{fakeClock: newFakeClock()}
+	n := newNet(Deps{Clock: clk}.withDefaults(), nil, nil)
+	closed := make(chan struct{})
+	close(closed)
+	if n.Sleep(5*time.Millisecond, closed) {
+		t.Error("a wait that was cut short passed")
+	}
+	if !slices.Equal(clk.asked, []time.Duration{5 * time.Millisecond}) {
+		t.Errorf("the run's clock was asked for %v", clk.asked)
+	}
+}

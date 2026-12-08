@@ -371,12 +371,12 @@ func newPipeChan(t *testing.T) *own.Conn {
 	return own.Wrap(a)
 }
 
-// RemovePeers replaces the table and then interrupts the removed peers'
+// ReplacePeers replaces the table and then interrupts the removed peers'
 // channels; recheck is right only in that order. A channel added between the
 // two steps is closed by recheck only if the table was replaced first, and one
 // whose peer was looked up before the removal and added after it is closed by
 // recheck too. Both interleavings are run, so swapping the steps fails.
-func TestRemovePeersReplacesThenInterrupts(t *testing.T) {
+func TestReplacePeersReplacesThenInterrupts(t *testing.T) {
 	k2 := strings.Repeat("2", 64)
 	a1, a2 := netip.MustParseAddr("fd00::2"), netip.MustParseAddr("fd00::3")
 	known := map[string]netip.Addr{k1: a1, k2: a2}
@@ -389,7 +389,7 @@ func TestRemovePeersReplacesThenInterrupts(t *testing.T) {
 			n.Chans.Add(k1, mid)
 			n.recheck(k1, mid)
 		}
-		n.RemovePeers(map[string]netip.Addr{k2: a2}, []string{k1})
+		n.ReplacePeers(map[string]netip.Addr{k2: a2}, []string{k1})
 		if notClosed(mid) {
 			t.Error("a channel added between the steps stayed open")
 		}
@@ -398,7 +398,7 @@ func TestRemovePeersReplacesThenInterrupts(t *testing.T) {
 	t.Run("looked up before, added after", func(t *testing.T) {
 		n := New(nil, nil)
 		n.Peers.Replace(known)
-		n.beforeAdd = func() { n.RemovePeers(map[string]netip.Addr{k2: a2}, []string{k1}) }
+		n.beforeAdd = func() { n.ReplacePeers(map[string]netip.Addr{k2: a2}, []string{k1}) }
 		in := inc{got: make(chan incoming, 1)}
 		n.admit(context.Background(), pipeFrom(t, "fd00::2"), in)
 		got, _ := testwait.Recv(t, in.got, "the handoff")
@@ -414,7 +414,7 @@ func TestRemovePeersReplacesThenInterrupts(t *testing.T) {
 		gone, kept := newPipeChan(t), newPipeChan(t)
 		n.Chans.Add(k1, gone)
 		n.Chans.Add(k2, kept)
-		n.RemovePeers(map[string]netip.Addr{k2: a2}, []string{k1})
+		n.ReplacePeers(map[string]netip.Addr{k2: a2}, []string{k1})
 		if notClosed(gone) {
 			t.Error("a removed peer's channel stayed open")
 		}
@@ -430,62 +430,103 @@ func TestRemovePeersReplacesThenInterrupts(t *testing.T) {
 	})
 }
 
-// Two peers with one tunnel address (a ground key, or a peer in its grace
-// beside a new one): the lower key keeps it, whatever the map order, and the
-// other is not in the table.
-func TestPeerTableDuplicateAddressLowerKeyWins(t *testing.T) {
+// Two peers with one tunnel address (the manager never writes both, so this is
+// the table's backstop): the incumbent keeps it while it is still there, and a
+// first table gives it to the lowest key, whatever the map order. The other is
+// not in the table.
+func TestPeerTableDuplicateAddressIncumbentKeepsIt(t *testing.T) {
 	a := netip.MustParseAddr("fd00::7")
 	other := netip.MustParseAddr("fd00::8")
-	peers := map[string]netip.Addr{}
-	for i := range 30 {
-		peers[strings.Repeat(string(rune('a'+i%6)), 63)+strconv.Itoa(i%10)] = a
-	}
 	var keys []string
-	for k := range peers {
-		keys = append(keys, k)
+	for i := range 30 {
+		keys = append(keys, strings.Repeat(string(rune('a'+i%6)), 63)+strconv.Itoa(i%10))
 	}
-	low := slices.Min(keys)
-	peers[strings.Repeat("f", 64)] = other
-	pt := NewPeerTable()
+	low, mid := slices.Min(keys), slices.Max(keys)
+	last := strings.Repeat("f", 64)
+	build := func(ks ...string) map[string]netip.Addr {
+		m := map[string]netip.Addr{last: other}
+		for _, k := range ks {
+			m[k] = a
+		}
+		return m
+	}
+	owner := func(pt *PeerTable) string {
+		k, ok := pt.Key(a)
+		if !ok {
+			t.Fatal("the address has no owner")
+		}
+		if got, ok := pt.Addr(k); !ok || got != a {
+			t.Fatal("the owner has no address")
+		}
+		return k
+	}
 	for range 20 {
-		pt.Replace(peers)
-		if k, ok := pt.Key(a); !ok || k != low {
-			t.Fatalf("the address went to %q, want the lowest key %q", k, low)
+		pt := NewPeerTable()
+		pt.Replace(build(keys...))
+		if k := owner(pt); k != low {
+			t.Fatalf("a first table gave the address to %q, want the lowest key %q", k, low)
 		}
-		if _, ok := pt.Addr(low); !ok {
-			t.Fatal("the winner has no address")
-		}
-		for k := range peers {
-			if _, ok := pt.Addr(k); ok && k != low && peers[k] == a {
+		for _, k := range keys {
+			if _, ok := pt.Addr(k); ok && k != low {
 				t.Fatalf("the loser %q is in the table", k)
 			}
 		}
-		if k, ok := pt.Key(other); !ok || k != strings.Repeat("f", 64) {
+		if k, ok := pt.Key(other); !ok || k != last {
 			t.Fatal("an unrelated peer was dropped")
 		}
 	}
+	// The incumbent keeps the address against a lower key that arrives.
+	pt := NewPeerTable()
+	pt.Replace(build(mid))
+	pt.Replace(build(mid, low))
+	if k := owner(pt); k != mid {
+		t.Errorf("the incumbent lost the address to %q", k)
+	}
+	// Once it is gone the lowest of the rest has it.
+	pt.Replace(build(low))
+	if k := owner(pt); k != low {
+		t.Errorf("after the incumbent went, the owner is %q", k)
+	}
 }
 
-// brokenListener fails its accepts n times and then reports itself closed.
-type brokenListener struct{ left int }
+// scriptedListener answers its accepts from a script: an error, or a
+// connection (a nil error entry), and then reports itself closed.
+type scriptedListener struct {
+	script []error
+	conn   func() net.Conn
+}
 
-func (l *brokenListener) Accept() (net.Conn, error) {
-	if l.left == 0 {
+func (l *scriptedListener) Accept() (net.Conn, error) {
+	if len(l.script) == 0 {
 		return nil, net.ErrClosed
 	}
-	l.left--
-	return nil, errors.New("accept failed")
+	err := l.script[0]
+	l.script = l.script[1:]
+	if err == nil {
+		return l.conn(), nil
+	}
+	return nil, err
 }
-func (*brokenListener) Close() error   { return nil }
-func (*brokenListener) Addr() net.Addr { return &net.TCPAddr{} }
+func (*scriptedListener) Close() error   { return nil }
+func (*scriptedListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+var errAccept = errors.New("accept failed")
+
+func errs(n int) []error {
+	out := make([]error, n)
+	for i := range out {
+		out[i] = errAccept
+	}
+	return out
+}
 
 // The backoff after an accept error is waited on the net's own clock: it
-// starts at 5 ms, doubles, and stops at 1 s.
+// starts at 5 ms, doubles, stops at 1 s and starts again after a good accept.
 func TestServeBacksOffOnTheInjectedClock(t *testing.T) {
 	n := New(nil, nil)
 	var waits []time.Duration
 	n.Sleep = func(d time.Duration, _ <-chan struct{}) bool { waits = append(waits, d); return true }
-	n.Serve(context.Background(), &brokenListener{left: 10}, inc{})
+	n.Serve(context.Background(), &scriptedListener{script: errs(10)}, inc{})
 	want := []time.Duration{5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000}
 	for i := range want {
 		want[i] *= time.Millisecond
@@ -494,7 +535,26 @@ func TestServeBacksOffOnTheInjectedClock(t *testing.T) {
 		t.Errorf("waits %v, want %v", waits, want)
 	}
 
-	// A wait that is cut short ends Serve.
-	n.Sleep = func(time.Duration, <-chan struct{}) bool { return false }
-	n.Serve(context.Background(), &brokenListener{left: 10}, inc{})
+	// A good accept (a stranger here, closed at once) starts the backoff over.
+	waits = nil
+	l := &scriptedListener{script: append(append(errs(3), nil), errs(2)...), conn: func() net.Conn { return pipeFrom(t, "fd00::9") }}
+	n.Serve(context.Background(), l, inc{})
+	if want := []time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond}; !slices.Equal(waits, want) {
+		t.Errorf("waits after a good accept %v, want %v", waits, want)
+	}
+
+	// A wait that is cut short (the context ended) ends Serve at once, though
+	// the listener would still fail.
+	calls := 0
+	n.Sleep = func(time.Duration, <-chan struct{}) bool { calls++; return false }
+	n.Serve(context.Background(), &scriptedListener{script: errs(3)}, inc{})
+	if calls != 1 {
+		t.Errorf("Serve waited %d times after its wait was cut short", calls)
+	}
+}
+
+// A Net that was not made by New still backs off, on real time.
+func TestServeWithNoSleepSetUsesRealTime(t *testing.T) {
+	n := &Net{}
+	n.Serve(context.Background(), &scriptedListener{script: errs(1)}, inc{})
 }

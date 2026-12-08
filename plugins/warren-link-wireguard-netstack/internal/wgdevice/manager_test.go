@@ -339,3 +339,92 @@ func TestRenamedPeerResendsRoutes(t *testing.T) {
 		t.Errorf("routes %+v", rs)
 	}
 }
+
+// withAddrOf is p with the tunnel address of q: two keys that ground onto one
+// address, which the plan alone cannot see when one of them is in its grace.
+func withAddrOf(p, q wglink.Peer) wglink.Peer {
+	p.Addr = q.Addr
+	return p
+}
+
+func keysOf(ps []wglink.Peer) []string {
+	var out []string
+	for _, p := range ps {
+		out = append(out, p.Key)
+	}
+	return out
+}
+
+// wireguard-go gives an address to the peer written last, so the manager never
+// writes a second peer for an address a record holds, one in its grace
+// included: the incumbent keeps it until it is removed.
+func TestManagerIncumbentKeepsTheAddressThroughTheGrace(t *testing.T) {
+	lowP := peer(1, "192.0.2.1:1")
+	highP := withAddrOf(peer(2, "192.0.2.2:1"), lowP)
+	for _, tc := range []struct {
+		name         string
+		first, newer wglink.Peer
+	}{
+		{"the grace peer has the higher key", highP, lowP},
+		{"the grace peer has the lower key", lowP, highP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager(testCfg)
+			m.Apply(at(0), []wglink.Peer{tc.first})
+			m.Apply(at(10), nil) // leaves the plan: in its grace
+			a := m.Apply(at(20), []wglink.Peer{tc.newer})
+			if len(a.Add) != 0 || len(a.Candidates) != 0 || !slices.Equal(a.Held, []string{tc.newer.Key}) {
+				t.Fatalf("the newcomer was not held back: %+v", a)
+			}
+			if a.Empty() {
+				t.Error("a held peer is no action")
+			}
+			if known := m.Known(); len(known) != 1 || known[tc.first.Key] != tc.first.Addr {
+				t.Fatalf("known %v", known)
+			}
+			// Still held right up to the end of the grace.
+			if a := m.Observe(at(609), State{}); len(a.Remove) != 0 {
+				t.Fatalf("removed inside the grace: %+v", a)
+			}
+			a = m.Observe(at(611), State{})
+			if !slices.Equal(a.Remove, []string{tc.first.Key}) {
+				t.Fatalf("the incumbent was not removed: %+v", a)
+			}
+			// The next plan adds the newcomer.
+			a = m.Apply(at(612), []wglink.Peer{tc.newer})
+			if !slices.Equal(keysOf(a.Add), []string{tc.newer.Key}) || len(a.Held) != 0 {
+				t.Fatalf("the newcomer was not added once the address was free: %+v", a)
+			}
+		})
+	}
+}
+
+// The lower key is in its grace, the higher one waits for the address, and the
+// lower key comes back: it is simply a peer again, nothing is added or
+// removed, and the higher key never reaches the device.
+func TestManagerLowerKeyComingBackKeepsItsAddress(t *testing.T) {
+	lowP := peer(1, "192.0.2.1:1")
+	highP := withAddrOf(peer(2, "192.0.2.2:1"), lowP)
+	m := NewManager(testCfg)
+	m.Apply(at(0), []wglink.Peer{lowP})
+	m.Observe(at(1), state(at(1), "", lowP.Key))
+	m.Apply(at(10), nil)
+	if a := m.Apply(at(20), []wglink.Peer{highP}); !slices.Equal(a.Held, []string{highP.Key}) {
+		t.Fatalf("not held: %+v", a)
+	}
+	a := m.Apply(at(30), []wglink.Peer{lowP, highP}) // the low key is back; the plan is not asked about the other
+	if len(a.Add) != 0 || len(a.Remove) != 0 || !a.Routes || !slices.Equal(a.Held, []string{highP.Key}) {
+		t.Fatalf("a return within the grace: %+v", a)
+	}
+	// Long after the grace would have ended, the low key is still there and
+	// still has its address.
+	if a := m.Observe(at(2000), State{}); len(a.Remove) != 0 {
+		t.Fatalf("the returned peer was removed: %+v", a)
+	}
+	if known := m.Known(); len(known) != 1 || known[lowP.Key] != lowP.Addr {
+		t.Fatalf("known %v", known)
+	}
+	if rs := m.Routes(); len(rs) != 1 || rs[0].Key != lowP.Key {
+		t.Fatalf("routes %+v", rs)
+	}
+}

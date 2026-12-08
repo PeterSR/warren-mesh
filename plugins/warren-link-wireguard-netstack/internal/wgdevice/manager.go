@@ -42,12 +42,13 @@ type Actions struct {
 	Routes     bool            // the route list changed
 	Learned    bool            // the learned endpoints changed: plan again
 	Flapping   []string        // peers whose endpoint changed too often
+	Held       []string        // plan peers left out: another peer holds their tunnel address
 }
 
 // Empty reports whether nothing is to be done.
 func (a Actions) Empty() bool {
 	return len(a.Candidates) == 0 && len(a.Quiet) == 0 && len(a.Reset) == 0 && len(a.Add) == 0 &&
-		len(a.Trigger) == 0 && len(a.Remove) == 0 && !a.Routes && !a.Learned && len(a.Flapping) == 0
+		len(a.Trigger) == 0 && len(a.Remove) == 0 && !a.Routes && !a.Learned && len(a.Flapping) == 0 && len(a.Held) == 0
 }
 
 // Route is a peer to be listed as a route: it completed a handshake and is in
@@ -112,6 +113,16 @@ func (m *Manager) Apply(now time.Time, peers []wglink.Peer) Actions {
 		inPlan[p.Key] = true
 		r := m.recs[p.Key]
 		if r == nil {
+			// wireguard-go gives an address to the peer written last, and
+			// removing that peer leaves the address with no owner. So a peer
+			// whose address another record holds, one in its grace included,
+			// waits: the incumbent keeps it until it is removed, and the
+			// newcomer is added by the plan after that. Device, table and
+			// plan then always agree on who is behind an address.
+			if m.holds(p.Addr) {
+				a.Held = append(a.Held, p.Key)
+				continue
+			}
 			r = &rec{peer: p, inPlan: true, pending: now, fullSince: now}
 			m.recs[p.Key] = r
 			a.Candidates = append(a.Candidates, p)
@@ -164,6 +175,16 @@ func (m *Manager) Apply(now time.Time, peers []wglink.Peer) Actions {
 		delete(m.recs, oldest)
 	}
 	return a
+}
+
+// holds reports whether a record already has the tunnel address.
+func (m *Manager) holds(addr netip.Addr) bool {
+	for _, r := range m.recs {
+		if r.peer.Addr == addr {
+			return true
+		}
+	}
+	return false
 }
 
 // DialFailed marks a peer for an endpoint reset and its full set.

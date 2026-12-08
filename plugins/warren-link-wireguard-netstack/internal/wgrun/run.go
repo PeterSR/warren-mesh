@@ -22,6 +22,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 	"github.com/warren-mesh/warren-mesh/sdk/go/store"
+	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
 // Timers are the plugin's own timers; tests shorten them. Only wireguard-go's
@@ -278,6 +279,14 @@ type runner struct {
 	badOnce Once
 }
 
+// newNet is the link's network, with the run's trace and its clock.
+func newNet(d Deps, stack *netstack.Net, dialFailed func(key string)) *wgnet.Net {
+	n := wgnet.New(stack, dialFailed)
+	n.Trace = d.Trace
+	n.Sleep = func(wait time.Duration, done <-chan struct{}) bool { return Sleep(d.Clock, wait, done) }
+	return n
+}
+
 // selfName is this node's name, the first label of its host name made
 // printable and short: the advert and the route list carry the same one.
 func selfName(hostname string) string {
@@ -305,21 +314,17 @@ func (r *runner) run(parent context.Context) int {
 		r.wg.Wait()
 		r.nw.Wait()
 		r.res.Wait()
-		for _, k := range r.keysKnown() {
-			r.nw.Chans.Interrupt(k)
-		}
+		r.nw.ReplacePeers(nil, r.keysKnown())
 	}()
 	d, log := r.d, r.d.Log
 	r.dialFail = make(chan string, 64)
 	r.pubRes = make(chan pubResult, 1)
-	r.nw = wgnet.New(r.dev.Net, func(key string) {
+	r.nw = newNet(d, r.dev.Net, func(key string) {
 		select {
 		case r.dialFail <- key:
 		default:
 		}
 	})
-	r.nw.Trace = d.Trace
-	r.nw.Sleep = func(wait time.Duration, done <-chan struct{}) bool { return Sleep(d.Clock, wait, done) }
 	r.mgr = wgdevice.NewManager(wgdevice.Config{Keepalive: r.cfg.Keepalive, PendingPoll: d.Timers.PendingPoll,
 		SteadyPoll: d.Timers.SteadyPoll, QuietAfter: d.Timers.QuietAfter, FullRound: d.Timers.FullRound, LeftGrace: d.Timers.LeftGrace})
 	r.check = wglink.AddrCheck{Tunnel: r.self.Prefix, AllowLoopback: r.cfg.AllowLoopbackEndpoints}
@@ -519,13 +524,18 @@ func (r *runner) apply(a wgdevice.Actions) {
 		r.d.Log.Warn("applying peers failed", "err", err)
 	}
 	if len(a.Add) > 0 || len(a.Remove) > 0 {
-		r.nw.RemovePeers(r.mgr.Known(), a.Remove)
+		r.nw.ReplacePeers(r.mgr.Known(), a.Remove)
 	}
 	for range a.Remove {
 		r.d.Trace("peer-removed")
 	}
 	for _, k := range a.Trigger {
 		r.spawn(func() { r.nw.Poke(r.ctx, k, 5*time.Second) })
+	}
+	for _, k := range a.Held {
+		if r.once.Allow(r.d.Clock.Now(), "held "+k) {
+			r.d.Log.Warn("a peer has the tunnel address of another and waits for it to go", "peer", k)
+		}
 	}
 	for _, k := range a.Flapping {
 		if r.once.Allow(r.d.Clock.Now(), "flap "+k) {
