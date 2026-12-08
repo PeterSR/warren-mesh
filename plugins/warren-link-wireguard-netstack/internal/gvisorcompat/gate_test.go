@@ -642,7 +642,7 @@ func TestGate(t *testing.T) {
 		// every wireguard job. -short keeps the quick path quick.
 		t.Skip("the gVisor gate runs whole, not under -short (set WARREN_GATE_ALWAYS to run it)")
 	}
-	t.Logf("GOROOT %s, %s", runtime.GOROOT(), runtime.Version())
+	t.Logf("GOROOT %s, %s", build.Default.GOROOT, runtime.Version())
 	if build.Default.GOROOT == "" {
 		t.Log("GOROOT unset in go/build")
 	}
