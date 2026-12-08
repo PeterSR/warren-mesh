@@ -36,7 +36,7 @@ var about = map[string][2]string{
 	"github.com/ncruces/go-strftime":   {"MIT", "Used by modernc.org/libc."},
 	"github.com/remyoudompheng/bigfft": {"BSD-3-Clause", "Used by modernc.org/mathutil."},
 	"go.yaml.in/yaml/v3":               {"MIT and Apache-2.0", "YAML parsing."},
-	"golang.org/x/crypto":              {"BSD-3-Clause", "blake2b and scrypt (aead.dev/minisign), ChaCha20-Poly1305 and Curve25519 (golang.zx2c4.com/wireguard)."},
+	"golang.org/x/crypto":              {"BSD-3-Clause", "blake2b and scrypt (aead.dev/minisign); BLAKE2s, ChaCha20-Poly1305, Poly1305 and Curve25519 (golang.zx2c4.com/wireguard)."},
 	"golang.org/x/exp":                 {"BSD-3-Clause", "Used by gvisor.dev/gvisor."},
 	"golang.org/x/net":                 {"BSD-3-Clause", "Network helpers of golang.zx2c4.com/wireguard."},
 	"golang.org/x/sys":                 {"BSD-3-Clause", "System calls not in the standard library."},

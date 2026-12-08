@@ -43,6 +43,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/warren-mesh/warren-mesh/internal/modules"
 	"github.com/warren-mesh/warren-mesh/scripts/release/internal/release"
 )
 
@@ -59,6 +60,13 @@ func run(stdout, stderr io.Writer) error {
 		return err
 	}
 	if err := os.Chdir(root); err != nil {
+		return err
+	}
+	var gv bytes.Buffer
+	if err := command(&gv, stderr, nil, "go", "env", "GOVERSION"); err != nil {
+		return err
+	}
+	if err := checkReleaseGo(modules.Repo, strings.TrimSpace(gv.String())); err != nil {
 		return err
 	}
 	goreleaser := os.Getenv("GORELEASER")
@@ -230,6 +238,21 @@ func run(stdout, stderr io.Writer) error {
 }
 
 // moduleRoot is the directory of the module this program is run in.
+// checkReleaseGo refuses a Go other than modules.ReleaseGo when a released
+// binary is built on the release Go only, so a dry run, and anything built
+// from it, never links gVisor against a runtime its gate did not check.
+func checkReleaseGo(r modules.Registry, goVersion string) error {
+	if goVersion == "go"+modules.ReleaseGo {
+		return nil
+	}
+	for _, b := range r.Released() {
+		if b.GoToolchain == modules.ToolchainRelease {
+			return fmt.Errorf("%s is built on go%s only and this is %s: run the dry run with that Go (GOTOOLCHAIN=go%s)", b.Name, modules.ReleaseGo, goVersion, modules.ReleaseGo)
+		}
+	}
+	return nil
+}
+
 func moduleRoot() (string, error) {
 	out, err := exec.Command("go", "env", "GOMOD").Output()
 	if err != nil {

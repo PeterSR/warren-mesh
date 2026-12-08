@@ -116,6 +116,7 @@ builds:
     env:
       - CGO_ENABLED=0
       - GOWORK=off
+      - GOTOOLCHAIN=go1.26.11
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
     flags:

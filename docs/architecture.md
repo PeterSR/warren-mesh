@@ -16,13 +16,13 @@ services) is a separate **program** that Warren talks to over unix sockets.
 ## On one machine
 
 ```
-warren-systemd     the supervisor: started at login, starts Warren and the programs below
-warren             the node, one per mesh (Program "warren")
-warren-link-tcp    Program "tcp", filling the Link role "tcp"
-warren-link-wireguard-netstack   Program "wireguard-netstack", filling the Link role "wireguard-netstack"
-warren-tailscale   Program "tailscale", filling the Link and Admission roles "ts"
-warren-update      Program "update": a Service and a StoreAccess role
-my-service         Program "chat" with a Service "chat"
+warren-systemd                  the supervisor: started at login, starts Warren and the programs below
+warren                          the node, one per mesh (Program "warren")
+warren-link-tcp                 Program "tcp", filling the Link role "tcp"
+warren-link-wireguard-netstack  Program "wireguard-netstack", filling the Link role "wireguard-netstack"
+warren-tailscale                Program "tailscale", filling the Link and Admission roles "ts"
+warren-update                   Program "update": a Service and a StoreAccess role
+my-service                      Program "chat" with a Service "chat"
 ```
 
 What runs is described by objects (next sections): a `Program` says how to
@@ -514,9 +514,9 @@ Several links can run at once (for example `tcp` and `ts`); routes are per
 link. The WireGuard link (`wireguard-netstack`) lists a route to a member only
 after the first handshake with it, and Warren, which keeps one session per
 member, moves a mesh onto it when the other links of that member are stopped
-([install.md](install.md#wireguard-link)). Warren only talks to members it reaches directly over a route. Objects
-spread through other members (above); streams and the service directory do
-not.
+([install.md](install.md#wireguard-link)). Warren only talks to members it
+reaches directly over a route. Objects spread through other members (above);
+streams and the service directory do not.
 
 ## Services and streams
 

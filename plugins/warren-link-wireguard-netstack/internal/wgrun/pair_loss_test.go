@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
@@ -155,8 +156,13 @@ func TestPacketLossStream(t *testing.T) {
 	for sent := 0; sent < lossBytes; sent += len(chunk) {
 		rng.Read(chunk)
 		want.Write(chunk)
+		// A write that stalls fails with a message instead of hanging until
+		// the test binary's timeout.
+		if err := c.SetWriteDeadline(time.Now().Add(testwait.Timeout())); err != nil { // testwait:ok a bound on one write, so a stall fails with a message
+			t.Fatal(err)
+		}
 		if _, err := c.Write(chunk); err != nil {
-			t.Fatalf("write at %d: %v", sent, err)
+			t.Fatalf("write at %d of %d bytes (stalled or failed): %v", sent, lossBytes, err)
 		}
 	}
 	if err := c.(halfCloser).CloseWrite(); err != nil {

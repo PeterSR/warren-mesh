@@ -46,7 +46,7 @@ func usage(w io.Writer) {
           [--print]            print the supervisor's boot entry instead of installing
   node burrow <target> [--via link | --via /abs/plugin [--via-config file]] [--link link]
           [--preset name|file|URL] [--node name] [--unmanaged] [--artifacts dir]
-          [--trust-key key] [--sha256 hex]
+          [--trust-key key] [--sha256 hex] [--link-config <link>=<file>]...
           [--restart]          drop this target's recorded attempt and its invite, start over
   node db rollback [--to snapshot] [--previous]
   logs [program | kind/name] [--node name] [--instance iN] [--since time] [--tail n] [-f]
@@ -158,7 +158,8 @@ Several meshes can run on one host: each has its own state, runtime directory,
 supervisor entry and link ports. Install the second with --mesh <name>; links
 that listen read their port from their Link's shared section, which
 --link-shared <link>=<file> sets at install (a file holding the object); this
-node's own Link values go in --link-config <link>=<file>.
+node's own Link values go in --link-config <link>=<file>, which burrow takes too
+for the target (a second mesh's WireGuard listenPort, for example).
 
 Common flags: --mesh (or WARREN_MESH; default: the only mesh here, else "default"),
               --runtime-dir and --state-dir override the base directories
@@ -405,7 +406,7 @@ func main() {
 	via := fs.String("via", "", "bootstrap link name or absolute executable path")
 	viaConfig := fs.String("via-config", "", "burrow: config file (JSON or YAML) served to the temporary link of an absolute --via")
 	var linkConfigs, linkShared multi
-	fs.Var(&linkConfigs, "link-config", "install: <link>=<file> replaces a Link's config (this node's own values)")
+	fs.Var(&linkConfigs, "link-config", "install, burrow: <link>=<file> replaces a Link's config (this node's own values; burrow sends it to the target)")
 	fs.Var(&linkShared, "link-shared", "install: <link>=<file> replaces a Link's shared section (values every node of the mesh carries; burrow copies the sponsor's)")
 	printInstall := fs.Bool("print", false, "print supervisor boot entry")
 	dbCopy := fs.String("db", "", "database copy")
@@ -651,14 +652,18 @@ func main() {
 			if len(pos) != 1 {
 				die(errors.New("burrow needs one target"))
 			}
-			if len(linkConfigs) > 0 || len(linkShared) > 0 {
-				die(errors.New("burrow takes no --link-config or --link-shared: it copies this node's own Links' shared sections to the target, so every node of the mesh carries the same"))
+			if len(linkShared) > 0 {
+				die(errors.New("burrow takes no --link-shared: it copies this node's own Links' shared sections to the target, so every node of the mesh carries the same; --link-config sets the target's own values"))
+			}
+			burrowLinks, perr := parseLinkSections("--link-config", linkConfigs)
+			if perr != nil {
+				die(perr)
 			}
 			if *viaConfig != "" && !filepath.IsAbs(*via) {
 				die(errors.New("--via-config needs --via with an absolute path to a plugin executable"))
 			}
 			err = burrow(ctx, ctl, opt, pos[0], burrowFlags{Via: *via, Link: *link, Preset: *presetSource, SHA256: *sha256Pin,
-				Artifacts: *artifactDir, Node: *node, Trust: trustKeys, Unmanaged: *unmanaged, ViaConfig: *viaConfig, Restart: *restart})
+				Artifacts: *artifactDir, Node: *node, Trust: trustKeys, Unmanaged: *unmanaged, ViaConfig: *viaConfig, Restart: *restart, LinkConfigs: burrowLinks})
 		}
 		if err != nil {
 			die(err)

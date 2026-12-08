@@ -2,13 +2,9 @@ package spike
 
 import (
 	"context"
-	"crypto/sha256"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/netip"
-	"os"
-	"strconv"
 	"testing"
 	"time"
 
@@ -16,28 +12,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
-// streamBytes is the size of the stream the gate carries (gate item 3).
-const streamBytes = 16 << 20
-
 func loopback(port uint16) netip.AddrPort {
 	return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
-}
-
-// forwarderSeed is the seed of the forwarder's drops: 7, or the number in
-// WARREN_SPIKE_SEED, so a failing run can be repeated with the same drops. It
-// is logged.
-func forwarderSeed(t *testing.T) uint64 {
-	t.Helper()
-	seed := uint64(7)
-	if v := os.Getenv("WARREN_SPIKE_SEED"); v != "" {
-		n, err := strconv.ParseUint(v, 10, 64)
-		if err != nil {
-			t.Fatalf("WARREN_SPIKE_SEED %q: %v", v, err)
-		}
-		seed = n
-	}
-	t.Logf("forwarder seed %d (set WARREN_SPIKE_SEED to repeat a run)", seed)
-	return seed
 }
 
 func newPair(t *testing.T) (a, b *Node) {
@@ -168,102 +144,6 @@ func TestRoamingThroughCandidateSet(t *testing.T) {
 	})
 }
 
-// carryStream sends streamBytes of seeded data from a to b through the
-// tunnel and checks its length and digest.
-func carryStream(t *testing.T, a, b *Node, port uint16) {
-	t.Helper()
-	ln, err := b.Net.ListenTCPAddrPort(netip.AddrPortFrom(b.Addr, port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	type result struct {
-		sum [sha256.Size]byte
-		n   int64
-		err error
-	}
-	got := make(chan result, 1)
-	go func() {
-		c, err := ln.Accept()
-		if err != nil {
-			got <- result{err: err}
-			return
-		}
-		defer c.Close()
-		h := sha256.New()
-		n, err := io.Copy(h, c)
-		var r result
-		copy(r.sum[:], h.Sum(nil))
-		r.n, r.err = n, err
-		got <- r
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Timeout())
-	defer cancel()
-	c, err := a.Net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(b.Addr, port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := sha256.New()
-	rng := rand.NewChaCha8([32]byte{1, 2, 3})
-	chunk := make([]byte, 32<<10)
-	for sent := 0; sent < streamBytes; sent += len(chunk) {
-		rng.Read(chunk)
-		want.Write(chunk)
-		if _, err := c.Write(chunk); err != nil {
-			t.Fatalf("write at %d: %v", sent, err)
-		}
-	}
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
-	r, _ := testwait.Recv(t, got, "the receiver to see the end of the stream")
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	if r.n != streamBytes {
-		t.Fatalf("received %d bytes, want %d", r.n, streamBytes)
-	}
-	if string(r.sum[:]) != string(want.Sum(nil)) {
-		t.Fatal("the stream arrived with the wrong content")
-	}
-}
-
-// TestStreamThroughLossyForwarder carries streamBytes through a seeded
-// lossy relay between two devices that each know the other only by a
-// candidate set of the relay's face, and compares the digest of what
-// arrived. The relay is the only path, so a pass shows roaming pinned the
-// relay's addresses and that gVisor's TCP recovered from the drops.
-func TestStreamThroughLossyForwarder(t *testing.T) {
-	a, b := newPair(t)
-	pa, pb := ports(t, a, b)
-	f, err := newForwarder(loopback(pa), loopback(pb), forwarderSeed(t), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	a.Bind.SetCandidates(b.Public, []netip.AddrPort{f.AddrA()}, nil)
-	b.Bind.SetCandidates(a.Public, []netip.AddrPort{f.AddrB()}, nil)
-	if err := a.AddPeer(b, wgbind.SetPrefix+b.Public); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.AddPeer(a, wgbind.SetPrefix+a.Public); err != nil {
-		t.Fatal(err)
-	}
-
-	carryStream(t, a, b, 8000)
-	if f.droppedCount(dirAtoB)+f.droppedCount(dirBtoA) == 0 {
-		t.Error("the forwarder dropped nothing; the loss path was not exercised")
-	}
-	if ep, _ := a.PeerEndpoint(b); ep != f.AddrA().String() {
-		t.Errorf("a's endpoint for b is %q, want the forwarder's %s", ep, f.AddrA())
-	}
-	if ep, _ := b.PeerEndpoint(a); ep != f.AddrB().String() {
-		t.Errorf("b's endpoint for a is %q, want the forwarder's %s", ep, f.AddrB())
-	}
-}
-
 // TestFanOutReachesEveryCandidateAndPinsTheAnswerer is the fan-out case of
 // the design (10.2) at WireGuard level: a's first handshake initiation goes to
 // all three candidates, two of them dead, and the one that answered becomes
@@ -321,7 +201,7 @@ func TestFanOutReachesEveryCandidateAndPinsTheAnswerer(t *testing.T) {
 func TestLearnedEndpointSurvivesSetChangesAndRoams(t *testing.T) {
 	a, b := newPair(t)
 	pa, pb := ports(t, a, b)
-	f, err := newForwarder(loopback(pa), loopback(pb), 1, 0)
+	f, err := newForwarder(loopback(pa), loopback(pb))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -172,6 +172,25 @@ func TestGenBuilds(t *testing.T) {
 	}
 }
 
+// A binary built on the release Go gets the toolchain pinned in its
+// goreleaser env, and only such a binary.
+func TestGenBuildsPinsTheReleaseGo(t *testing.T) {
+	r := synth()
+	r.Binaries[1].GoToolchain = modules.ToolchainRelease
+	got := genBuilds(r)
+	pin := "      - GOTOOLCHAIN=go" + modules.ReleaseGo + "\n"
+	if n := strings.Count(got, pin); n != 1 {
+		t.Fatalf("%d pins, want 1:\n%s", n, got)
+	}
+	i := strings.Index(got, "  - id: p-x\n")
+	if j := strings.Index(got, pin); j < i || j > i+len(got[i:]) {
+		t.Errorf("the pin is not in p-x's entry:\n%s", got)
+	}
+	if strings.Contains(genBuilds(synth()), "GOTOOLCHAIN") {
+		t.Error("a pin without a release Go binary")
+	}
+}
+
 func TestWithBuilds(t *testing.T) {
 	file := "a: 1\nbuilds:\n" + beginMarker + "\n  - id: old\n" + endMarker + "\nz: 2\n"
 	got, err := withBuilds(file, "  - id: new\n")

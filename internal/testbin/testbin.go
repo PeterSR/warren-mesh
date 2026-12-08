@@ -20,8 +20,13 @@ import (
 
 // PrebuiltEnv names a directory that holds binaries built beforehand, for
 // running a compiled test on a host without Go. A binary found there is
-// copied instead of built.
+// copied instead of built. The stub of a RootTestStub binary is looked for
+// as <name>-stub, so one directory can hold both the stub (for Build) and the
+// real binary (for BuildReal).
 const PrebuiltEnv = "WARREN_E2E_PREBUILT"
+
+// StubSuffix is added to a binary's name for its stub in PrebuiltEnv.
+const StubSuffix = "-stub"
 
 // stubPackage is the root module's package that Build builds for a
 // RootTestStub binary.
@@ -88,7 +93,11 @@ func buildTo(ctx context.Context, outDir string, real bool, names []string) erro
 		out := filepath.Join(outDir, name+suffix)
 		stub := b.RootTestStub && !real
 		if pre := os.Getenv(PrebuiltEnv); pre != "" {
-			data, err := os.ReadFile(filepath.Join(pre, name+suffix))
+			prebuilt := name
+			if stub {
+				prebuilt += StubSuffix
+			}
+			data, err := os.ReadFile(filepath.Join(pre, prebuilt+suffix))
 			if err == nil {
 				if err := os.WriteFile(out, data, 0o755); err != nil {
 					return err

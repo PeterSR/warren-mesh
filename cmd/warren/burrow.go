@@ -39,6 +39,9 @@ type burrowFlags struct {
 	ViaConfig          string
 	Trust              []string
 	Unmanaged, Restart bool
+	// LinkConfigs replace the config of the named Links on the target, as
+	// install's --link-config does for this node.
+	LinkConfigs map[string]json.RawMessage
 }
 
 // burrowAttempt is the durable record of a burrow of one target. Key is
@@ -221,6 +224,11 @@ func burrow(ctx context.Context, c *client, opt daemon.InstallOptions, target st
 	if err != nil {
 		return err
 	}
+	configArgs, err := targetLinkConfigs(p.Manifest, f.LinkConfigs, dir, add)
+	if err != nil {
+		return err
+	}
+	linkArgs = append(linkArgs, configArgs...)
 	if !exists {
 		token, err := newBurrowToken()
 		if err != nil {
@@ -391,6 +399,40 @@ func sponsorLinkShared(ctx context.Context, c *client, m *bundle.Manifest, dir s
 			return nil, err
 		}
 		args = append(args, "--link-shared", name+"=./"+file)
+	}
+	return args, nil
+}
+
+// targetLinkConfigs writes each --link-config section into dir, adds it to
+// the upload as link-config-N.json and returns the installer arguments that
+// use them, in the order of the Link names. A Link the target's preset lacks
+// is refused here, before anything is sent.
+func targetLinkConfigs(m *bundle.Manifest, configs map[string]json.RawMessage, dir string, add func(name, path string, mode int64) error) ([]string, error) {
+	have := map[string]bool{}
+	for _, o := range m.Objects {
+		if o.Kind == object.KindLink {
+			have[o.Metadata.Name] = true
+		}
+	}
+	names := make([]string, 0, len(configs))
+	for name := range configs {
+		if !have[name] {
+			return nil, fmt.Errorf("--link-config names Link %q, which the target's preset does not have", name)
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var args []string
+	for i, name := range names {
+		file := fmt.Sprintf("link-config-%d.json", i)
+		path := filepath.Join(dir, file)
+		if err := fsutil.WriteAtomic(path, configs[name], 0600); err != nil {
+			return nil, err
+		}
+		if err := add(file, path, 0600); err != nil {
+			return nil, err
+		}
+		args = append(args, "--link-config", name+"=./"+file)
 	}
 	return args, nil
 }

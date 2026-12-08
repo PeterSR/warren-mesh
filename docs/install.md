@@ -178,6 +178,30 @@ Links with its sponsor's Link of the same name (an absent, null or empty
 section are equal); if they differ it logs a warning and `warren status` shows
 a `note` on that link. `config` is not compared.
 
+`warren node burrow` takes `--link-config <link>=<file>` (repeatable) as install
+does: the file replaces that section of the target's Link of that name, and
+burrow sends it to the target with the preset. It refuses a Link the target's
+preset does not have, and still takes no `--link-shared`. The WireGuard link
+needs this on a host that already runs another mesh: its `listenPort` is
+`config`, not `shared`, so burrow does not copy it, and the default 7782 is
+taken by the first mesh's plugin. Give the second mesh its own port when you
+burrow:
+
+    echo 'listenPort: 7783' > wg.yaml
+    warren node burrow user@host --mesh work --link-config wireguard-netstack=wg.yaml
+
+Warren does not look at other meshes' state to find a clash, because meshes
+are isolated from each other; choosing distinct ports is up to you. A burrow
+that was done without it leaves the new node's plugin on 7782. It retries
+the port for ten seconds, logging `UDP port busy, retrying`, then exits with
+`cannot listen on UDP 7782: in use` and the supervisor restarts it, again and
+again: `warren status` shows its restarts and last exit with the link down,
+and `warren logs wireguard-netstack` shows the message. Worse, it keeps
+racing the first mesh's plugin for the port, so after that plugin restarts
+either mesh may end up holding 7782. Fix it by applying the Link with the
+node's own `config` (for example a `warren apply -f` of the Link with
+`config: {listenPort: 7783}`, on that node or remotely) as soon as you see it.
+
 The binary store is shared by every mesh on the host and finds each mesh's
 state through its refs file. If a mesh's state directory is on a drive that stays
 unmounted for more than 7 days while that mesh is stopped, its binaries can be
@@ -307,8 +331,8 @@ a separate bootstrap plugin for this invocation, use
 `--via /absolute/path/to/plugin`; such a temporary plugin runs with no Link
 config unless `--via-config FILE` (JSON or YAML, absolute `--via` only) gives
 it the `config` it needs, such as an identity file; its `shared` is empty.
-Burrow takes no `--link-config` or `--link-shared`, it copies the sponsor's own
-Links' `shared` sections to the target, see above. A sponsor link with a reachable
+Burrow takes no `--link-shared`, it copies the sponsor's own Links' `shared`
+sections to the target; `--link-config` sets the target's own values, see above. A sponsor link with a reachable
 advertised address is needed for the installed node's membership connection.
 Select it with `--link LINK` when several links can advertise the sponsor.
 
@@ -474,7 +498,7 @@ Change the tag in the tailnet policy and on the machines too. Without a
 
 The regular presets install a WireGuard link (Link `wireguard-netstack`,
 program `wireguard-netstack`, running `warren-link-wireguard-netstack`) next
-to the TCP and SSH links, and `warren add warren-link-wireguard-netstack`
+to the TCP and SSH links, and `warren node add warren-link-wireguard-netstack`
 applies the same objects. It carries Warren's channels in WireGuard over UDP,
 inside the plugin's own userspace network stack, so it needs no privileges, no
 tunnel device and no kernel module. The plugin starts by itself and does
@@ -492,19 +516,24 @@ take up to 5 s longer.
 interface (`listenPort` in the Link's `config`; 0 takes an ephemeral port, at
 the cost of a changed advert after every restart). Peers send to it, so on a
 host with a firewall allow UDP 7782 in. A home network behind a router needs
-nothing for outgoing handshakes, but a node that no one can reach (both behind
-NAT) is reachable only through a third member (see below). `listenPort` is
+nothing for outgoing handshakes. Two nodes that can reach neither each other
+(both behind NAT, no forwarded port) cannot have a session over this link:
+Warren relays objects through other members, never sessions or streams, so
+their objects still sync through the others but they talk over another link. `listenPort` is
 per node and per mesh: a second mesh on one host needs its own, for example
 
     echo 'listenPort: 7783' > wg.yaml
-    warren install --mesh work --link-config wireguard-netstack=wg.yaml --preset ...
+    warren node install --mesh work --link-config wireguard-netstack=wg.yaml --preset ...
 
-(7781 and 7789 to 7791 are used as examples elsewhere in this guide.) A port
-that is taken is retried for ten seconds, after which the plugin exits and
-`warren status` shows it restarting. On macOS the application firewall and on
-Windows the Defender firewall may ask, the first time the plugin runs, whether
-to allow incoming connections for an unsigned program: allow it, or the link
-cannot receive and stays down. Other `config` keys: `endpoints` (names or
+and `warren node burrow` takes the same `--link-config`
+(see above). A port that is taken is retried for ten seconds, after which the
+plugin exits with an error naming the port, and the supervisor restarts it:
+`warren status` shows it restarting and the log says why. On macOS the
+application firewall and on Windows the Defender firewall may ask, the first
+time each version of the plugin runs, whether to allow incoming connections
+for an unsigned program (binaries run from a content-addressed path, so an
+update is a new program to the firewall and the prompt can come back): allow
+it, or the link cannot receive and stays down. Other `config` keys: `endpoints` (names or
 addresses to advertise first, for a host behind NAT with a forwarded port or
 a DNS name), `autoEndpoints`, `keepalive`, `mtu`.
 
@@ -529,7 +558,7 @@ preset (tcp and WireGuard on):
 **Adding a node to a WireGuard-only mesh** needs tcp on the sponsor again for
 the join (`warren start tcp`), because a join needs a link with an advertised
 address and this link has none. Stop it again once the new node's routes show
-`up`. **Leaving** works as usual; repeat `warren leave` if it ends with `409`
+`up`. **Leaving** works as usual; repeat `warren mesh leave` if it ends with `409`
 because no route was up. After a leave the other members keep the leaver as
 a WireGuard peer for 10 minutes so the acknowledgement gets back.
 

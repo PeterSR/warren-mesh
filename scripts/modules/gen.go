@@ -48,6 +48,11 @@ func genBuilds(r modules.Registry) string {
 		fmt.Fprintf(&sb, "    main: %s\n", b.Main)
 		fmt.Fprintf(&sb, "    binary: %s\n", b.Name)
 		sb.WriteString("    env:\n      - CGO_ENABLED=0\n      - GOWORK=off\n")
+		if b.GoToolchain == modules.ToolchainRelease {
+			// Pin the Go that builds it, so a goreleaser run on another
+			// Go fetches the release Go (a no-op where it is installed).
+			fmt.Fprintf(&sb, "      - GOTOOLCHAIN=go%s\n", modules.ReleaseGo)
+		}
 		fmt.Fprintf(&sb, "    goos: [%s]\n", strings.Join(goos, ", "))
 		fmt.Fprintf(&sb, "    goarch: [%s]\n", strings.Join(goarch, ", "))
 		sb.WriteString("    flags:\n      - -trimpath\n")

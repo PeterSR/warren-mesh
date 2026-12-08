@@ -457,7 +457,7 @@ limitations under the License.
 
 ================================================================================
 golang.org/x/crypto v0.59.0 (BSD-3-Clause)
-blake2b and scrypt (aead.dev/minisign), ChaCha20-Poly1305 and Curve25519 (golang.zx2c4.com/wireguard).
+blake2b and scrypt (aead.dev/minisign); BLAKE2s, ChaCha20-Poly1305, Poly1305 and Curve25519 (golang.zx2c4.com/wireguard).
 ================================================================================
 
 --- LICENSE ---

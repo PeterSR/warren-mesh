@@ -375,10 +375,13 @@ program takes `--dir` (default `$WARREN_PROGRAM_DIR`).
   member that is removed stays a WireGuard peer for 10 minutes so its leave
   gets acknowledged. The WireGuard key is the one Warren derives for the
   Program ([store-api.md](store-api.md#derived-keys)), so a node has no key
-  file and a reinstall keeps its key. Inside the tunnel a node has an IPv6
-  address derived from the mesh id and its key, nothing else is reachable
-  through it, and Warren's own channel runs over it as over any link (TLS
-  1.3 with node keys inside WireGuard). It listens on UDP port 7782. Its Link
+  file and re-adding the Program keeps its key (a full reinstall of Warren
+  makes a new node key and so a new WireGuard key). Inside the tunnel a node
+  has an IPv6 address derived from the mesh id and its key, nothing else is
+  reachable through it, and Warren's own channel runs over it as over any
+  link (TLS 1.3 with node keys inside WireGuard). It listens on UDP port
+  7782; a second mesh on one host needs its own `listenPort` (see the
+  [install guide](install.md#several-meshes-on-one-host)). Its Link
   `config` keys, all optional: `listenPort` (default 7782; 0 takes an
   ephemeral port, and the advert follows it), `endpoints` (a list of
   `host:port`, host may be a DNS name, at most 8, advertised first),

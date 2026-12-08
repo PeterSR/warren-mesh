@@ -199,7 +199,7 @@ jobs:
         run: |
           count=1
           if [ "$(go env GOARCH)" = amd64 ]; then count=50; fi
-          go run ./scripts/modules go test -race -count="$count" -run 'TestPacketLossStream$|TestPairJoinAdvertHandshakeAndStream$' -- ./plugins/warren-link-wireguard-netstack/internal/wgrun/
+          go run ./scripts/modules go test -race -timeout 30m -count="$count" -run 'TestPacketLossStream$|TestPairJoinAdvertHandshakeAndStream$' -- ./plugins/warren-link-wireguard-netstack/internal/wgrun/
       - name: the module's tests
         run: go run ./scripts/modules go test -race -count=1 -- ./plugins/warren-link-wireguard-netstack/...
 

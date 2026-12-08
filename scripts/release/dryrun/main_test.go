@@ -8,7 +8,27 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/warren-mesh/warren-mesh/internal/modules"
 )
+
+func TestCheckReleaseGo(t *testing.T) {
+	plain := modules.Registry{Binaries: []modules.Binary{{Name: "a", Released: true}}}
+	pinned := modules.Registry{Binaries: []modules.Binary{{Name: "a", Released: true}, {Name: "wg", Released: true, GoToolchain: modules.ToolchainRelease}}}
+	unreleased := modules.Registry{Binaries: []modules.Binary{{Name: "wg", GoToolchain: modules.ToolchainRelease}}}
+	rel := "go" + modules.ReleaseGo
+	if err := checkReleaseGo(pinned, rel); err != nil {
+		t.Errorf("the release Go: %v", err)
+	}
+	if err := checkReleaseGo(pinned, "go1.26.8"); err == nil || !strings.Contains(err.Error(), "wg") || !strings.Contains(err.Error(), "go1.26.8") {
+		t.Errorf("another Go: %v", err)
+	}
+	for name, r := range map[string]modules.Registry{"no release Go binary": plain, "not released": unreleased} {
+		if err := checkReleaseGo(r, "go1.26.8"); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
 
 func TestPublicKeyLine(t *testing.T) {
 	out := "public key: RWabc\ntrust key:  ed25519:xyz\n"

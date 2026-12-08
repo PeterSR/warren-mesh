@@ -103,10 +103,14 @@ func TestRootTestStubBinaries(t *testing.T) {
 			t.Errorf("%s did not exit 0 on SIGTERM: %v", name, err)
 		}
 	}
-	// BuildReal takes the real binary, here from the prebuilt directory.
+	// One prebuilt directory holds both: BuildReal takes <name>, Build takes
+	// <name>-stub.
 	pre := t.TempDir()
 	for _, name := range stubbed {
 		if err := os.WriteFile(filepath.Join(pre, name), []byte("real"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pre, name+StubSuffix), []byte("stub"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,6 +122,15 @@ func TestRootTestStubBinaries(t *testing.T) {
 	for _, name := range stubbed {
 		if got, _ := os.ReadFile(filepath.Join(real, name)); string(got) != "real" {
 			t.Errorf("BuildReal of %s did not use the prebuilt real binary: %q", name, got)
+		}
+	}
+	prebuiltStub := t.TempDir()
+	if err := BuildTo(context.Background(), prebuiltStub, stubbed...); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range stubbed {
+		if got, _ := os.ReadFile(filepath.Join(prebuiltStub, name)); string(got) != "stub" {
+			t.Errorf("Build of %s did not use the prebuilt stub: %q", name, got)
 		}
 	}
 }

@@ -201,10 +201,13 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 	})
 	args := []string{"node", "burrow", "test@target.invalid", "--via", filepath.Join(bins, "warren-link-ssh"),
 		"--preset", second, "--artifacts", bins, "--trust-key", key.String(), "--node", "beta"}
-	for _, flag := range []string{"--link-config", "--link-shared"} {
-		if out, err := run(a, append(args, flag, "tcp="+sharedFile)...); err == nil || !strings.Contains(out, "burrow takes no --link-config or --link-shared") {
-			t.Fatalf("burrow with %s: %v %s", flag, err, out)
-		}
+	if out, err := run(a, append(args, "--link-shared", "tcp="+sharedFile)...); err == nil || !strings.Contains(out, "burrow takes no --link-shared") {
+		t.Fatalf("burrow with --link-shared: %v %s", err, out)
+	}
+	// A --link-config for a Link the target's preset lacks is refused before
+	// anything is sent.
+	if out, err := run(a, append(args, "--link-config", "nosuch="+sharedFile)...); err == nil || !strings.Contains(out, `names Link "nosuch", which the target's preset does not have`) {
+		t.Fatalf("burrow with an unknown --link-config: %v %s", err, out)
 	}
 	out, err := run(a, args...)
 	if err == nil || !strings.Contains(out, "bootstrap run reply was lost") || strings.Contains(out, "wrn1.") {
