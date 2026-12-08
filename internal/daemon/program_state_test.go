@@ -260,7 +260,11 @@ func TestProgramStateDirKeptWhenNothingWasDeleted(t *testing.T) {
 	// checks the context first) and any pass in flight is waited out.
 	d.stop()
 	d.recMu.Lock()
+	stopped := d.ctx.Err() != nil
 	d.recMu.Unlock()
+	if !stopped {
+		t.Fatal("the daemon is still running passes")
+	}
 	if _, err := d.Delete(context.Background(), "", []ObjectRef{{Kind: object.KindProgram, Name: "app"}}); err != nil {
 		t.Fatal(err)
 	}
