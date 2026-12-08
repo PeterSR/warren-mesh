@@ -14,8 +14,8 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/warren-mesh/warren-mesh/cmd/warren-tailscale/internal/tailscale"
-	"github.com/warren-mesh/warren-mesh/cmd/warren-tailscale/internal/tslink"
+	"github.com/warren-mesh/warren-mesh/plugins/warren-tailscale/internal/tailscale"
+	"github.com/warren-mesh/warren-mesh/plugins/warren-tailscale/internal/tslink"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )

@@ -63,9 +63,10 @@ sdk/go/supervisor/userunit engine
 # fingerprints here; mechanisms go in framework packages.
 internal/daemon composition
 
-# cmd: programs. Plugins (cmd/ other than cmd/warren) may not import
+# cmd: programs. Plugins (plugins/...) may not import
 # internal/ at all.
 cmd/... cmd
+plugins/... cmd
 scripts/... cmd
 
 # test-only: test harnesses, fakes and end to end tests. Importable only from
@@ -80,5 +81,5 @@ sdk/go/testkit/testwait test-only
 internal/e2e/... test-only
 sdk/go/testkit/warrentest/... test-only
 scripts/installtest test-only
-cmd/warren-tailscale/internal/tailscale/fakets test-only
-cmd/warren-tailscale/internal/tslink/warrenfake test-only
+plugins/warren-tailscale/internal/tailscale/fakets test-only
+plugins/warren-tailscale/internal/tslink/warrenfake test-only

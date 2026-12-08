@@ -11,6 +11,9 @@ go.work.sum
 /cmd/*/warren
 /cmd/*/warren-*
 !/cmd/*/warren-*.warren.yaml
+/plugins/*/warren
+/plugins/*/warren-*
+!/plugins/*/warren-*.warren.yaml
 
 # Test and coverage output
 *.test

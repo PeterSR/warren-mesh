@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/cmd/warren-tailscale/internal/tailscale"
+	"github.com/warren-mesh/warren-mesh/plugins/warren-tailscale/internal/tailscale"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 )
 

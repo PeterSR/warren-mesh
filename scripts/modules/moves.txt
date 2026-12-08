@@ -16,3 +16,10 @@ internal/conntest sdk/go/testkit/conntest
 internal/openapitest sdk/go/testkit/openapitest
 internal/warrentest sdk/go/testkit/warrentest
 cmd/internal/userunit sdk/go/supervisor/userunit
+cmd/warren-exec plugins/warren-exec
+cmd/warren-systemd plugins/warren-systemd
+cmd/warren-link-tcp plugins/warren-link-tcp
+cmd/warren-link-ssh plugins/warren-link-ssh
+cmd/warren-tailscale plugins/warren-tailscale
+cmd/warren-update plugins/warren-update
+cmd/warren-bench plugins/warren-bench

@@ -26,7 +26,7 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }} -X github.com/warren-mesh/warren-mesh/internal/bundle.trustedReleaseKeys={{ .Env.WARREN_RELEASE_KEYS }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-exec
-    main: ./cmd/warren-exec
+    main: ./plugins/warren-exec
     binary: warren-exec
     env:
       - CGO_ENABLED=0
@@ -39,7 +39,7 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-systemd
-    main: ./cmd/warren-systemd
+    main: ./plugins/warren-systemd
     binary: warren-systemd
     env:
       - CGO_ENABLED=0
@@ -52,7 +52,7 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-link-tcp
-    main: ./cmd/warren-link-tcp
+    main: ./plugins/warren-link-tcp
     binary: warren-link-tcp
     env:
       - CGO_ENABLED=0
@@ -65,7 +65,7 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-link-ssh
-    main: ./cmd/warren-link-ssh
+    main: ./plugins/warren-link-ssh
     binary: warren-link-ssh
     env:
       - CGO_ENABLED=0
@@ -78,7 +78,7 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-tailscale
-    main: ./cmd/warren-tailscale
+    main: ./plugins/warren-tailscale
     binary: warren-tailscale
     env:
       - CGO_ENABLED=0
@@ -91,7 +91,7 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-update
-    main: ./cmd/warren-update
+    main: ./plugins/warren-update
     binary: warren-update
     env:
       - CGO_ENABLED=0

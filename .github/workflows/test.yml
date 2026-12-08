@@ -72,11 +72,11 @@ jobs:
           go-version: stable
           cache-dependency-path: "**/go.sum"
       - name: build the test binaries on all CPUs
-        run: go run ./scripts/modules go test -count=1 -run '^$' -- ./sdk/go/internal/procobs/... ./sdk/go/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/... > /dev/null
+        run: go run ./scripts/modules go test -count=1 -run '^$' -- ./sdk/go/internal/procobs/... ./sdk/go/supervisor/... ./plugins/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/... > /dev/null
       - name: the process-heavy packages on one CPU
         env:
           WARREN_TEST_TIMEOUT_SCALE: "4"
-        run: GOMAXPROCS=1 taskset -c 0 go run ./scripts/modules go test -short -count=1 -shuffle=on -timeout 25m -- ./sdk/go/internal/procobs/... ./sdk/go/supervisor/... ./cmd/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/...
+        run: GOMAXPROCS=1 taskset -c 0 go run ./scripts/modules go test -short -count=1 -shuffle=on -timeout 25m -- ./sdk/go/internal/procobs/... ./sdk/go/supervisor/... ./plugins/warren-systemd/... ./internal/daemon/... ./internal/mesh/... ./internal/peer/...
 
   scope:
     # The path a developer machine takes: the test binaries re-exec into a
@@ -119,7 +119,7 @@ jobs:
             echo "a test that is not a nested inner test was skipped"
             exit 1
           fi
-      - run: go run ./scripts/modules go test -race -count=1 -timeout 25m -- ./sdk/go/supervisor/... ./sdk/go/internal/procobs/... ./cmd/warren-systemd/... ./internal/daemon/...
+      - run: go run ./scripts/modules go test -race -count=1 -timeout 25m -- ./sdk/go/supervisor/... ./sdk/go/internal/procobs/... ./plugins/warren-systemd/... ./internal/daemon/...
 
   macos:
     # macOS has no MSG_CMSG_CLOEXEC and treats a message whose descriptors do

@@ -872,7 +872,7 @@ func TestConnectionRulesScope(t *testing.T) {
 		{"sdk/go/link/x.go", true},
 		{"cmd/warren/x.go", true},
 		{"cmd/warren/sub/x.go", true},
-		{"cmd/warren-link-ssh/x.go", false},
+		{"plugins/warren-link-ssh/x.go", false},
 		{"cmd/warrenfake/x.go", false},
 		{"scripts/x/x.go", false},
 		{"sdk/go/lib/own/x.go", false},

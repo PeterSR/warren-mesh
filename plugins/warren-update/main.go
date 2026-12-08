@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/cmd/warren-update/internal/updater"
+	"github.com/warren-mesh/warren-mesh/plugins/warren-update/internal/updater"
 	"github.com/warren-mesh/warren-mesh/sdk/go/fetch"
 	"github.com/warren-mesh/warren-mesh/sdk/go/store"
 	"github.com/warren-mesh/warren-mesh/sdk/go/version"

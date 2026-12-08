@@ -75,13 +75,13 @@ var Repo = Registry{
 	Binaries: []Binary{
 		{Name: "warren", Module: ".", Main: "./cmd/warren", Platforms: Platforms, Released: true,
 			Ldflags: "-X " + Root + "/internal/bundle.trustedReleaseKeys={{ .Env.WARREN_RELEASE_KEYS }}"},
-		{Name: "warren-exec", Module: ".", Main: "./cmd/warren-exec", Platforms: Platforms, Released: true},
-		{Name: "warren-systemd", Module: ".", Main: "./cmd/warren-systemd", Platforms: linuxOnly, Released: true},
-		{Name: "warren-link-tcp", Module: ".", Main: "./cmd/warren-link-tcp", Platforms: Platforms, Released: true, Template: "cmd/warren-link-tcp/warren-link-tcp.warren.yaml"},
-		{Name: "warren-link-ssh", Module: ".", Main: "./cmd/warren-link-ssh", Platforms: Platforms, Released: true, Template: "cmd/warren-link-ssh/warren-link-ssh.warren.yaml"},
-		{Name: "warren-tailscale", Module: ".", Main: "./cmd/warren-tailscale", Platforms: Platforms, Released: true, Template: "cmd/warren-tailscale/warren-tailscale.warren.yaml"},
-		{Name: "warren-update", Module: ".", Main: "./cmd/warren-update", Platforms: Platforms, Released: true, Template: "cmd/warren-update/warren-update.warren.yaml"},
-		{Name: "warren-bench", Module: ".", Main: "./cmd/warren-bench", Platforms: Platforms, Template: "cmd/warren-bench/warren-bench.warren.yaml"},
+		{Name: "warren-exec", Module: ".", Main: "./plugins/warren-exec", Platforms: Platforms, Released: true},
+		{Name: "warren-systemd", Module: ".", Main: "./plugins/warren-systemd", Platforms: linuxOnly, Released: true},
+		{Name: "warren-link-tcp", Module: ".", Main: "./plugins/warren-link-tcp", Platforms: Platforms, Released: true, Template: "plugins/warren-link-tcp/warren-link-tcp.warren.yaml"},
+		{Name: "warren-link-ssh", Module: ".", Main: "./plugins/warren-link-ssh", Platforms: Platforms, Released: true, Template: "plugins/warren-link-ssh/warren-link-ssh.warren.yaml"},
+		{Name: "warren-tailscale", Module: ".", Main: "./plugins/warren-tailscale", Platforms: Platforms, Released: true, Template: "plugins/warren-tailscale/warren-tailscale.warren.yaml"},
+		{Name: "warren-update", Module: ".", Main: "./plugins/warren-update", Platforms: Platforms, Released: true, Template: "plugins/warren-update/warren-update.warren.yaml"},
+		{Name: "warren-bench", Module: ".", Main: "./plugins/warren-bench", Platforms: Platforms, Template: "plugins/warren-bench/warren-bench.warren.yaml"},
 	},
 }
 

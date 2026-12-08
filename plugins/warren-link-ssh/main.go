@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"syscall"
 
-	"github.com/warren-mesh/warren-mesh/cmd/warren-link-ssh/internal/sshlink"
+	"github.com/warren-mesh/warren-mesh/plugins/warren-link-ssh/internal/sshlink"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link/bootstrap"
 )
