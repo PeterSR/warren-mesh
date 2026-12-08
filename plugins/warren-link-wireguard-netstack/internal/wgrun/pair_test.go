@@ -73,15 +73,10 @@ func testTimers() *Timers {
 		LeftGrace: time.Hour, IfacePoll: time.Hour, ReportEvery: time.Millisecond}
 }
 
-func freeUDPPort(t *testing.T) int {
-	t.Helper()
-	pc, err := net.ListenPacket("udp", ":0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pc.Close()
-	return pc.LocalAddr().(*net.UDPAddr).Port
-}
+// placeholderEndpoint is the configured endpoint of a node whose port is not
+// known before it runs: the plugin listens on port 0, and mirror puts the port
+// it really bound in the advert it carries to the other node.
+const placeholderEndpoint = "127.0.0.1:1"
 
 // node is one plugin and its fake Warren.
 type node struct {
@@ -91,7 +86,7 @@ type node struct {
 	ready  chan Handle
 	name   string
 	nodeID string
-	port   int
+	port   int            // 0 until the plugin has run once, then the port it bound; a node that must listen on a given port is given it first
 	cfg    map[string]any // extra Link config
 	timers *Timers
 	tr     *counter
@@ -103,13 +98,17 @@ type node struct {
 	ifaces func() ([]wglink.Iface, error)
 	lookup wglink.LookupFunc
 	clock  Clock
-	stall  string // a trace point at which the run lingers as it ends, to show Run waits for it
+	stall  string // a trace point at which the run is held as it ends, to show Run waits for it
+	hold   chan struct{}
+	held   chan struct{} // closed when the run first reaches the stall
+	heldOn sync.Once
 }
 
 func (n *node) trace(kind string) {
 	n.tr.hit(kind)
 	if n.stall == kind {
-		time.Sleep(300 * time.Millisecond) // testwait:ok a deliberately slow end, the thing under test
+		n.heldOn.Do(func() { close(n.held) })
+		<-n.hold
 	}
 }
 
@@ -127,11 +126,12 @@ func newNode(t *testing.T, name string) *node {
 	}
 	t.Cleanup(f.Close)
 	f.SetKeySeed(name)
-	return &node{t: t, fake: f, dir: dir, name: name, nodeID: id, port: freeUDPPort(t), timers: testTimers(), log: &logBuf{}}
+	return &node{t: t, fake: f, dir: dir, name: name, nodeID: id, timers: testTimers(), log: &logBuf{},
+		hold: make(chan struct{}), held: make(chan struct{})}
 }
 
 func (n *node) config() []byte {
-	c := map[string]any{"listenPort": n.port, "endpoints": []string{fmt.Sprintf("127.0.0.1:%d", n.port)},
+	c := map[string]any{"listenPort": n.port, "endpoints": []string{placeholderEndpoint},
 		"autoEndpoints": false, "allowLoopbackEndpoints": true}
 	for k, v := range n.cfg {
 		c[k] = v
@@ -169,6 +169,7 @@ func (n *node) start(wait bool) {
 func (n *node) waitReady() {
 	n.t.Helper()
 	n.h, _ = testwait.Recv(n.t, n.ready, n.name+" device")
+	n.port = int(n.h.Port())
 }
 
 // stop ends the plugin as SIGTERM would and returns its exit code.
@@ -225,11 +226,16 @@ func mirror(t *testing.T, from, to *node) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only from's own advert: its view holds the other's too, with the port
+	// already put in, and that must not replace the other's own.
+	v.Objects = slices.DeleteFunc(v.Objects, func(e store.Entry) bool { return e.Signer != from.nodeID })
 	if len(v.Objects) == 0 {
 		to.fake.RemoveObject("Status", from.nodeID, wglink.AdvertName)
 	}
 	for _, e := range v.Objects {
-		if _, err := to.fake.AddObject(e.Signer, e.Object); err != nil {
+		obj := e.Object
+		obj.Body = bytes.ReplaceAll(obj.Body, []byte(`"`+placeholderEndpoint+`"`), []byte(fmt.Sprintf(`"127.0.0.1:%d"`, from.port)))
+		if _, err := to.fake.AddObject(e.Signer, obj); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -310,7 +316,7 @@ func TestPairJoinAdvertHandshakeAndStream(t *testing.T) {
 	if ad, err = wglink.ParseBody(a.nodeID, a.fake.Puts()[0].Body, wglink.AddrCheck{Tunnel: wglink.Prefix("abcdefghijklmnopqrstuvwxyz234567"), AllowLoopback: true}); err != nil {
 		t.Fatal(err)
 	}
-	if ad.Key != a.key() || ad.Name != "host-a" || len(ad.Candidates) != 1 || ad.Candidates[0].Addr != fmt.Sprintf("127.0.0.1:%d", a.port) {
+	if ad.Key != a.key() || ad.Name != "host-a" || len(ad.Candidates) != 1 || ad.Candidates[0].Addr != placeholderEndpoint {
 		t.Errorf("advert %+v", ad)
 	}
 	if rs, _ := a.fake.WaitRoutes(testwait.Timeout(), func([]warrenfake.Route) bool { return true }); len(rs) != 1 || rs[0].Name != "host-b" {
@@ -423,13 +429,17 @@ func TestRestartPublishesNothingAndComesBack(t *testing.T) {
 	if err := roundTrip(c, "again"); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(began); took > time.Second {
+	// Far under the 5 s retransmit, with room for a slow host.
+	if took := time.Since(began); took > 4*time.Second {
 		t.Errorf("the restart took %v: it waited for wireguard-go's 5 s retransmit", took)
 	}
 }
 
 func TestWaitsForTheSocketAndMembership(t *testing.T) {
 	a := newNode(t, "a")
+	// The port is held for as long as the node must not touch it: a plugin
+	// that tried to bind it would find it busy and say so.
+	held := holdPort(t, a)
 	if err := a.fake.WithholdStore(true); err != nil {
 		t.Fatal(err)
 	}
@@ -437,11 +447,9 @@ func TestWaitsForTheSocketAndMembership(t *testing.T) {
 	a.tr.waitFor(t, "waiting", 2)
 	assertNothingBound := func() {
 		t.Helper()
-		pc, err := net.ListenPacket("udp", fmt.Sprintf(":%d", a.port))
-		if err != nil {
-			t.Fatalf("the UDP port is bound before membership: %v", err)
+		if n := a.tr.count("port-busy"); n != 0 {
+			t.Fatalf("the UDP port was tried %d times before membership", n)
 		}
-		pc.Close()
 		if err := a.fake.WaitLink(0); err == nil {
 			t.Fatal("a routes request before membership")
 		}
@@ -464,6 +472,7 @@ func TestWaitsForTheSocketAndMembership(t *testing.T) {
 	}
 
 	// Membership: it comes up, holds a routes request with no routes, and publishes.
+	held.Close()
 	a.fake.Refuse()
 	ready := make(chan struct{})
 	go func() { _ = a.fake.WaitLink(testwait.Timeout()); close(ready) }()
@@ -605,7 +614,7 @@ func TestFanOutFindsTheAddressThatAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { dead.Close() })
-	b.cfg = map[string]any{"endpoints": []string{dead.LocalAddr().String(), fmt.Sprintf("127.0.0.1:%d", b.port)}}
+	b.cfg = map[string]any{"endpoints": []string{dead.LocalAddr().String(), placeholderEndpoint}}
 	// A must not know B's real address from A's side: only B's advert lists it.
 	a.start(true)
 	b.start(true)
@@ -656,6 +665,29 @@ func TestFreezeOnRefusalAndWarrenRestart(t *testing.T) {
 	a.waitRoute(b.key(), true)
 	if err := roundTrip(c, "restarted"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The program is judged once, before the key is derived. A running plugin that
+// loses access and gets it back does not judge it again: that would end the
+// store loop with nothing to say for it, and the node would stop seeing
+// adverts. Here the program Self reports changes meanwhile, and the plugin
+// still resumes.
+func TestResumeDoesNotJudgeTheProgramAgain(t *testing.T) {
+	a := newNode(t, "a")
+	a.start(true)
+	a.waitPuts(1)
+	a.fake.Refuse(warrenfake.OpWatch, warrenfake.OpSelf)
+	a.tr.waitFor(t, "frozen", 1)
+	a.tr.waitFor(t, "waiting", 1)
+	a.fake.SetSelf(warrenfake.Self{Program: "not-this-plugin"})
+	a.fake.Refuse()
+	// A store loop that ends instead of resuming says so at once.
+	testwait.For(t, "the plugin to resume or its store loop to end", func() bool {
+		return a.tr.count("resumed") > 0 || a.tr.count("store-loop-ended") > 0
+	})
+	if a.tr.count("resumed") != 1 || a.tr.count("store-loop-ended") != 0 {
+		t.Fatalf("resumed %d, store loop ended %d", a.tr.count("resumed"), a.tr.count("store-loop-ended"))
 	}
 }
 
@@ -794,13 +826,22 @@ func TestJunkBeforeAKnownExchangeIsDroppedAndHarmless(t *testing.T) {
 	}
 }
 
-func TestPortInUseIsRetriedThenGivenUp(t *testing.T) {
-	a := newNode(t, "a")
-	held, err := net.ListenPacket("udp", fmt.Sprintf(":%d", a.port))
+// holdPort binds a UDP port the system chose and keeps it, and makes it the
+// node's port: nothing picks a port and lets it go.
+func holdPort(t *testing.T, n *node) net.PacketConn {
+	t.Helper()
+	held, err := net.ListenPacket("udp", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer held.Close()
+	t.Cleanup(func() { held.Close() })
+	n.port = held.LocalAddr().(*net.UDPAddr).Port
+	return held
+}
+
+func TestPortInUseIsRetriedThenGivenUp(t *testing.T) {
+	a := newNode(t, "a")
+	held := holdPort(t, a)
 	a.start(false)
 	a.tr.waitFor(t, "port-busy", 2)
 	held.Close()
@@ -813,11 +854,7 @@ func TestPortInUseIsRetriedThenGivenUp(t *testing.T) {
 func TestPortNeverFreedReturns1(t *testing.T) {
 	a := newNode(t, "a")
 	a.timers.PortRetry = 40 * time.Millisecond
-	held, err := net.ListenPacket("udp", fmt.Sprintf(":%d", a.port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
+	holdPort(t, a)
 	a.start(false)
 	if code := a.exit(); code != 1 {
 		t.Errorf("exit %d", code)
@@ -956,18 +993,41 @@ func TestPublishRefusedFreezesAndLeavingStopsPublishing(t *testing.T) {
 
 // Run returns only when everything it started has ended: no goroutine of the
 // plugin is left to touch the closed device or store.
+//
+// One part of the run is held as it ends, on a channel, and Run must be seen
+// parked on the wait for it before the part is let go. A Run that does not
+// wait for it returns instead, which ends the test at once. The test waits for
+// the run's own state, never for a time.
 func TestRunJoinsEverythingItStarted(t *testing.T) {
-	// One part of the run lingers as it ends, in turn: Run must wait for each.
-	for _, stall := range []string{"store-loop-ended", "handoff-ended"} {
-		t.Run(stall, func(t *testing.T) { runJoins(t, stall) })
+	for _, tc := range []struct {
+		stall   string
+		stalled []string // the nodes held at the stall
+		parked  []string // frames of a Run waiting for it
+		not     string   // a frame that makes it a different wait
+	}{
+		{"store-loop-ended", []string{"a", "b"}, []string{"(*runner).run", "sync.(*WaitGroup).Wait"}, "wgnet.(*Net).Wait"},
+		{"handoff-ended", []string{"b"}, []string{"wgnet.(*Net).Wait"}, ""},
+	} {
+		t.Run(tc.stall, func(t *testing.T) { runJoins(t, tc.stall, tc.stalled, tc.parked, tc.not) })
 	}
 }
 
-func runJoins(t *testing.T, stall string) {
+func runJoins(t *testing.T, stall string, stalled, parked []string, not string) {
 	defer joined.SetAfterDone(300 * time.Millisecond)()
 	before := goroutineStacks()
 	a, b := newNode(t, "a"), newNode(t, "b")
-	a.stall, b.stall = stall, stall
+	byName := map[string]*node{"a": a, "b": b}
+	var held []*node
+	for _, name := range stalled {
+		byName[name].stall = stall
+		held = append(held, byName[name])
+	}
+	release := sync.OnceFunc(func() {
+		for _, n := range held {
+			close(n.hold)
+		}
+	})
+	defer release() // a failed test does not leave the run held
 	a.start(true)
 	b.start(true)
 	connect(t, a, b)
@@ -976,11 +1036,38 @@ func runJoins(t *testing.T, stall string) {
 	if err := roundTrip(c, "up"); err != nil {
 		t.Fatal(err)
 	}
-	// Both end at once, so a's end does not let b's channel finish early, and
-	// the handoff b holds is still ending, stalled in its trace hook, when b's
-	// Run returns unless Run waits for it.
+	// Both end at once, so a's end does not let b's channel finish early.
 	a.cancel()
 	b.cancel()
+	for _, n := range held {
+		testwait.Closed(t, n.held, n.name+" to reach the stall")
+	}
+	exited := func() bool {
+		for _, n := range held {
+			if len(n.done) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	waiting := func() int {
+		count := 0
+		for id, block := range goroutineStacks() {
+			if _, old := before[id]; old {
+				continue
+			}
+			frames, _, _ := strings.Cut(block, "created by")
+			if !slices.ContainsFunc(parked, func(f string) bool { return !strings.Contains(frames, f) }) && (not == "" || !strings.Contains(frames, not)) {
+				count++
+			}
+		}
+		return count
+	}
+	testwait.For(t, "Run to wait for the held part or to return", func() bool { return exited() || waiting() >= len(held) })
+	if exited() {
+		t.Fatal("Run returned while a part of it was still ending")
+	}
+	release()
 	if code := a.exit(); code != 0 {
 		t.Errorf("a exited %d", code)
 	}

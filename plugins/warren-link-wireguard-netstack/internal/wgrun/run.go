@@ -253,6 +253,11 @@ type runner struct {
 	sloop  *storeLoop
 	wg     sync.WaitGroup // every goroutine the run starts
 
+	// state reads the device; nil means r.dev.State. A test seam.
+	state func() (wgdevice.State, error)
+
+	routesDue bool // the route list changed in this pass and is not sent yet
+
 	view     View
 	haveView bool
 	active   bool
@@ -271,6 +276,13 @@ type runner struct {
 	rep     Reporter
 	once    Once
 	badOnce Once
+}
+
+// selfName is this node's name, the first label of its host name made
+// printable and short: the advert and the route list carry the same one.
+func selfName(hostname string) string {
+	host, _, _ := strings.Cut(hostname, ".")
+	return wglink.SanitizeName(host)
 }
 
 // spawn runs f on a goroutine that run waits for before it returns.
@@ -307,6 +319,7 @@ func (r *runner) run(parent context.Context) int {
 		}
 	})
 	r.nw.Trace = d.Trace
+	r.nw.Sleep = func(wait time.Duration, done <-chan struct{}) bool { return Sleep(d.Clock, wait, done) }
 	r.mgr = wgdevice.NewManager(wgdevice.Config{Keepalive: r.cfg.Keepalive, PendingPoll: d.Timers.PendingPoll,
 		SteadyPoll: d.Timers.SteadyPoll, QuietAfter: d.Timers.QuietAfter, FullRound: d.Timers.FullRound, LeftGrace: d.Timers.LeftGrace})
 	r.check = wglink.AddrCheck{Tunnel: r.self.Prefix, AllowLoopback: r.cfg.AllowLoopbackEndpoints}
@@ -316,8 +329,7 @@ func (r *runner) run(parent context.Context) int {
 	r.rep = Reporter{Every: d.Timers.ReportEvery}
 	r.once = Once{Every: time.Hour}
 	r.badOnce = Once{Every: 1000 * time.Hour}
-	host, _, _ := strings.Cut(d.Hostname, ".")
-	r.selfRt = link.Self{Name: host}
+	r.selfRt = link.Self{Name: selfName(d.Hostname)}
 	r.client = &link.Client{Socket: d.LinkSock, Self: r.selfRt, Net: r.nw, Log: log}
 	clientDone := make(chan error, 1)
 	r.spawn(func() { clientDone <- r.client.Run(ctx) })
@@ -432,6 +444,10 @@ func (r *runner) process(now time.Time) {
 	if r.haveView {
 		r.plan(now)
 	}
+	if r.routesDue {
+		r.routesDue = false
+		r.sendRoutes()
+	}
 	r.publish(now)
 	if n, m := r.mgr.Counts(now); r.rep.Report(now, n, m) {
 		r.d.Log.Info(fmt.Sprintf("handshake with %d of %d peers", n, m))
@@ -453,7 +469,7 @@ func (r *runner) refreshIfaces(now time.Time) {
 		}
 	}
 	cands := wglink.LocalCandidates(r.cfg.Endpoints, r.cfg.AutoEndpoints, ifs, r.port)
-	body, err := wglink.EncodeBody(r.self.Key, wglink.SanitizeName(strings.SplitN(r.d.Hostname, ".", 2)[0]), cands)
+	body, err := wglink.EncodeBody(r.self.Key, selfName(r.d.Hostname), cands)
 	if err != nil {
 		r.d.Log.Error("cannot build the advert", "err", err)
 		return
@@ -465,7 +481,11 @@ func (r *runner) refreshIfaces(now time.Time) {
 }
 
 func (r *runner) poll(now time.Time) {
-	st, err := r.dev.State()
+	readState := r.dev.State
+	if r.state != nil {
+		readState = r.state
+	}
+	st, err := readState()
 	if err != nil {
 		r.d.Log.Warn("cannot read the device", "err", err)
 		st = wgdevice.State{}
@@ -499,10 +519,9 @@ func (r *runner) apply(a wgdevice.Actions) {
 		r.d.Log.Warn("applying peers failed", "err", err)
 	}
 	if len(a.Add) > 0 || len(a.Remove) > 0 {
-		r.nw.Peers.Replace(r.mgr.Known())
+		r.nw.RemovePeers(r.mgr.Known(), a.Remove)
 	}
-	for _, k := range a.Remove {
-		r.nw.Chans.Interrupt(k)
+	for range a.Remove {
 		r.d.Trace("peer-removed")
 	}
 	for _, k := range a.Trigger {
@@ -514,7 +533,7 @@ func (r *runner) apply(a wgdevice.Actions) {
 		}
 	}
 	if a.Routes {
-		r.sendRoutes()
+		r.routesDue = true
 	}
 }
 

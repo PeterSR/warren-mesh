@@ -7,9 +7,9 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -85,10 +85,37 @@ type incoming struct {
 	nc      net.Conn
 	remote  string
 	release func()
+	port    int // the port the connection came from
 }
 
 func (i inc) Incoming(_ context.Context, nc net.Conn, remote string, past func()) {
-	i.got <- incoming{nc, remote, past}
+	i.got <- incoming{nc, remote, past, remotePort(nc)}
+}
+
+func remotePort(c net.Conn) int {
+	if ta, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+		return ta.Port
+	}
+	return 0
+}
+
+func localPort(c net.Conn) int { return c.LocalAddr().(*net.TCPAddr).Port }
+
+// farEnd waits for c to see its end, as a refused connection does. A
+// connection handed over instead ends the test at once, so a regression does
+// not wait for the read's deadline.
+func farEnd(t *testing.T, c net.Conn, handed <-chan incoming, who string) {
+	t.Helper()
+	read := make(chan error, 1)
+	go func() { _, err := readOrTimeout(c); read <- err }()
+	select {
+	case in := <-handed:
+		t.Fatalf("%s was handed over (from port %d)", who, in.port)
+	case err := <-read:
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("%s was not closed: %v", who, err)
+		}
+	}
 }
 
 func TestServeHandsOverPeersOnlyAndTracksChannels(t *testing.T) {
@@ -103,14 +130,12 @@ func TestServeHandsOverPeersOnlyAndTracksChannels(t *testing.T) {
 	in := inc{got: make(chan incoming, 4)}
 	go n.Serve(ctx, ln, in)
 
-	// Not a peer: dropped, the far side sees the end.
+	// Not a peer: dropped, the far side sees the end, and nothing is handed over.
 	c, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readOrTimeout(c); !errors.Is(err, io.EOF) {
-		t.Errorf("a stranger was not closed: %v", err)
-	}
+	farEnd(t, c, in.got, "a stranger")
 	c.Close()
 
 	n.Peers.Replace(map[string]netip.Addr{k1: netip.MustParseAddr("127.0.0.1")})
@@ -120,6 +145,9 @@ func TestServeHandsOverPeersOnlyAndTracksChannels(t *testing.T) {
 	}
 	defer c.Close()
 	got, _ := testwait.Recv(t, in.got, "the peer's connection")
+	if got.port != localPort(c) {
+		t.Fatalf("the first connection handed over came from port %d, not the peer's %d", got.port, localPort(c))
+	}
 	if got.remote != wglink.RouteAddress(k1) {
 		t.Errorf("remote %q", got.remote)
 	}
@@ -146,10 +174,10 @@ func readOrTimeout(c net.Conn) (int, error) {
 	return c.Read(make([]byte, 1))
 }
 
-type holdingInc struct{ got chan func() }
+type holdingInc struct{ got chan incoming }
 
-func (h holdingInc) Incoming(_ context.Context, nc net.Conn, _ string, past func()) {
-	h.got <- past
+func (h holdingInc) Incoming(_ context.Context, nc net.Conn, remote string, past func()) {
+	h.got <- incoming{nc, remote, past, remotePort(nc)}
 	_, _ = nc.Read(make([]byte, 1)) // held until the test closes it
 }
 
@@ -166,7 +194,7 @@ func TestServeLimitsPendingPerKey(t *testing.T) {
 	n.Peers.Replace(map[string]netip.Addr{k1: netip.MustParseAddr("127.0.0.1")})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	in := holdingInc{got: make(chan func(), MaxPendingKey+2)}
+	in := holdingInc{got: make(chan incoming, MaxPendingKey+2)}
 	go n.Serve(ctx, ln, in)
 	var rel []func()
 	for range MaxPendingKey {
@@ -176,23 +204,23 @@ func TestServeLimitsPendingPerKey(t *testing.T) {
 		}
 		defer c.Close()
 		r, _ := testwait.Recv(t, in.got, "a pending connection")
-		rel = append(rel, r)
+		rel = append(rel, r.release)
 	}
 	over, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer over.Close()
-	if _, err := readOrTimeout(over); !errors.Is(err, io.EOF) {
-		t.Fatalf("a connection over the per key limit was not closed: %v", err)
-	}
+	farEnd(t, over, in.got, "a connection over the per key limit")
 	rel[0]()
 	again, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer again.Close()
-	testwait.Recv(t, in.got, "the connection after a release")
+	if got, _ := testwait.Recv(t, in.got, "the connection after a release"); got.port != localPort(again) {
+		t.Errorf("the connection let in came from port %d, not the one after the release (%d)", got.port, localPort(again))
+	}
 }
 
 func testNet(t *testing.T) *netstack.Net {
@@ -253,36 +281,57 @@ func TestRecheckClosesAChannelOfAGonePeer(t *testing.T) {
 	}
 }
 
+// addrConn is a conn that says it came from a given address.
+type addrConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c addrConn) RemoteAddr() net.Addr { return c.remote }
+
+func pipeFrom(t *testing.T, ip string) net.Conn {
+	t.Helper()
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	return addrConn{a, &net.TCPAddr{IP: net.ParseIP(ip), Port: 4000}}
+}
+
+// notClosed reports whether the channel is still open, without waiting.
+func notClosed(c *own.Conn) bool {
+	select {
+	case <-c.Done():
+		return false
+	default:
+		return true
+	}
+}
+
 // A peer that is taken out of the table between its lookup and the channel
 // being added to the registry (the removal interrupts what the registry holds
 // at that moment) must not leave a channel open: the accept path looks again
-// after adding.
+// after adding. admit runs on the test's goroutine, and the handoff that
+// reaches the Incomer is checked without waiting: recheck ran before it.
 func TestAdmitClosesAChannelOfAPeerRemovedMeanwhile(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
 	n := New(nil, nil)
-	n.Peers.Replace(map[string]netip.Addr{k1: netip.MustParseAddr("127.0.0.1")})
+	n.Peers.Replace(map[string]netip.Addr{k1: netip.MustParseAddr("fd00::2")})
 	n.beforeAdd = func() { n.Peers.Replace(nil) }
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	in := holdingInc{got: make(chan func(), 2)}
-	go n.Serve(ctx, ln, in)
-	c, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		// The server may close before the connect call returns.
-		if !errors.Is(err, syscall.ECONNRESET) {
-			t.Fatal(err)
-		}
-		return
+	in := inc{got: make(chan incoming, 2)}
+	n.admit(context.Background(), pipeFrom(t, "fd00::2"), in)
+	got, _ := testwait.Recv(t, in.got, "the handoff")
+	if notClosed(got.nc.(*own.Conn)) {
+		t.Error("the channel of a removed peer stayed open")
 	}
-	defer c.Close()
-	// Closed with a reset or an end, not the safety-net timeout of a kept one.
-	if _, err := readOrTimeout(c); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("the channel of a removed peer stayed open: %v", err)
+	n.Wait()
+
+	// A peer that stays is not touched.
+	n.beforeAdd = nil
+	n.Peers.Replace(map[string]netip.Addr{k1: netip.MustParseAddr("fd00::2")})
+	n.admit(context.Background(), pipeFrom(t, "fd00::2"), in)
+	got, _ = testwait.Recv(t, in.got, "the second handoff")
+	if !notClosed(got.nc.(*own.Conn)) {
+		t.Error("the channel of a known peer was closed")
 	}
+	n.Wait()
 }
 
 // The same for a dial: the peer goes while the dial is in flight.
@@ -309,5 +358,143 @@ func TestDialClosesAChannelOfAPeerRemovedMeanwhile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testwait.Closed(t, c.(*own.Conn).Done(), "the channel of a peer removed during the dial")
+	// Dial returns after recheck, so the end is already there.
+	if notClosed(c.(*own.Conn)) {
+		t.Error("the channel of a peer removed during the dial stayed open")
+	}
+}
+
+func newPipeChan(t *testing.T) *own.Conn {
+	t.Helper()
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	return own.Wrap(a)
+}
+
+// RemovePeers replaces the table and then interrupts the removed peers'
+// channels; recheck is right only in that order. A channel added between the
+// two steps is closed by recheck only if the table was replaced first, and one
+// whose peer was looked up before the removal and added after it is closed by
+// recheck too. Both interleavings are run, so swapping the steps fails.
+func TestRemovePeersReplacesThenInterrupts(t *testing.T) {
+	k2 := strings.Repeat("2", 64)
+	a1, a2 := netip.MustParseAddr("fd00::2"), netip.MustParseAddr("fd00::3")
+	known := map[string]netip.Addr{k1: a1, k2: a2}
+
+	t.Run("added between the two steps", func(t *testing.T) {
+		n := New(nil, nil)
+		n.Peers.Replace(known)
+		mid := newPipeChan(t)
+		n.midRemoval = func() {
+			n.Chans.Add(k1, mid)
+			n.recheck(k1, mid)
+		}
+		n.RemovePeers(map[string]netip.Addr{k2: a2}, []string{k1})
+		if notClosed(mid) {
+			t.Error("a channel added between the steps stayed open")
+		}
+	})
+
+	t.Run("looked up before, added after", func(t *testing.T) {
+		n := New(nil, nil)
+		n.Peers.Replace(known)
+		n.beforeAdd = func() { n.RemovePeers(map[string]netip.Addr{k2: a2}, []string{k1}) }
+		in := inc{got: make(chan incoming, 1)}
+		n.admit(context.Background(), pipeFrom(t, "fd00::2"), in)
+		got, _ := testwait.Recv(t, in.got, "the handoff")
+		if notClosed(got.nc.(*own.Conn)) {
+			t.Error("a channel added after the removal stayed open")
+		}
+		n.Wait()
+	})
+
+	t.Run("open before", func(t *testing.T) {
+		n := New(nil, nil)
+		n.Peers.Replace(known)
+		gone, kept := newPipeChan(t), newPipeChan(t)
+		n.Chans.Add(k1, gone)
+		n.Chans.Add(k2, kept)
+		n.RemovePeers(map[string]netip.Addr{k2: a2}, []string{k1})
+		if notClosed(gone) {
+			t.Error("a removed peer's channel stayed open")
+		}
+		if !notClosed(kept) {
+			t.Error("a kept peer's channel was interrupted")
+		}
+		if _, ok := n.Peers.Addr(k1); ok {
+			t.Error("the table still has the removed peer")
+		}
+		if got, ok := n.Peers.Addr(k2); !ok || got != a2 {
+			t.Error("the table lost the kept peer")
+		}
+	})
+}
+
+// Two peers with one tunnel address (a ground key, or a peer in its grace
+// beside a new one): the lower key keeps it, whatever the map order, and the
+// other is not in the table.
+func TestPeerTableDuplicateAddressLowerKeyWins(t *testing.T) {
+	a := netip.MustParseAddr("fd00::7")
+	other := netip.MustParseAddr("fd00::8")
+	peers := map[string]netip.Addr{}
+	for i := range 30 {
+		peers[strings.Repeat(string(rune('a'+i%6)), 63)+strconv.Itoa(i%10)] = a
+	}
+	var keys []string
+	for k := range peers {
+		keys = append(keys, k)
+	}
+	low := slices.Min(keys)
+	peers[strings.Repeat("f", 64)] = other
+	pt := NewPeerTable()
+	for range 20 {
+		pt.Replace(peers)
+		if k, ok := pt.Key(a); !ok || k != low {
+			t.Fatalf("the address went to %q, want the lowest key %q", k, low)
+		}
+		if _, ok := pt.Addr(low); !ok {
+			t.Fatal("the winner has no address")
+		}
+		for k := range peers {
+			if _, ok := pt.Addr(k); ok && k != low && peers[k] == a {
+				t.Fatalf("the loser %q is in the table", k)
+			}
+		}
+		if k, ok := pt.Key(other); !ok || k != strings.Repeat("f", 64) {
+			t.Fatal("an unrelated peer was dropped")
+		}
+	}
+}
+
+// brokenListener fails its accepts n times and then reports itself closed.
+type brokenListener struct{ left int }
+
+func (l *brokenListener) Accept() (net.Conn, error) {
+	if l.left == 0 {
+		return nil, net.ErrClosed
+	}
+	l.left--
+	return nil, errors.New("accept failed")
+}
+func (*brokenListener) Close() error   { return nil }
+func (*brokenListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// The backoff after an accept error is waited on the net's own clock: it
+// starts at 5 ms, doubles, and stops at 1 s.
+func TestServeBacksOffOnTheInjectedClock(t *testing.T) {
+	n := New(nil, nil)
+	var waits []time.Duration
+	n.Sleep = func(d time.Duration, _ <-chan struct{}) bool { waits = append(waits, d); return true }
+	n.Serve(context.Background(), &brokenListener{left: 10}, inc{})
+	want := []time.Duration{5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000}
+	for i := range want {
+		want[i] *= time.Millisecond
+	}
+	if !slices.Equal(waits, want) {
+		t.Errorf("waits %v, want %v", waits, want)
+	}
+
+	// A wait that is cut short ends Serve.
+	n.Sleep = func(time.Duration, <-chan struct{}) bool { return false }
+	n.Serve(context.Background(), &brokenListener{left: 10}, inc{})
 }

@@ -40,13 +40,19 @@ func NewPeerTable() *PeerTable {
 	return &PeerTable{byKey: map[string]netip.Addr{}, byAddr: map[netip.Addr]string{}}
 }
 
-// Replace sets the table to peers (key -> tunnel address).
+// Replace sets the table to peers (key -> tunnel address). Two peers with one
+// tunnel address cannot both be told apart by their source, so the lower key
+// keeps the address and the other is left out of the table (design 5.6).
 func (t *PeerTable) Replace(peers map[string]netip.Addr) {
-	byKey := make(map[string]netip.Addr, len(peers))
 	byAddr := make(map[netip.Addr]string, len(peers))
 	for k, a := range peers {
+		if held, dup := byAddr[a]; !dup || k < held {
+			byAddr[a] = k
+		}
+	}
+	byKey := make(map[string]netip.Addr, len(byAddr))
+	for a, k := range byAddr {
 		byKey[k] = a
-		byAddr[a] = k
 	}
 	t.mu.Lock()
 	t.byKey, t.byAddr = byKey, byAddr
@@ -165,13 +171,44 @@ type Net struct {
 	// looked up and before its channel is added to the registry.
 	Trace     func(string)
 	beforeAdd func()
+	// midRemoval runs inside RemovePeers, between its two steps.
+	midRemoval func()
+	// Sleep waits d, or until done is closed, and reports whether d passed.
+	// It is the accept loop's backoff; New sets real time and the run sets its
+	// own clock.
+	Sleep func(d time.Duration, done <-chan struct{}) bool
 	// DialFailed is called with the key of a peer a dial to failed.
 	DialFailed func(key string)
 }
 
 // New returns a Net over stack.
 func New(stack *netstack.Net, dialFailed func(key string)) *Net {
-	return &Net{Stack: stack, Peers: NewPeerTable(), Chans: NewRegistry(), Limits: NewLimiter(), DialFailed: dialFailed}
+	return &Net{Stack: stack, Peers: NewPeerTable(), Chans: NewRegistry(), Limits: NewLimiter(), DialFailed: dialFailed, Sleep: realSleep}
+}
+
+func realSleep(d time.Duration, done <-chan struct{}) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-done:
+		return false
+	}
+}
+
+// RemovePeers replaces the peer table with known and then interrupts the
+// channels of the removed keys, in that order and nowhere else: recheck is
+// correct only because of it. A channel added before the interrupt is closed
+// by the interrupt; one added after it finds its peer gone from the table.
+func (n *Net) RemovePeers(known map[string]netip.Addr, removed []string) {
+	n.Peers.Replace(known)
+	if n.midRemoval != nil {
+		n.midRemoval()
+	}
+	for _, k := range removed {
+		n.Chans.Interrupt(k)
+	}
 }
 
 // Dial opens a channel to a route address. An address that is not a route
@@ -207,7 +244,7 @@ func (n *Net) Dial(ctx context.Context, address string) (net.Conn, error) {
 // recheck closes a channel added to the registry for a peer that went in the
 // meantime. The peer's removal replaces the table first and interrupts its
 // channels after, so a channel added before the interrupt is closed by it, and
-// one added after it sees the peer gone here.
+// one added after it sees the peer gone here. RemovePeers owns that order.
 func (n *Net) recheck(key string, oc *own.Conn) {
 	if _, ok := n.Peers.Addr(key); !ok {
 		oc.Interrupt()
@@ -245,11 +282,7 @@ func (n *Net) Serve(ctx context.Context, ln net.Listener, c Incomer) {
 				return
 			}
 			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
-			t := time.NewTimer(delay)
-			select {
-			case <-t.C:
-			case <-ctx.Done():
-				t.Stop()
+			if !n.Sleep(delay, ctx.Done()) {
 				return
 			}
 			continue

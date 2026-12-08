@@ -1,8 +1,13 @@
 package wgrun
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -10,7 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wgdevice"
 	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wglink"
+	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wgnet"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 	"github.com/warren-mesh/warren-mesh/sdk/go/store"
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
@@ -282,4 +291,121 @@ func TestReadInterfacesIsUsable(t *testing.T) {
 	}
 	// The pure selection takes them as they are.
 	_ = wglink.LocalCandidates(nil, true, ifs, 7782)
+}
+
+// The name of this node is the same in the advert and in the route list:
+// the first label of the host name, printable and short.
+func TestSelfNameIsTheSanitisedFirstLabel(t *testing.T) {
+	long := strings.Repeat("x", 100)
+	for host, want := range map[string]string{
+		"host-a.example":      "host-a",
+		"plain":               "plain",
+		"bad\x01name\x7f.lan": "badname",
+		long + ".lan":         strings.Repeat("x", wglink.MaxNameLen),
+		"":                    "",
+	} {
+		if got := selfName(host); got != want {
+			t.Errorf("selfName(%q) = %q, want %q", host, got, want)
+		}
+	}
+}
+
+// unitRunner is a runner over a real device that is not up and a state the
+// test sets, with the trace counted.
+func unitRunner(t *testing.T) (r *runner, st *wgdevice.State, trace *counter, peerKey string) {
+	t.Helper()
+	trace = &counter{}
+	d := Deps{Trace: trace.hit, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}.withDefaults()
+	var priv [32]byte
+	priv[0], priv[5], priv[31] = 8, 7, 64
+	self, _, err := wglink.NewSelf("abcdefghijklmnopqrstuvwxyz234567", "ed25519:self", priv[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := wgdevice.Open(self.Addr(), 1420, priv, 0, d.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(dev.Close)
+	st = &wgdevice.State{}
+	check := wglink.AddrCheck{Tunnel: self.Prefix, AllowLoopback: true}
+	r = &runner{d: d, cfg: wglink.Config{Keepalive: 25}, self: self, dev: dev, ctx: context.Background(),
+		mgr: wgdevice.NewManager(wgdevice.Config{Keepalive: 25, PendingPoll: time.Second, SteadyPoll: time.Second, QuietAfter: time.Hour,
+			FullRound: time.Hour, LeftGrace: time.Minute}),
+		res: wglink.NewResolver(d.Lookup, d.Clock.Now, check), check: check, alarm: NewAlarm(d.Clock),
+		client: &link.Client{}, state: func() (wgdevice.State, error) { return *st, nil }, once: Once{Every: time.Hour},
+		rep: Reporter{Every: time.Hour}, haveView: true}
+	r.nw = wgnet.New(dev.Net, nil)
+	t.Cleanup(r.alarm.Stop)
+	return r, st, trace, fmt.Sprintf("%064x", 2)
+}
+
+func unitAdvert(key, name string) []wglink.Advert {
+	return []wglink.Advert{{Node: "ed25519:other", Key: key, Name: name,
+		Candidates: []wglink.Candidate{{Addr: "127.0.0.1:9", Kind: wglink.KindConfig}}}}
+}
+
+// One pass of process sends at most one route update, whatever the poll and
+// the plan each found: a handshake that makes a route and a rename of that
+// peer in the same pass are one list.
+func TestOnePassSendsOneRouteUpdate(t *testing.T) {
+	r, st, trace, peerKey := unitRunner(t)
+	r.view.Ads = unitAdvert(peerKey, "one")
+	r.process(t0)
+	if n := trace.count("routes"); n != 0 {
+		t.Fatalf("%d route updates before any handshake", n)
+	}
+	*st = wgdevice.State{Peers: map[string]wgdevice.PeerInfo{peerKey: {Key: peerKey, Handshake: t0.Add(time.Second)}}}
+	r.view.Ads = unitAdvert(peerKey, "two")
+	r.process(t0.Add(time.Minute))
+	if n := trace.count("routes"); n != 1 {
+		t.Errorf("one pass sent %d route updates, want 1", n)
+	}
+	if rs := r.mgr.Routes(); len(rs) != 1 || rs[0].Name != "two" {
+		t.Errorf("routes %+v", rs)
+	}
+	r.process(t0.Add(2 * time.Minute))
+	if n := trace.count("routes"); n != 1 {
+		t.Errorf("a pass with no change sent an update (%d in all)", n)
+	}
+}
+
+// A peer that goes after its grace is taken out of the table and its open
+// channels are interrupted, by apply and at once.
+func TestApplyRemovalInterruptsTheChannelsOfTheGonePeer(t *testing.T) {
+	r, _, trace, peerKey := unitRunner(t)
+	r.view.Ads = unitAdvert(peerKey, "one")
+	r.process(t0)
+	if _, ok := r.nw.Peers.Addr(peerKey); !ok {
+		t.Fatal("the peer is not in the table")
+	}
+	a, b := net.Pipe()
+	defer b.Close()
+	oc := own.Wrap(a)
+	defer oc.Close()
+	r.nw.Chans.Add(peerKey, oc)
+	r.view.Ads = nil
+	r.process(t0.Add(time.Second)) // leaves the plan, stays for the grace
+	if isDone(oc) {
+		t.Fatal("the channel was interrupted inside the grace")
+	}
+	r.process(t0.Add(2 * time.Minute))
+	if !isDone(oc) {
+		t.Error("the removed peer's channel is still open")
+	}
+	if _, ok := r.nw.Peers.Addr(peerKey); ok {
+		t.Error("the removed peer is still in the table")
+	}
+	if trace.count("peer-removed") != 1 {
+		t.Errorf("peer-removed %d times", trace.count("peer-removed"))
+	}
+}
+
+func isDone(c *own.Conn) bool {
+	select {
+	case <-c.Done():
+		return true
+	default:
+		return false
+	}
 }
