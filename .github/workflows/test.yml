@@ -177,6 +177,8 @@ jobs:
       GOTOOLCHAIN: local
       # A skip off the release Go is an error here, not a green job that tested nothing.
       WARREN_REQUIRE_RELEASE_GO: "1"
+      # The same for the end-to-end test of the link: a skip is a failure.
+      WARREN_E2E_REQUIRE_WG: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -202,6 +204,8 @@ jobs:
           go run ./scripts/modules go test -race -timeout 30m -count="$count" -run 'TestPacketLossStream$|TestPairJoinAdvertHandshakeAndStream$' -- ./plugins/warren-link-wireguard-netstack/internal/wgrun/
       - name: the module's tests
         run: go run ./scripts/modules go test -race -count=1 -- ./plugins/warren-link-wireguard-netstack/...
+      - name: end to end, three real nodes on the WireGuard link
+        run: go run ./scripts/modules go test -count=1 -timeout 30m -- ./internal/e2e/wireguard/
 
   lint:
     runs-on: ubuntu-latest
