@@ -820,11 +820,12 @@ func (p *programs) program(ctx context.Context, c *Client, want Program, s *prog
 		env := Launch{Env: want.Spec.Env}.Environment()
 		for key := range env {
 			switch strings.ToUpper(key) {
-			case "WARREN_SUPERVISOR_SOCK", "WARREN_RESTORE", "WARREN_SEED", "WARREN_PROGRAM_DIR", "WARREN_INSTANCE":
+			case "WARREN_SUPERVISOR_SOCK", "WARREN_RESTORE", "WARREN_SEED", "WARREN_PROGRAM_DIR", "WARREN_PROGRAM_STATE_DIR", "WARREN_INSTANCE":
 				delete(env, key)
 			}
 		}
 		env["WARREN_PROGRAM_DIR"] = filepath.Join(p.cfg.Seed.RuntimeDir, "programs", want.Name)
+		env["WARREN_PROGRAM_STATE_DIR"] = ProgramStateDir(p.cfg.Seed.StateDir, want.Name)
 		env["WARREN_INSTANCE"] = id
 		dir := want.Spec.Workdir
 		if dir == "" {

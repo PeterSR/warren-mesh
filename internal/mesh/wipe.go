@@ -17,7 +17,7 @@ func (n *Node) Wipe() error {
 	return WipeState(n.cfg.StateDir)
 }
 
-// WipeState removes a mesh's key and store from its state directory.
+// WipeState removes a mesh's key, store and program state from its state directory.
 func WipeState(dir string) error {
 	ents, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -26,7 +26,7 @@ func WipeState(dir string) error {
 	for _, e := range ents {
 		name := e.Name()
 		if name == "node.key" || name == "journal.log" || name == "snapshots" || name == "store.lock" ||
-			name == "install.json" || name == "burrow" ||
+			name == "install.json" || name == "burrow" || name == "programs" ||
 			strings.HasPrefix(name, "warren.db") || strings.HasPrefix(name, "journal.log.") {
 			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
 				return err

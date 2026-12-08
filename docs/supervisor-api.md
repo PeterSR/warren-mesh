@@ -151,8 +151,10 @@ most 64 unaccepted ended instances per program; older ones are left to
 that sweep.
 
 The supervisor records the launch before starting a process and sets
-`WARREN_LAUNCH`, `WARREN_MESH`, `WARREN_PROGRAM_DIR` and
-`WARREN_INSTANCE`. It registers the instance and nonce so Warren can
+`WARREN_LAUNCH`, `WARREN_MESH`, `WARREN_PROGRAM_DIR`,
+`WARREN_PROGRAM_STATE_DIR` (`<state>/programs/<program>`, in the mesh's state
+directory, made by Warren and kept across reboots) and `WARREN_INSTANCE`. A
+Program's own `env` cannot set any of these. It registers the instance and nonce so Warren can
 create the instance directory before launch. The Service listens on the
 instance's `in.sock`. Service requests include `X-Warren-Instance`.
 Omitting it is allowed when only one instance is registered.

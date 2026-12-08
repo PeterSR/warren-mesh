@@ -1156,3 +1156,48 @@ func TestRefusedReportIsLoggedOncePerInterval(t *testing.T) {
 		t.Fatalf("logged %d times after the interval", n)
 	}
 }
+
+// A launch gets WARREN_PROGRAM_STATE_DIR from the seed's state directory, and
+// a value the Program's own env gives it is dropped, like the other names
+// Warren sets.
+func TestLaunchGetsProgramStateDir(t *testing.T) {
+	dir, err := os.MkdirTemp("", "supstate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	mux := http.NewServeMux()
+	mux.HandleFunc(Prefix+"instance", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]bool{"Ready": true})
+	})
+	ln, err := net.Listen("unix", filepath.Join(dir, "s.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	c := NewClient(filepath.Join(dir, "s.sock"))
+	defer c.Close()
+
+	seed := testSeed(t)
+	seed.StateDir = dir
+	seed.RuntimeDir = filepath.Join(dir, "r")
+	backend := &runningBackend{started: map[string]bool{}}
+	p, err := openPrograms(ProgramConfig{Seed: seed, Backend: backend, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := ProgramSpec{Env: map[string]string{"warren_program_state_dir": "/elsewhere"}}
+	desired := Desired{Programs: []Program{{Name: "app", Spec: spec, Digest: "sha256:" + strings.Repeat("a", 64), Binary: seed.Supervisor}}}
+	if _, err := p.reconcile(context.Background(), c, desired); err != nil {
+		t.Fatal(err)
+	}
+	env := p.states["app"].Processes["i1"].Launch.Env
+	if want := filepath.Join(dir, "programs", "app"); env["WARREN_PROGRAM_STATE_DIR"] != want {
+		t.Fatalf("WARREN_PROGRAM_STATE_DIR = %q, want %q", env["WARREN_PROGRAM_STATE_DIR"], want)
+	}
+	if _, lower := env["warren_program_state_dir"]; lower {
+		t.Fatal("the program's own spelling was kept")
+	}
+}

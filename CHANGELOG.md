@@ -29,6 +29,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `GET /v1/store/objects` and `/watch` accept `name=<exact object name>`, repeated up to 8 times, and `sdk/store.Filter` gains `Names` (a slice, so a `Filter` can no longer be compared with `==` or used as a map key), so a watcher is woken only for the objects it cares about ([store API](docs/store-api.md#read-and-watch)).
 
+- Every Program gets a persistent state directory, `WARREN_PROGRAM_STATE_DIR` (`<state>/programs/<program>`, mode 0700), made by Warren before the Program can start and checked on every full pass; a Program's own `env` cannot set it. It is removed only when this node commits a delete of the Program and every instance that ran with it has ended, never by a database rollback or a dropped stage, and it goes with the rest of the mesh's state on `warren leave` and `warren uninstall`. A supervisor that does not set the variable leaves the program without it ([service API](docs/service-api.md#the-state-directory)). `sdk/supervisor` gains `ProgramStateDir`.
+
 ### Changed
 
 - A node that has begun to leave keeps answering reads on `store.sock` (view, watch, `self`, derive, artifact download) to its programs until the wipe, and refuses every write. Before, every call was refused from that moment, so a link plugin that restarted during a leave could not rebuild its routes and the Leave stayed stranded ([store API](docs/store-api.md#while-the-node-is-leaving)).

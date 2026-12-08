@@ -198,6 +198,9 @@ func (d *Daemon) reconcile() error {
 	if err != nil {
 		return err
 	}
+	// Deleted Programs lose their state directory, on every pass and also
+	// when nothing else changed.
+	d.retireDeleted(gen)
 	objs, local, fp, err := d.current()
 	if err != nil {
 		return err
@@ -248,6 +251,11 @@ func (d *Daemon) reconcile() error {
 			continue
 		}
 		d.run.dirs[name] = true
+		if holdsState(p) {
+			if err := d.ensureStateDir(name); err != nil {
+				p.Problem = err.Error()
+			}
+		}
 	}
 	var errs []error
 	note := func(o object.Object, err error) {

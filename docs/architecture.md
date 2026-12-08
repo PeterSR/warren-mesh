@@ -94,9 +94,12 @@ directories it does not list that nothing registered: what ended while
 Warren was down. See
 [supervisor-api.md](supervisor-api.md#instance-states-and-who-removes-what).
 
-The supervisor gives every instance it starts two environment variables:
-`WARREN_PROGRAM_DIR` (`<runtime>/<mesh>/programs/<program>`) and
-`WARREN_INSTANCE` (`i<n>`). A program finds its sockets from these.
+The supervisor gives every instance it starts three environment variables:
+`WARREN_PROGRAM_DIR` (`<runtime>/<mesh>/programs/<program>`),
+`WARREN_PROGRAM_STATE_DIR` (`<state>/programs/<program>`, which survives
+reboots, see [service-api.md](service-api.md#the-state-directory)) and
+`WARREN_INSTANCE` (`i<n>`). A program finds its sockets from the first and
+the last.
 
 ### Names and path limits
 
@@ -820,7 +823,7 @@ too); the map is `scripts/layerlint/layers.txt`.
 | Layer | What goes here | May import |
 |---|---|---|
 | lib | Code that works unchanged in another project and names nothing of Warren: `sdk/go/lib/fsutil`, `own` (a network connection with one owner), `httpx` (serving on `own` connections), `h2c`, `hlc`, `semver`, `termsafe`, `upgrade` and `handover`. | lib |
-| framework | Mechanisms and engines with no Warren nouns (process observation, loops, change sources). Declared in the layers file; `sdk/go/internal/procobs` (process observation) is the first. | lib, framework |
+| framework | Mechanisms and engines with no Warren nouns (process observation, loops, change sources). Declared in the layers file; `sdk/go/internal/procobs` (process observation) is the first, then `internal/keyeddirs` (directories keyed by name, removed in two phases). | lib, framework |
 | vocabulary | Names Warren's nouns, holds no long-lived runtime state and opens no sockets: `object`, `grammar`, `nodekey`, `member`, `apierr`, `invite`, `burrowproof`, `seal`, `platform`, and the SDK's contract packages (`sdk/go`, `sdk/go/selector`, `sdk/go/version`, `sdk/go/store`, `sdk/go/fetch`, `sdk/go/link`, `sdk/go/admission`, `sdk/go/client`). | lib, framework, vocabulary |
 | engine | A Warren subsystem with state and I/O: `store`, `receive`, `peer`, `mesh`, `svc`, `artifact`, `bundle`, `preset`, `admission`, `linkapi`, `supapi`, `sdk/go/supervisor` and its `process` backend, `sdk/go/link/bootstrap`, `sdk/go/link/tcplink`. | everything below |
 | composition | `internal/daemon`: wires the engines together. | everything below |

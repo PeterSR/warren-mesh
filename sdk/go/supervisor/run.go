@@ -636,6 +636,12 @@ func LogPath(state, program, instance string) string {
 	return filepath.Join(state, "logs", program, instance+".log")
 }
 
+// ProgramStateDir is the persistent state directory of a Program in a mesh's
+// state directory: the value of WARREN_PROGRAM_STATE_DIR. Warren makes it.
+func ProgramStateDir(state, program string) string {
+	return filepath.Join(state, "programs", program)
+}
+
 func openLog(path string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err

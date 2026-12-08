@@ -110,6 +110,16 @@ type Daemon struct {
 	// instancesSwept is set once the first status report has removed the
 	// instance directories that a previous run left behind.
 	instancesSwept bool
+	// stateSwept is set once a status report has swept retired program
+	// state directories (instanceMu).
+	stateSwept bool
+
+	// stateMu serializes the program state directories (program_state.go):
+	// making and checking one, retiring one, and the sweep. delGen is the
+	// newest generation scanned for deleted Programs; it is in memory only.
+	// Lock order: instanceMu, then stateMu.
+	stateMu sync.Mutex
+	delGen  uint64
 
 	// secrets is the delivery state of Program secrets (secrets.go).
 	secrets secretBook
@@ -215,6 +225,11 @@ func Start(ctx context.Context, cfg Config) (*Daemon, error) {
 	ctx, stop := context.WithCancel(ctx)
 	d := &Daemon{cfg: cfg, log: cfg.Log, node: n, adm: hub, managed: m, ctx: ctx, stop: stop,
 		run: newRunning(), flushFailed: map[string]string{}, programs: map[string]program{}, pub: map[string]published{}}
+	if d.delGen, err = n.Store().LastGen(); err != nil {
+		stop()
+		_ = n.Close()
+		return nil, err
+	}
 	d.registerStatusOwners()
 	d.svc = svc.New(svc.Config{Node: n, RuntimeDir: cfg.RuntimeDir, Log: cfg.Log, ResolveListen: d.resolveListen, ChildCurrent: d.childCurrent, Secrets: secretSource{d}})
 	d.spawn(func() { d.svc.Run(ctx) })
