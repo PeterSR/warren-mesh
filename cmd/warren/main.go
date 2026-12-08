@@ -348,19 +348,14 @@ func main() {
 		usage(termErr())
 		os.Exit(2)
 	}
-	cmd, args := argv[0], argv[1:]
-	if cmd == "-h" || cmd == "--help" || cmd == "help" {
+	if argv[0] == "-h" || argv[0] == "--help" || argv[0] == "help" {
 		usage(termOut())
 		return
 	}
-	if cmd == "add-node" {
-		cmd = "burrow"
-	}
-	if cmd == "bundle" && len(args) > 0 && args[0] == "verify" {
-		cmd, args = "bundle verify", args[1:]
-	}
-	if (cmd == "clock" || cmd == "peers" || cmd == "rollout" || cmd == "db" || cmd == "preset" || cmd == "artifact" || cmd == "secret") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		cmd, args = cmd+" "+args[0], args[1:]
+	cmd, args, err := resolveCommand(argv)
+	if err != nil {
+		fmt.Fprintln(termErr(), "warren:", err)
+		os.Exit(2)
 	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	rt, st := defaults()
