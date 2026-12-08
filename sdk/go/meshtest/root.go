@@ -173,7 +173,8 @@ func createRoot(parent string) (string, error) {
 			continue
 		}
 		tmp := filepath.Join(root, ownerFile+".tmp")
-		if err := os.WriteFile(tmp, []byte(me.String()), 0o600); err == nil {
+		err := os.WriteFile(tmp, []byte(me.String()), 0o600)
+		if err == nil {
 			err = os.Rename(tmp, filepath.Join(root, ownerFile))
 		}
 		if err != nil {
