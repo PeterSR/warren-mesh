@@ -153,6 +153,13 @@ func (f *Fake) Close() {
 	}
 }
 
+// isClosed says whether Close has been called.
+func (f *Fake) isClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
+}
+
 // hijack answers 101 and returns the raw connection.
 func (f *Fake) hijack(w http.ResponseWriter, hdr map[string]string, proto string) (net.Conn, bool) {
 	hj, ok := w.(http.Hijacker)

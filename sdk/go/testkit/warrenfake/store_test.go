@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,7 +205,7 @@ func TestWatch(t *testing.T) {
 
 func TestPublishStatus(t *testing.T) {
 	f, c := newFake(t, warrenfake.StoreConfig{})
-	ch, err := c.PutStatus(ctx(t), "x.wireguard-netstack.endpoint", map[string]any{"state": "ready", "detail": "{}"})
+	ch, err := c.PutStatus(ctx(t), "x.example.endpoint", map[string]any{"state": "ready", "detail": "{}"})
 	if err != nil || ch.Kind != "Status" || ch.Outcome != "committed" {
 		t.Fatalf("put: %+v %v", ch, err)
 	}
@@ -217,7 +219,7 @@ func TestPublishStatus(t *testing.T) {
 	if _, err := c.PutStatus(ctx(t), "endpoint", map[string]any{"state": "ready"}); err == nil {
 		t.Error("a name outside x.<program>. was accepted")
 	}
-	_, err = c.PutStatus(ctx(t), "x.wireguard-netstack.endpoint", map[string]any{"detail": "no state"})
+	_, err = c.PutStatus(ctx(t), "x.example.endpoint", map[string]any{"detail": "no state"})
 	wantCode(t, err, 400, "bad-request")
 	puts := f.Puts()
 	if len(puts) != 4 || puts[0].Rejected || !puts[1].Rejected {
@@ -250,7 +252,7 @@ func TestDeriveAndSelf(t *testing.T) {
 
 	f.Refuse()
 	s, err := c.Self(ctx(t))
-	if err != nil || s.State != "active" || s.Program != "wireguard-netstack" || len(s.Mesh) != 32 {
+	if err != nil || s.State != "active" || s.Program != "example" || len(s.Mesh) != 32 {
 		t.Fatalf("self: %+v %v", s, err)
 	}
 	f.Refuse(warrenfake.OpSelf)
@@ -274,13 +276,13 @@ func TestLeavingRefusesWritesOnly(t *testing.T) {
 	if _, err := c.DeriveKey(ctx(t), "wireguard"); err != nil {
 		t.Fatalf("derive while leaving: %v", err)
 	}
-	_, err = c.PutStatus(ctx(t), "x.wireguard-netstack.endpoint", map[string]any{"state": "ready"})
+	_, err = c.PutStatus(ctx(t), "x.example.endpoint", map[string]any{"state": "ready"})
 	wantCode(t, err, 403, "refused")
 	if p := f.Puts(); len(p) != 1 || !p[0].Rejected {
 		t.Errorf("the refused PUT is recorded: %+v", p)
 	}
 	f.SetLeaving(false)
-	if _, err := c.PutStatus(ctx(t), "x.wireguard-netstack.endpoint", map[string]any{"state": "ready"}); err != nil {
+	if _, err := c.PutStatus(ctx(t), "x.example.endpoint", map[string]any{"state": "ready"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -344,5 +346,209 @@ func TestRefuseAllAndLift(t *testing.T) {
 	f.Refuse()
 	if _, err := c.Self(ctx(t)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// rawPut sends body to PUT /v1/store/objects on the fake's socket as it is,
+// and returns the status code.
+func rawPut(t *testing.T, f *warrenfake.Fake, body string) int {
+	t.Helper()
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(c context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(c, "unix", f.StorePath())
+	}}}
+	defer hc.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx(t), "PUT", "http://warren/v1/store/objects", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
+}
+
+func manifest(name, scope, body string) string {
+	sc := ""
+	if scope != "" {
+		sc = `,"scope":"` + scope + `"`
+	}
+	return `{"apiVersion":"warren/v1","kind":"Status","metadata":{"name":"` + name + `"` + sc + `},"body":` + body + `}`
+}
+
+func TestPutStatusNameGrammar(t *testing.T) {
+	f, _ := newFake(t, warrenfake.StoreConfig{})
+	uid := strings.Repeat("a", 32)
+	for _, c := range []struct {
+		name string
+		code int
+	}{
+		{"x.example.endpoint", 200},
+		{"x.example.a-b-1", 200},
+		{"x.example.endpoint." + uid, 200},
+		{"x.example.a.b.c", 400},                      // too many parts
+		{"x.example.Endpoint", 400},                   // upper case
+		{"x.example.end_point", 400},                  // underscore
+		{"x.example.", 400},                           // empty name
+		{"x.example." + strings.Repeat("a", 64), 400}, // name over 63
+		{"x.example.endpoint." + uid + "A", 400},      // bad uid
+		{"x.example.endpoint.short", 400},
+		{"x..endpoint", 400},
+		{"x.Example.endpoint", 400},
+		{"x.-ex.endpoint", 400},
+		{"x." + strings.Repeat("a", 25) + ".endpoint", 400}, // program over 24
+		{"endpoint", 400},
+		{"y.example.endpoint", 400},
+		{"x.other.endpoint", 403}, // a valid name in another program's namespace
+	} {
+		if got := rawPut(t, f, manifest(c.name, "", `{"state":"ready"}`)); got != c.code {
+			t.Errorf("%q: %d, want %d", c.name, got, c.code)
+		}
+	}
+}
+
+func TestPutStatusBodyLimits(t *testing.T) {
+	f, _ := newFake(t, warrenfake.StoreConfig{})
+	name := "x.example.endpoint"
+	digest := "sha256:" + strings.Repeat("0", 64)
+	rep := func(n int) string { return strings.Repeat("a", n) }
+	for _, c := range []struct {
+		what string
+		body string
+		code int
+	}{
+		{"state 64", `{"state":"` + rep(64) + `"}`, 200},
+		{"state 65", `{"state":"` + rep(65) + `"}`, 400},
+		{"no state", `{"detail":"x"}`, 400},
+		{"empty state", `{"state":""}`, 400},
+		{"detail 4096", `{"state":"s","detail":"` + rep(4096) + `"}`, 200},
+		{"detail 4097", `{"state":"s","detail":"` + rep(4097) + `"}`, 400},
+		{"since 64", `{"state":"s","since":"` + rep(64) + `"}`, 200},
+		{"since 65", `{"state":"s","since":"` + rep(65) + `"}`, 400},
+		{"subject digest", `{"state":"s","subject":"` + digest + `"}`, 200},
+		{"subject not a digest", `{"state":"s","subject":"sha256:abc"}`, 400},
+		{"subject upper case", `{"state":"s","subject":"sha256:` + strings.Repeat("A", 64) + `"}`, 400},
+		{"body not an object", `"ready"`, 400},
+		{"unknown fields are fine", `{"state":"s","extra":[1,2]}`, 200},
+	} {
+		if got := rawPut(t, f, manifest(name, "", c.body)); got != c.code {
+			t.Errorf("%s: %d, want %d", c.what, got, c.code)
+		}
+	}
+	// A missing body, a wrong kind and a wrong apiVersion are 400.
+	for _, m := range []string{
+		`{"apiVersion":"warren/v1","kind":"Status","metadata":{"name":"` + name + `"}}`,
+		`{"apiVersion":"warren/v1","kind":"Node","metadata":{"name":"` + name + `"},"body":{"state":"s"}}`,
+		`{"apiVersion":"warren/v2","kind":"Status","metadata":{"name":"` + name + `"},"body":{"state":"s"}}`,
+		`not json`,
+	} {
+		if got := rawPut(t, f, m); got != 400 {
+			t.Errorf("%.40s: %d, want 400", m, got)
+		}
+	}
+	// The request body is at most 256 KiB: 413 above it, as Warren answers.
+	big := manifest(name, "", `{"state":"s","pad":"`+rep(warrenfake.MaxPayload)+`"}`)
+	if got := rawPut(t, f, big); got != 413 {
+		t.Errorf("a body over %d bytes: %d, want 413", warrenfake.MaxPayload, got)
+	}
+}
+
+func TestPutStatusScopeAndStoredBody(t *testing.T) {
+	f, c := newFake(t, warrenfake.StoreConfig{})
+	name := "x.example.endpoint"
+	if got := rawPut(t, f, manifest(name, "ed25519:someone-else", `{"state":"s"}`)); got != 403 {
+		t.Errorf("a foreign scope: %d, want 403", got)
+	}
+	if puts := f.Puts(); len(puts) != 1 || !puts[0].Rejected {
+		t.Errorf("the refused PUT is recorded: %+v", puts)
+	}
+	// This node's own key as scope is accepted, and so is none.
+	if got := rawPut(t, f, manifest(name, f.StoreNode(), `{"state":"s"}`)); got != 200 {
+		t.Errorf("own scope: %d", got)
+	}
+	// The body is kept as sent: key order and numbers (1e400 and 12345678901234567890 do not
+	// survive a pass through float64), compacted.
+	sent := `{"state":"s", "zeta":1,  "alpha":12345678901234567890}`
+	if got := rawPut(t, f, manifest(name, "", sent)); got != 200 {
+		t.Fatalf("put: %d", got)
+	}
+	v, err := c.Objects(ctx(t), store.Filter{Kind: "Status", Scope: f.StoreNode()}, "")
+	if err != nil || len(v.Objects) != 1 {
+		t.Fatalf("view: %+v %v", v, err)
+	}
+	var o struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+		Body json.RawMessage `json:"body"`
+	}
+	raw, _ := json.Marshal(v.Objects[0].Object)
+	if err := json.Unmarshal(raw, &o); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"state":"s","zeta":1,"alpha":12345678901234567890}`; string(o.Body) != want {
+		t.Errorf("stored body %s, want %s", o.Body, want)
+	}
+	if o.Metadata.Annotations["warren/by"] != "local:example" {
+		t.Errorf("annotations %v", o.Metadata.Annotations)
+	}
+}
+
+func TestListParsesBeforeRefusing(t *testing.T) {
+	f, c := newFake(t, warrenfake.StoreConfig{})
+	f.Refuse(warrenfake.OpObjects)
+	_, err := c.Objects(ctx(t), store.Filter{}, strings.Repeat("v", 65))
+	wantCode(t, err, 400, "bad-request")
+	_, err = c.Objects(ctx(t), store.Filter{}, "")
+	wantCode(t, err, 403, "refused")
+}
+
+func TestCursorOverLimit(t *testing.T) {
+	_, c := newFake(t, warrenfake.StoreConfig{})
+	if _, err := c.Objects(ctx(t), store.Filter{}, strings.Repeat("v", 64)); err != nil {
+		t.Errorf("a 64-byte cursor: %v", err)
+	}
+	_, err := c.Objects(ctx(t), store.Filter{}, strings.Repeat("v", 65))
+	wantCode(t, err, 400, "bad-request")
+}
+
+// TestRestartKeepsTheSocket is the regression of the late-Serve unlink: after
+// every restart store.sock is there, not only most of the time.
+func TestRestartKeepsTheSocket(t *testing.T) {
+	f, _ := newFake(t, warrenfake.StoreConfig{})
+	for i := 0; i < 300; i++ {
+		if err := f.RestartStore(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(f.StorePath()); err != nil {
+			t.Fatalf("restart %d: %v", i, err)
+		}
+		if i%7 == 0 {
+			runtime.Gosched() // let a Serve goroutine start now and then
+		}
+	}
+}
+
+func TestStoreAfterClose(t *testing.T) {
+	dir, err := os.MkdirTemp("", "wf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	f, err := warrenfake.NewWith(dir, warrenfake.StoreConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if err := f.RestartStore(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WithholdStore(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.StorePath()); err == nil {
+		t.Error("a closed fake serves store.sock again")
 	}
 }

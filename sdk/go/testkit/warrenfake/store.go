@@ -1,13 +1,13 @@
 package warrenfake
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -20,6 +20,86 @@ import (
 	"time"
 )
 
+// Limits of a Status PUT, the same as Warren's (internal/object, which this
+// package cannot import; a test in the root module holds them together).
+const (
+	MaxPayload        = 256 << 10 // the request body
+	MaxStatusName     = 128
+	MaxNodeScopedName = 24 // the program in x.<program>.<name>
+	MaxStatusState    = 64
+	MaxStatusSince    = 64
+	MaxStatusDetail   = 4096
+)
+
+var (
+	statusNamePart = regexp.MustCompile(`^[a-z0-9-]{1,63}$`)
+	base32ID       = regexp.MustCompile(`^[a-z2-7]{32}$`)
+	digestRE       = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+)
+
+// ParseStatusName checks a name against Warren's Status grammar for a
+// program's own: x.<program>.<name>[.<uid>], where <program> is a DNS label of
+// at most 24 bytes, <name> is 1 to 63 of a-z, 0-9 and hyphen (no dots), and
+// <uid>, if present, is 32 base32 characters. It returns the program. Warren's
+// reserved prefixes (node, distribution, ...) are valid names there and
+// refused to a program; here any prefix but x is an error.
+func ParseStatusName(n string) (program string, err error) {
+	if n == "" || len(n) > MaxStatusName {
+		return "", fmt.Errorf("status name length %d", len(n))
+	}
+	parts := strings.Split(n, ".")
+	if parts[0] != "x" || len(parts) < 3 || len(parts) > 4 {
+		return "", fmt.Errorf("status name %q", n)
+	}
+	program = parts[1]
+	if !dnsLabel(program) || len(program) > MaxNodeScopedName {
+		return "", fmt.Errorf("status program %q", program)
+	}
+	if !statusNamePart.MatchString(parts[2]) {
+		return "", fmt.Errorf("status name part %q", parts[2])
+	}
+	if len(parts) == 4 && !base32ID.MatchString(parts[3]) {
+		return "", fmt.Errorf("status uid %q", parts[3])
+	}
+	return program, nil
+}
+
+func dnsLabel(s string) bool {
+	if s == "" || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// checkStatusBody is Warren's check of a Status body: a state of 1 to 64
+// bytes, a detail of at most 4096, a since of at most 64 and a subject that
+// is a full object digest.
+func checkStatusBody(body json.RawMessage) error {
+	var b struct {
+		State   string `json:"state"`
+		Detail  string `json:"detail"`
+		Since   string `json:"since"`
+		Subject string `json:"subject"`
+	}
+	if err := json.Unmarshal(body, &b); err != nil {
+		return err
+	}
+	switch {
+	case b.State == "" || len(b.State) > MaxStatusState:
+		return errors.New("status state")
+	case len(b.Detail) > MaxStatusDetail || len(b.Since) > MaxStatusSince:
+		return errors.New("status detail or since too long")
+	case b.Subject != "" && !digestRE.MatchString(b.Subject):
+		return errors.New("status subject")
+	}
+	return nil
+}
+
 // Operations of store.sock, for Refuse.
 const (
 	OpObjects = "objects" // GET /v1/store/objects
@@ -31,10 +111,18 @@ const (
 
 // StoreConfig is what the fake's store.sock says about the program behind it.
 // A zero field takes its default.
+//
+// Where the fake is looser than Warren: a kind in a filter is checked by shape,
+// not against Warren's list (a misspelt kind is an empty view here and 400
+// there); a PUT is not checked for a duplicate or the quota; the stored object
+// lacks the created time Warren adds; derive has no switch for 503
+// not-available. The fake keeps a PUT's body as sent (compacted), as Warren
+// does, so a plugin that compares what it published should still compare
+// parsed values.
 type StoreConfig struct {
 	Mesh    string // the 32-character mesh id; default "abcdefghijklmnopqrstuvwxyz234567"
 	Node    string // this node's key; default "ed25519:AAAA"
-	Program string // the program behind the socket; default "wireguard-netstack"
+	Program string // the program behind the socket; default "example"
 	// ReadKinds are the kinds the role may read; default just Status.
 	ReadKinds []string
 	// WatchWait is how long a watch with nothing new is held; default 25 s,
@@ -104,7 +192,7 @@ func newStore(cfg StoreConfig) *store {
 		cfg.Node = "ed25519:AAAA"
 	}
 	if cfg.Program == "" {
-		cfg.Program = "wireguard-netstack"
+		cfg.Program = "example"
 	}
 	if len(cfg.ReadKinds) == 0 {
 		cfg.ReadKinds = []string{"Status"}
@@ -130,7 +218,7 @@ func (f *Fake) serveStore() error {
 	s := f.st
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.withheld || s.ln != nil {
+	if s.withheld || s.ln != nil || f.isClosed() {
 		return nil
 	}
 	p := filepath.Join(f.dir, "store.sock")
@@ -415,16 +503,18 @@ func (f *Fake) storeHandler() http.Handler {
 	mux := storeMux{http.NewServeMux()}
 	list := func(op string, wait bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			// As Warren does, the filter is parsed (400) before the role is
+			// looked at (403).
+			flt, bad := parseFilter(r.URL.Query())
+			if bad != "" {
+				storeError(w, 400, "bad-request")
+				return
+			}
 			s.mu.Lock()
 			refused := s.refusedNow(op, false)
 			s.mu.Unlock()
 			if refused {
 				storeError(w, 403, "refused")
-				return
-			}
-			flt, bad := parseFilter(r.URL.Query())
-			if bad != "" {
-				storeError(w, 400, "bad-request")
 				return
 			}
 			var deadline <-chan time.Time
@@ -531,8 +621,13 @@ func (f *Fake) storeHandler() http.Handler {
 
 func (f *Fake) putStatus(w http.ResponseWriter, r *http.Request) {
 	s := f.st
-	raw := new(bytes.Buffer)
-	if _, err := raw.ReadFrom(http.MaxBytesReader(w, r.Body, 1<<20)); err != nil {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxPayload))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			storeError(w, 413, "too-large")
+			return
+		}
 		storeError(w, 400, "bad-request")
 		return
 	}
@@ -545,48 +640,54 @@ func (f *Fake) putStatus(w http.ResponseWriter, r *http.Request) {
 		} `json:"metadata"`
 		Body json.RawMessage `json:"body"`
 	}
-	put := Put{Manifest: slices.Clone(raw.Bytes())}
-	record := func(refused bool) {
-		put.Name, put.Body, put.Rejected = m.Metadata.Name, m.Body, refused
+	put := Put{Manifest: slices.Clone(raw)}
+	// answer records the PUT and answers with an error.
+	answer := func(code int, e string) {
+		s.mu.Lock()
+		put.Name, put.Body, put.Rejected = m.Metadata.Name, m.Body, true
 		s.puts = append(s.puts, put)
+		s.mu.Unlock()
+		storeError(w, code, e)
+	}
+	// As Warren does, the manifest is checked first (400), then the role, the
+	// scope and the program's namespace (403), then the body (400).
+	if json.Unmarshal(raw, &m) != nil || m.APIVersion != "warren/v1" || m.Kind != "Status" || len(m.Body) == 0 {
+		answer(400, "bad-request")
+		return
+	}
+	program, err := ParseStatusName(m.Metadata.Name)
+	if err != nil {
+		answer(400, "bad-request")
+		return
+	}
+	if m.Metadata.Scope == "" {
+		m.Metadata.Scope = s.cfg.Node
 	}
 	s.mu.Lock()
-	if s.refusedNow(OpPut, true) {
-		_ = json.Unmarshal(raw.Bytes(), &m)
-		record(true)
-		s.mu.Unlock()
-		storeError(w, 403, "refused")
-		return
-	}
+	refused := s.refusedNow(OpPut, true)
 	s.mu.Unlock()
-	var state struct {
-		State string `json:"state"`
-	}
-	if json.Unmarshal(raw.Bytes(), &m) != nil || m.APIVersion != "warren/v1" || m.Kind != "Status" || m.Metadata.Name == "" || len(m.Metadata.Name) > 128 ||
-		json.Unmarshal(m.Body, &state) != nil || state.State == "" {
-		s.mu.Lock()
-		record(true)
-		s.mu.Unlock()
-		storeError(w, 400, "bad-request")
+	if refused || m.Metadata.Scope != s.cfg.Node || program != s.cfg.Program {
+		answer(403, "refused")
 		return
 	}
-	prefix := "x." + s.cfg.Program + "."
-	if !strings.HasPrefix(m.Metadata.Name, prefix) || len(m.Metadata.Name) == len(prefix) || (m.Metadata.Scope != "" && m.Metadata.Scope != s.cfg.Node) {
-		s.mu.Lock()
-		record(true)
-		s.mu.Unlock()
-		storeError(w, 403, "refused")
+	if checkStatusBody(m.Body) != nil {
+		answer(400, "bad-request")
 		return
 	}
 	// Warren signs it: the object in the view has this node's key as scope
-	// and signer.
-	var obj map[string]any
-	_ = json.Unmarshal(raw.Bytes(), &obj)
-	md, _ := obj["metadata"].(map[string]any)
-	md["scope"] = s.cfg.Node
-	signed, _ := json.Marshal(obj)
+	// and signer, and the annotation that says which program made it. The body
+	// is kept as sent (compacted, its keys in the sender's order).
+	signed, err := json.Marshal(storedStatus{
+		APIVersion: m.APIVersion, Kind: m.Kind, Body: m.Body,
+		Metadata: storedMeta{Name: m.Metadata.Name, Scope: s.cfg.Node, Annotations: map[string]string{"warren/by": "local:" + s.cfg.Program}},
+	})
+	if err != nil {
+		answer(400, "bad-request")
+		return
+	}
 	s.mu.Lock()
-	record(false)
+	put.Name, put.Body = m.Metadata.Name, m.Body
+	s.puts = append(s.puts, put)
 	s.mu.Unlock()
 	digest, err := f.addRaw(s.cfg.Node, signed)
 	if err != nil {
@@ -594,6 +695,19 @@ func (f *Fake) putStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"kind": "Status", "name": m.Metadata.Name, "outcome": "committed", "digest": digest})
+}
+
+type storedMeta struct {
+	Name        string            `json:"name"`
+	Scope       string            `json:"scope"`
+	Annotations map[string]string `json:"annotations"`
+}
+
+type storedStatus struct {
+	APIVersion string          `json:"apiVersion"`
+	Kind       string          `json:"kind"`
+	Metadata   storedMeta      `json:"metadata"`
+	Body       json.RawMessage `json:"body"`
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
