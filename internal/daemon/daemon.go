@@ -25,8 +25,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/supapi"
 	"github.com/warren-mesh/warren-mesh/internal/svc"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
-	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
@@ -320,10 +320,7 @@ func (d *Daemon) spawn(f func()) bool {
 	if !d.enter() {
 		return false
 	}
-	go func() {
-		defer d.wg.Done()
-		f()
-	}()
+	joined.Go(&d.wg, f)
 	return true
 }
 
@@ -340,18 +337,15 @@ func (d *Daemon) enter() bool {
 }
 
 // tracked counts each request of h as work Close waits for. Its context
-// ends when the server closes the connection, which Close does first.
+// ends when the server closes the connection, which Close does first. The
+// inflight count drops before the request's wg.Done, which joined.Handler
+// calls once the counting handler has returned.
 func (d *Daemon) tracked(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !d.enter() {
-			upgrade.WriteError(w, http.StatusServiceUnavailable, "not-available", "shutting down")
-			return
-		}
-		defer d.wg.Done()
+	return joined.Handler(&d.wg, d.enter, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.inflight.Add(1)
-		defer d.inflight.Add(-1) // before wg.Done
+		defer d.inflight.Add(-1)
 		h.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // Done is closed when the daemon has ended (its context, or a leave).

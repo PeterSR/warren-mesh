@@ -39,7 +39,11 @@ func goroutineStacks() map[string]string {
 }
 
 // leakedAfter is the goroutines started since before that still run in the
-// daemon, mesh or peer code.
+// daemon, mesh, peer or httpx code. It is exact: a goroutine the daemon
+// counts ends inside internal/joined, whose frames are not scanned, so a
+// frame of these packages on a goroutine after Close is work, not a goroutine
+// unwinding past its Done. The goroutines the test started itself are not the
+// daemon's.
 func leakedAfter(before map[string]string) []string {
 	var out []string
 	for id, block := range goroutineStacks() {
@@ -48,15 +52,6 @@ func leakedAfter(before map[string]string) []string {
 		}
 		frames, creator, _ := strings.Cut(block, "created by")
 		if strings.Contains(creator, "_test.go") {
-			continue // the test's own goroutines (still unwinding after their Done) are not the daemon's
-		}
-		if strings.Contains(frames, "(*Daemon).tracked.func1") {
-			// A request goroutine is the server's, not the daemon's: the
-			// daemon's part of it is the tracked closure, and a handler
-			// still running is caught by the inflight check, which does not
-			// depend on when this snapshot lands. What is left of such a
-			// goroutine after Close is only it unwinding past its Done.
-			// Anything a handler started has its own stack and is checked.
 			continue
 		}
 		for _, pkg := range []string{"internal/daemon.", "internal/mesh.", "internal/peer.", "sdk/go/lib/httpx."} {

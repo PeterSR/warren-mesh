@@ -16,8 +16,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/h2c"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
-	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 // Link is the dialing part of the link contract.
@@ -104,10 +104,7 @@ func (n *Node) spawn(f func()) bool {
 		return false
 	}
 	n.spawned.Add(1)
-	go func() {
-		defer n.wg.Done()
-		f()
-	}()
+	joined.Go(&n.wg, f)
 	return true
 }
 
@@ -125,14 +122,7 @@ func (n *Node) enter() bool {
 
 // counted makes each request of h count as work Wait joins.
 func (n *Node) counted(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !n.enter() {
-			upgrade.WriteError(w, http.StatusServiceUnavailable, "not-available", "shutting down")
-			return
-		}
-		defer n.wg.Done()
-		h.ServeHTTP(w, r)
-	})
+	return joined.Handler(&n.wg, n.enter, h)
 }
 
 // Wait refuses new session work and returns once every goroutine the node
@@ -389,14 +379,13 @@ func (s *Session) setClient(c *own.Conn) *http.Client {
 	// the session ends with its context then, and refusing here must not
 	// call Close, which locks the node mutex this caller holds.
 	if s.node.enter() {
-		go func() {
-			defer s.node.wg.Done()
+		joined.Go(&s.node.wg, func() {
 			select {
 			case <-gone:
 				s.Close()
 			case <-s.ctx.Done():
 			}
-		}()
+		})
 	}
 	return client
 }
@@ -426,14 +415,11 @@ func (n *Node) session(ctx context.Context, key string, inbound bool, c *own.Con
 		opened: n.engine.Elapsed()}
 	n.sessions[id] = s
 	n.noteSession(key, 1)
-	context.AfterFunc(ctx, func() { // own:ok the session closes itself with its Close, the owning type
-		defer n.wg.Done()
+	joined.Go(&n.wg, func() {
+		<-ctx.Done()
 		s.Close()
 	})
-	go func() {
-		defer n.wg.Done()
-		s.watch()
-	}()
+	joined.Go(&n.wg, s.watch)
 	return s, nil
 }
 

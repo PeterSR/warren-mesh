@@ -13,6 +13,7 @@ sdk/go/lib/fsutil lib
 sdk/go/lib/h2c lib
 sdk/go/lib/handover lib
 sdk/go/lib/httpx lib
+sdk/go/lib/joined lib
 sdk/go/lib/own lib
 sdk/go/lib/semver lib
 sdk/go/lib/upgrade lib
