@@ -23,6 +23,17 @@ const termsafeAnnotation = "termsafe:ok"
 // an API response.
 const outputLayerFile = "render.go"
 
+// The outputlayer rule is a guardrail on the shape of the output, not a proof
+// of its safety, and it is syntactic (the lint loads no type information). It
+// sees renderJSON, toYAML, json.MarshalIndent and yaml.Marshal called by name,
+// and a `do`, `call` or `open` selector on a bare identifier, called or taken
+// as a value. It does not see a method expression ((*client).do), a nested
+// receiver (h.ctl.do), a call on a call result or an index (getc().call),
+// json.Marshal followed by a print, json or yaml encoders, or a function value
+// of renderJSON or toYAML. Terminal safety does not rest on it: everything the
+// CLI writes goes through termOut, termErr, outf and outln, which clean what
+// they write, and the termsafe rule keeps the direct prints out.
+//
 // outputAnnotation allows a command in cmd/warren to call the control API
 // itself (client.do or client.call) rather than through client.show; a reason
 // must follow: it says that the command shows none of the answer, or shows it

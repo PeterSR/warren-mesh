@@ -28,3 +28,17 @@ metadata:
     name: staged
 spec:
     path: /x
+---
+apiVersion: warren/v1
+kind: Program
+metadata:
+    name: bignums
+spec:
+    config:
+        count: 1000000
+        exp: 1e3
+        huge: 12345678901234567890
+        id: 9007199254740993
+        limit: 268435456
+        ratio: 1.5
+    path: /bin/big

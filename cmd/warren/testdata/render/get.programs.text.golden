@@ -1,3 +1,4 @@
-NAME    NODE     GENERATION   AGE   PATH                          ENABLED
-bench   laptop   7            2d    /usr/local/bin/warren-bench   yes
-web     agent    <none>       3h    /usr/bin/web                  yes
+NAME      NODE     GENERATION   AGE   PATH                          ENABLED
+bench     laptop   7            2d    /usr/local/bin/warren-bench   yes
+web       agent    <none>       3h    /usr/bin/web                  yes
+bignums   laptop   9            2d    /bin/big                      yes

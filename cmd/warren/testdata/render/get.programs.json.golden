@@ -43,6 +43,34 @@
       "request": true,
       "seq": 3,
       "signer": "ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI"
+    },
+    {
+      "digest": "sha256:0123456789abcdef0123456789abcdef",
+      "generation": 9,
+      "local": true,
+      "object": {
+        "apiVersion": "warren/v1",
+        "kind": "Program",
+        "metadata": {
+          "created": "01796558400000000000/00000",
+          "name": "bignums",
+          "scope": "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM",
+          "uid": "u-big"
+        },
+        "spec": {
+          "config": {
+            "count": 1000000,
+            "exp": 1e3,
+            "huge": 12345678901234567890,
+            "id": 9007199254740993,
+            "limit": 268435456,
+            "ratio": 1.5
+          },
+          "path": "/bin/big"
+        }
+      },
+      "seq": 9,
+      "signer": "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM"
     }
   ]
 }

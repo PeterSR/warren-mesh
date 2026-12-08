@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,7 +52,7 @@ func shortKey(key string) string {
 	return k
 }
 
-var statusView = outView{text: textOf(func(d *doc, s daemon.Status) {
+var statusView = outView{tables: true, text: textOf(func(d *doc, s daemon.Status) {
 	d.kv("NODE", s.Node)
 	d.wideKV("KEY", s.Key)
 	d.kv("MESH", s.Mesh)
@@ -168,6 +167,7 @@ type membersResponse struct {
 }
 
 var membersView = outView{
+	tables: true,
 	text: textOf(func(d *doc, r membersResponse) {
 		var rows [][]string
 		for _, m := range r.Members {
@@ -197,6 +197,7 @@ type peersResponse struct {
 }
 
 var peersView = outView{
+	tables: true,
 	text: textOf(func(d *doc, r peersResponse) {
 		d.table(peerCols(true), peerRows(r.Peers))
 	}),
@@ -249,6 +250,7 @@ func objectNames(r objectsResponse) []string {
 // common columns and a KIND.
 func getView(a viewArgs) outView {
 	return outView{
+		tables: true,
 		text: textOf(func(d *doc, r objectsResponse) {
 			var members map[string]string
 			if a.nodes != nil && len(r.Objects) > 0 {
@@ -314,7 +316,7 @@ func getView(a viewArgs) outView {
 				}
 				row = append(row, heads[i].Metadata.Name, node, gen, objAge)
 				var obj any
-				_ = json.Unmarshal(o.Object, &obj)
+				obj, _ = decodeJSON(o.Object)
 				for _, c := range own {
 					row = append(row, columnValue(obj, c))
 				}
@@ -325,10 +327,9 @@ func getView(a viewArgs) outView {
 		}),
 		name: namesOf(objectNames),
 		modes: map[string]func(io.Writer, []byte) error{
-			// yaml and manifest are one document per object, as apply -f
-			// takes them back.
-			modeYAML:     func(w io.Writer, raw []byte) error { return objectDocs(w, raw, false) },
-			modeManifest: func(w io.Writer, raw []byte) error { return objectDocs(w, raw, true) },
+			// manifest is one document per object, as apply -f takes them
+			// back; -o yaml is the whole answer, as -o json is.
+			modeManifest: func(w io.Writer, raw []byte) error { return manifestDocs(w, raw) },
 		},
 	}
 }
@@ -396,8 +397,8 @@ func columnText(obj any, c object.PrinterColumn) string {
 			return x
 		case bool:
 			return yesNo(x)
-		case float64:
-			return strconv.FormatFloat(x, 'f', -1, 64)
+		case json.Number:
+			return string(x)
 		}
 	}
 	return ""
@@ -505,6 +506,15 @@ type changeResult struct {
 	Generation uint64 `json:"generation"`
 	Guard      string `json:"guard"`
 }
+
+// tookEffect is true for a change that was made: committed (and not rolled
+// back by its guard) or staged.
+func (c changeResult) tookEffect() bool {
+	return (c.Outcome == "committed" || c.Outcome == "staged") && c.Guard != "rolled-back"
+}
+
+// failed is true for a change that was not made and is not simply already so.
+func (c changeResult) failed() bool { return !c.tookEffect() && c.Outcome != "unchanged" }
 
 // outcomeTail words what is not the plain success of a one-object change.
 func outcomeTail(c changeResult) string {
@@ -632,10 +642,14 @@ var changesView = outView{
 			d.line(line)
 		}
 	}),
+	// -o name lists the objects that took effect, so a list of names is not
+	// read as success for an object that was refused.
 	name: namesOf(func(r changesResponse) []string {
 		var out []string
 		for _, c := range r.Changes {
-			out = append(out, object.KindWord(c.Kind)+"/"+c.Name)
+			if c.tookEffect() {
+				out = append(out, object.KindWord(c.Kind)+"/"+c.Name)
+			}
 		}
 		return out
 	}),
@@ -651,7 +665,7 @@ type revealResponse struct {
 	Binary map[string][]byte `json:"binary"`
 }
 
-var revealView = outView{text: textOf(func(d *doc, r revealResponse) {
+var revealView = outView{tables: true, text: textOf(func(d *doc, r revealResponse) {
 	d.kv("NAME", r.Name)
 	d.kv("FROM", r.From)
 	d.kv("EPOCH", r.Epoch)
@@ -669,11 +683,11 @@ var revealView = outView{text: textOf(func(d *doc, r revealResponse) {
 			// A value the table would change (lines joined, spaces trimmed,
 			// something dropped) is not shown as if it were the value.
 			if cell(v) != v {
-				v = fmt.Sprintf("<text, %d bytes, %s>", len(v), plural(strings.Count(v, "\n")+1, "line"))
+				v = placeholder(fmt.Sprintf("<text, %d bytes, %s>", len(v), plural(strings.Count(v, "\n")+1, "line")))
 			}
 			rows = append(rows, []string{k, v})
 		} else {
-			rows = append(rows, []string{k, fmt.Sprintf("<binary, %d bytes>", len(r.Binary[k]))})
+			rows = append(rows, []string{k, placeholder(fmt.Sprintf("<binary, %d bytes>", len(r.Binary[k])))})
 		}
 	}
 	if len(rows) > 0 {

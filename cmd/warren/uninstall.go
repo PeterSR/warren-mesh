@@ -35,7 +35,7 @@ func admitUninstall(ctl *client, stateDir string, force bool) func(context.Conte
 		var status daemon.Status
 		sctx, cancel := context.WithTimeout(ctx, statusTimeout)
 		defer cancel()
-		if err := ctl.call(sctx, http.MethodGet, "/v1/control/status", nil, &status); err != nil { // output:ok reads the answer for its own logic and prints none of it
+		if err := ctl.call(sctx, http.MethodGet, "/v1/control/status", nil, &status); err != nil { // output:ok shows it only in an error, which die cleans
 			if resumed {
 				return nil
 			}

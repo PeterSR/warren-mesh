@@ -456,11 +456,18 @@ func main() {
 		headersGiven = headersGiven || f.Name == "no-headers"
 	})
 	if mkView, ok := views[cmd]; ok {
-		if err := mkView(viewArgs{pos: pos}).check(cmd, *outMode); err != nil {
+		view := mkView(viewArgs{pos: pos})
+		if err := view.check(cmd, *outMode); err != nil {
 			die(err)
 		}
-		if cmd == "secret reveal" && len(pos) == 2 && outGiven {
-			die(errors.New("secret reveal with a value name writes the value raw: -o does not apply"))
+		if err := view.checkHeaders(cmd, *outMode, *noHeaders); err != nil {
+			die(err)
+		}
+		if cmd == "secret reveal" && len(pos) == 2 && (outGiven || headersGiven) {
+			die(errors.New("secret reveal with a value name writes the value raw: -o and --no-headers do not apply"))
+		}
+		if cmd == "invite" && *output != "" && (outGiven || headersGiven) {
+			die(errors.New("invite --out writes the code to a file: -o and --no-headers do not apply"))
 		}
 	} else if outGiven || headersGiven {
 		die(fmt.Errorf("-o and --no-headers are not available for %s", cmd))

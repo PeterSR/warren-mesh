@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +60,8 @@ type outView struct {
 	text func(d *doc, raw []byte) error
 	// name lists one kind/name per line; nil when the command has none.
 	name func(raw []byte) ([]string, error)
+	// tables says the text has tables, which --no-headers applies to.
+	tables bool
 	// modes adds modes (manifest) or replaces the generic yaml of a
 	// command that shows it another way.
 	modes map[string]func(w io.Writer, raw []byte) error
@@ -90,6 +94,15 @@ func (v outView) check(cmd, mode string) error {
 	return fmt.Errorf("-o %s is not available for %s (use %s)", mode, cmd, strings.Join(v.allowed(), ", "))
 }
 
+// checkHeaders refuses --no-headers where nothing would use it: a mode with no
+// tables, or a command with none.
+func (v outView) checkHeaders(cmd, mode string, noHeaders bool) error {
+	if noHeaders && (!v.tables || (mode != modeText && mode != modeWide)) {
+		return fmt.Errorf("--no-headers applies to the tables of text and wide output, which %s -o %s has none of", cmd, mode)
+	}
+	return nil
+}
+
 // write shows raw, the response, in the asked mode. What it writes is clean
 // whatever the response held.
 func (v outView) write(w io.Writer, o outputOpts, raw []byte) error {
@@ -106,14 +119,14 @@ func (v outView) write(w io.Writer, o outputOpts, raw []byte) error {
 		_, err := io.WriteString(w, termsafe.Clean(d.buf.String()))
 		return err
 	case modeJSON:
-		var x any
-		if err := json.Unmarshal(raw, &x); err != nil {
+		x, err := decodeJSON(raw)
+		if err != nil {
 			return err
 		}
 		if x == nil {
 			return nil
 		}
-		_, err := io.WriteString(w, renderJSON(x)+"\n")
+		_, err = io.WriteString(w, renderJSON(x)+"\n")
 		return err
 	case modeYAML:
 		y, err := toYAML(raw)
@@ -180,12 +193,39 @@ type col struct {
 
 // cell makes a value one clean line, or <none>.
 func cell(s string) string {
+	if rest, ok := strings.CutPrefix(s, placeholderTag); ok {
+		return rest // a placeholder of the layer or a view, see placeholder
+	}
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' ' // a no break or ideographic space is a space, not nothing
+		}
+		return r
+	}, s)
 	s = strings.Join(strings.Fields(strings.Map(blankToSpace, termsafe.Line(s))), " ")
-	if s == "" {
+	switch {
+	case s == "":
 		return "<none>"
+	case strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">"):
+		// A value written like a placeholder is not one.
+		return `\` + s
 	}
 	return s
 }
+
+// placeholderTag marks a value as one of the layer's own placeholders, which
+// cell leaves as it is. It is random for each run, so text from another host
+// cannot carry it.
+var placeholderTag = func() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return "ph" + hex.EncodeToString(b[:]) + ":"
+}()
+
+// placeholder is a view's own note in a cell (<binary, 5 bytes>), shown as
+// written. A value from another host that only looks like one gets a
+// backslash in front.
+func placeholder(s string) string { return placeholderTag + s }
 
 // blankToSpace makes the printable characters that draw as blanks (braille
 // blank, Hangul fillers) the spaces they look like, so they cannot fake a gap
@@ -400,27 +440,51 @@ func renderJSON(v any) string {
 	return termsafe.EscapeJSON(string(b))
 }
 
-// toYAML renders a JSON value as a YAML document for the terminal. It never
-// changes a value. A string that terminal cleaning would alter (zero width and
-// bidi characters, which YAML writes as they are, and the like) is written as
-// a double quoted scalar with \u and \U escapes, so the document says the same
-// and holds nothing a terminal acts on. As a last check the document is read
-// back and compared with the input: if they differ, nothing is printed.
-func toYAML(raw json.RawMessage) ([]byte, error) {
+// decodeJSON reads JSON with its numbers kept as written (json.Number): a
+// number is never rounded or rewritten on its way to the terminal.
+func decodeJSON(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
 		return nil, err
 	}
-	var escaped []string
+	return v, nil
+}
+
+// yamlEmit writes the YAML; a variable so a test can make it write wrongly.
+var yamlEmit = yaml.Marshal
+
+// errYAMLUnfaithful is what a document that would not read back as it was
+// given is refused with.
+var errYAMLUnfaithful = errors.New("the answer holds text YAML cannot show faithfully: use -o json")
+
+// toYAML renders a JSON value as a YAML document for the terminal. It never
+// changes a value. Numbers are written as they were received. A string that
+// terminal cleaning would alter (zero width and bidi characters, which YAML
+// writes as they are, and the like) is written as a double quoted scalar with
+// \u and \U escapes, so the document says the same and holds nothing a
+// terminal acts on. As a last check the document is read back and compared
+// with the input: if they differ, nothing is printed.
+func toYAML(raw json.RawMessage) ([]byte, error) {
+	v, err := decodeJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	// The stand-in for an escaped string is chosen not to occur in any
+	// string or key of the answer.
+	var all strings.Builder
+	collectStrings(v, &all)
 	prefix := "wyesc"
-	for strings.Contains(string(raw), prefix) {
+	for strings.Contains(all.String(), prefix) {
 		prefix += "x"
 	}
+	var escaped []string
 	token := func(s string) string {
 		escaped = append(escaped, s)
 		return fmt.Sprintf("%s%dz", prefix, len(escaped)-1)
 	}
-	b, err := yaml.Marshal(tokenize(v, token))
+	b, err := yamlEmit(tokenize(v, token))
 	if err != nil {
 		return nil, err
 	}
@@ -429,17 +493,94 @@ func toYAML(raw json.RawMessage) ([]byte, error) {
 		text = strings.ReplaceAll(text, fmt.Sprintf("%s%dz", prefix, i), yamlQuoted(s))
 	}
 	text = termsafe.Clean(text)
-	var back any
-	if err := yaml.Unmarshal([]byte(text), &back); err != nil || !sameJSON(v, back) {
-		return nil, errors.New("the answer holds text YAML cannot show faithfully: use -o json")
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		return nil, errYAMLUnfaithful
+	}
+	back, ok := nodeValue(&doc)
+	if !ok || !sameJSON(v, back) {
+		return nil, errYAMLUnfaithful
 	}
 	return []byte(text), nil
+}
+
+// collectStrings gathers every string and key of v.
+func collectStrings(v any, b *strings.Builder) {
+	switch x := v.(type) {
+	case string:
+		b.WriteString(x)
+		b.WriteByte(0)
+	case []any:
+		for _, e := range x {
+			collectStrings(e, b)
+		}
+	case map[string]any:
+		for k, e := range x {
+			b.WriteString(k)
+			b.WriteByte(0)
+			collectStrings(e, b)
+		}
+	}
+}
+
+// nodeValue reads a parsed YAML document as a JSON value, numbers as the text
+// written. ok is false for anything JSON cannot say.
+func nodeValue(n *yaml.Node) (any, bool) {
+	switch n.Kind {
+	case yaml.DocumentNode:
+		if len(n.Content) != 1 {
+			return nil, false
+		}
+		return nodeValue(n.Content[0])
+	case yaml.MappingNode:
+		out := map[string]any{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
+				return nil, false
+			}
+			val, ok := nodeValue(v)
+			if _, dup := out[k.Value]; !ok || dup {
+				return nil, false
+			}
+			out[k.Value] = val
+		}
+		return out, true
+	case yaml.SequenceNode:
+		out := make([]any, 0, len(n.Content))
+		for _, c := range n.Content {
+			val, ok := nodeValue(c)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, val)
+		}
+		return out, true
+	case yaml.ScalarNode:
+		switch n.ShortTag() {
+		case "!!str":
+			return n.Value, true
+		case "!!int", "!!float":
+			return json.Number(n.Value), true
+		case "!!bool":
+			return n.Value == "true", n.Value == "true" || n.Value == "false"
+		case "!!null":
+			return nil, true
+		}
+	}
+	return nil, false
 }
 
 // tokenize replaces each string (and key) that cleaning would change with a
 // plain token that stands for it.
 func tokenize(v any, token func(string) string) any {
 	switch x := v.(type) {
+	case json.Number:
+		tag := "!!int"
+		if strings.ContainsAny(string(x), ".eE") {
+			tag = "!!float"
+		}
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: string(x)}
 	case string:
 		if needsQuoting(x) {
 			return token(x)
@@ -525,9 +666,9 @@ func objectYAML(obj json.RawMessage, manifest bool) ([]byte, error) {
 	return toYAML(obj)
 }
 
-// objectDocs writes each object of a get response as a YAML document, as a
-// manifest when manifest is set.
-func objectDocs(w io.Writer, raw []byte, manifest bool) error {
+// manifestDocs writes each object of a get response as a manifest, one YAML
+// document each, as apply -f takes them back.
+func manifestDocs(w io.Writer, raw []byte) error {
 	var res struct {
 		Objects []struct {
 			Object json.RawMessage `json:"object"`
@@ -537,7 +678,7 @@ func objectDocs(w io.Writer, raw []byte, manifest bool) error {
 		return err
 	}
 	for _, o := range res.Objects {
-		y, err := objectYAML(o.Object, manifest)
+		y, err := objectYAML(o.Object, true)
 		if err != nil {
 			return err
 		}
@@ -588,12 +729,30 @@ func (c *client) memberNames() map[string]string {
 	return out
 }
 
-// change sends a change and shows what each object came to. A change that
-// stopped part way shows what committed and exits 1.
+// change sends a change and shows what each object came to, in the mode
+// asked for. A change that stopped part way, or that was not made for an
+// object (not accepted, stale base, held, rolled back by its guard, no
+// decision), exits 1 after what was shown, whatever the mode.
 func (c *client) change(cmd, path string, body any) {
 	var res changesResponse
 	raw := c.show(cmd, viewArgs{}, "POST", path, body)
-	if json.Unmarshal(raw, &res) == nil && res.Stopped != "" {
+	if json.Unmarshal(raw, &res) != nil {
+		return
+	}
+	var failed []string
+	for _, ch := range res.Changes {
+		if ch.failed() {
+			line := changeLine(ch.Kind, ch.Name, ch.Outcome, ch.Reason, ch.Generation)
+			if ch.Guard != "" {
+				line += " guard " + termsafe.Line(ch.Guard)
+			}
+			failed = append(failed, line)
+		}
+	}
+	if res.Stopped != "" {
 		die(fmt.Errorf("stopped: %s", res.Stopped))
+	}
+	if len(failed) > 0 {
+		die(fmt.Errorf("not made: %s", strings.Join(failed, "; ")))
 	}
 }

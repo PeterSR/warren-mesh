@@ -339,7 +339,7 @@ func install(ctx context.Context, opt daemon.InstallOptions, f installFlags, c *
 			Changes []daemon.Change
 			Stopped string
 		}
-		if err := c.call(ctx, http.MethodPost, "/v1/control/apply", map[string]any{"objects": manifests}, &staged); err != nil { // output:ok reads the answer for its own logic and prints none of it
+		if err := c.call(ctx, http.MethodPost, "/v1/control/apply", map[string]any{"objects": manifests}, &staged); err != nil { // output:ok shows it only in an error, which die cleans
 			return fmt.Errorf("stage install defaults: %w", err)
 		}
 		if staged.Stopped != "" {

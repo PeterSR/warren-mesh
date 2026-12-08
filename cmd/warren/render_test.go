@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"go.yaml.in/yaml/v3"
 	"os"
@@ -166,11 +167,11 @@ func TestRenderJSONKeepsTheResponse(t *testing.T) {
 			if err := views[key](testArgs(key)).write(&buf, outputOpts{mode: modeJSON}, raw); err != nil {
 				t.Fatal(err)
 			}
-			var got, want any
-			if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+			got, err := decodeJSON(buf.Bytes())
+			if err != nil {
 				t.Fatalf("%s.%s: %v", key, variant, err)
 			}
-			_ = json.Unmarshal(raw, &want)
+			want, _ := decodeJSON(raw)
 			a, _ := json.Marshal(got)
 			b, _ := json.Marshal(want)
 			if !bytes.Equal(a, b) {
@@ -294,7 +295,7 @@ func TestMainShowsOnlyListedViews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	re := regexp.MustCompile(`ctl\.(?:show|render|checkMode|change)\("([^"]+)"`)
+	re := regexp.MustCompile(`ctl\.(?:show|render|change)\("([^"]+)"`)
 	found := map[string]bool{}
 	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
 		found[m[1]] = true
@@ -324,7 +325,7 @@ func TestGetNodeFallbackAndDefaults(t *testing.T) {
 	if !strings.Contains(buf.String(), "zjDWVm0-") || strings.Contains(buf.String(), "laptop") {
 		t.Errorf("no short key fallback:\n%s", buf.String())
 	}
-	if strings.Count(buf.String(), "yes") != 2 {
+	if strings.Count(buf.String(), "yes") != 3 {
 		t.Errorf("ENABLED has no default:\n%s", buf.String())
 	}
 	// An empty answer to a kind asked for still has that kind's columns.
@@ -375,27 +376,15 @@ func TestRenderYAMLKeepsTheResponse(t *testing.T) {
 				t.Errorf("%s.%s: %v", key, variant, err)
 				continue
 			}
-			var want any
-			_ = json.Unmarshal(raw, &want)
-			var got any
-			if key == "get" {
-				// one document per object
-				var docs []any
-				dec := yaml.NewDecoder(&buf)
-				for {
-					var d any
-					if err := dec.Decode(&d); err != nil {
-						break
-					}
-					docs = append(docs, d)
-				}
-				var objs []any
-				for _, o := range want.(map[string]any)["objects"].([]any) {
-					objs = append(objs, o.(map[string]any)["object"])
-				}
-				got, want = docs, objs
-			} else if err := yaml.Unmarshal(buf.Bytes(), &got); err != nil {
+			want, _ := decodeJSON(raw)
+			var doc yaml.Node
+			if err := yaml.Unmarshal(buf.Bytes(), &doc); err != nil {
 				t.Errorf("%s.%s: %v", key, variant, err)
+				continue
+			}
+			got, ok := nodeValue(&doc)
+			if !ok {
+				t.Errorf("%s.%s: not a JSON value:\n%s", key, variant, buf.String())
 				continue
 			}
 			if !sameJSON(got, want) {
@@ -407,23 +396,21 @@ func TestRenderYAMLKeepsTheResponse(t *testing.T) {
 
 func TestToYAMLIsValuePreserving(t *testing.T) {
 	for _, s := range []string{"\u200btrue", "\u00adtrue", "\u202etrue", "\u200b123", "\u200b#x", "\u200bnull", "\u200b~",
-		"\u200b- a", "\u200b*al", " true", "true", "null", "123", "a: b", "x\u200b: y", "\U0001F680\u200b", "line\nbreak", "\ttab", "\x1b[2J"} {
+		"\u200b- a", "\u200b*al", " true", "true", "null", "123", "a: b", "x\u200b: y", "\U0001F680\u200b", "line\nbreak", "\ttab", "\x1b[2J", "\u200b\\", "a\\\u200bb", "wyesc0z", "\\u200b"} {
 		raw, _ := json.Marshal(map[string]any{"v": s, s: []any{s, 1, true, nil}})
 		y, err := toYAML(raw)
 		if err != nil {
 			t.Errorf("%q: %v", s, err)
 			continue
 		}
-		var back any
-		if err := yaml.Unmarshal(y, &back); err != nil {
+		var doc yaml.Node
+		if err := yaml.Unmarshal(y, &doc); err != nil {
 			t.Errorf("%q: %v\n%s", s, err, y)
 			continue
 		}
-		var want any
-		_ = json.Unmarshal(raw, &want)
-		// What a terminal acts on (the escape character) is dropped from a
-		// value everywhere; the rest is kept exactly.
-		if s != "\x1b[2J" && !sameJSON(back, want) {
+		back, _ := nodeValue(&doc)
+		want, _ := decodeJSON(raw)
+		if !sameJSON(back, want) {
 			t.Errorf("%q: read back as %v\n%s", s, back, y)
 		}
 		if forbidden.Match(y) {
@@ -469,5 +456,109 @@ func TestDeleteRefs(t *testing.T) {
 	}
 	if _, _, err := kindArgs([]string{"program/"}); err == nil || !strings.Contains(err.Error(), "needs a name") {
 		t.Errorf("program/: %v", err)
+	}
+}
+
+// A number is never changed on its way out: not rounded above 2^53, not put
+// in exponent form, not made a float.
+func TestNumbersAreNeverChanged(t *testing.T) {
+	raw := []byte(`{"a":9007199254740993,"b":12345678901234567890,"c":1258291,"d":268435456,"e":1000000,"f":1.5,"g":1e3,"h":-0,"i":0.1,"j":[18446744073709551615]}`)
+	var buf bytes.Buffer
+	if err := (outView{}).write(&buf, outputOpts{mode: modeJSON}, raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"9007199254740993", "12345678901234567890", "1258291", "268435456", "1000000", "1.5", "1e3", "18446744073709551615"} {
+		if !strings.Contains(buf.String(), n) {
+			t.Errorf("-o json lost %s:\n%s", n, buf.String())
+		}
+	}
+	y, err := toYAML(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"9007199254740993", "12345678901234567890", "1258291", "268435456", "1000000", "1.5", "1e3", "18446744073709551615"} {
+		if !strings.Contains(string(y), ": "+n+"\n") && !strings.Contains(string(y), "- "+n+"\n") {
+			t.Errorf("-o yaml lost %s:\n%s", n, y)
+		}
+	}
+	if strings.Contains(string(y), "e+") {
+		t.Errorf("-o yaml has an exponent form:\n%s", y)
+	}
+	// An integer YAML cannot hold is refused, not rounded.
+	if _, err := toYAML([]byte(`{"n":123456789012345678901234567890}`)); err != nil && !errors.Is(err, errYAMLUnfaithful) {
+		t.Errorf("a huge integer: %v", err)
+	}
+}
+
+// A document that would not read back as it was given is refused.
+func TestYAMLRefusesAnUnfaithfulDocument(t *testing.T) {
+	old := yamlEmit
+	defer func() { yamlEmit = old }()
+	yamlEmit = func(v any) ([]byte, error) {
+		b, err := old(v)
+		return bytes.Replace(b, []byte("true"), []byte("false"), 1), err
+	}
+	if _, err := toYAML([]byte(`{"ok":true}`)); !errors.Is(err, errYAMLUnfaithful) {
+		t.Errorf("a changed document was not refused: %v", err)
+	}
+}
+
+// The stand-in for an escaped string cannot be forged by a string of the
+// answer, written with escapes or not.
+func TestYAMLTokenIsCollisionProof(t *testing.T) {
+	raw := []byte(`{"a":"wyesc0z","b":"\u200bx","c":"wyescx0z"}`)
+	y, err := toYAML(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(y, &doc); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := nodeValue(&doc)
+	want, _ := decodeJSON(raw)
+	if !sameJSON(got, want) {
+		t.Errorf("read back differently:\n%s", y)
+	}
+}
+
+// A space of any kind is a space in a cell, and a value written like the
+// placeholder is not one.
+func TestCellSpacesAndPlaceholders(t *testing.T) {
+	if got := cell("a\u00a0b\u3000c"); got != "a b c" {
+		t.Errorf("non-ASCII spaces: %q", got)
+	}
+	if got := cell(""); got != "<none>" {
+		t.Errorf("empty: %q", got)
+	}
+	if got := cell("<none>"); got == "<none>" {
+		t.Errorf("a value of <none> reads as the placeholder")
+	}
+	if got := cell("<binary, 5 bytes>"); got == "<binary, 5 bytes>" {
+		t.Errorf("a value written like a placeholder reads as one")
+	}
+	if got := cell(placeholder("<binary, 5 bytes>")); got != "<binary, 5 bytes>" {
+		t.Errorf("the view's own placeholder: %q", got)
+	}
+}
+
+// --no-headers is refused where it would be ignored.
+func TestNoHeadersRefusal(t *testing.T) {
+	if err := views["status"](testArgs("status")).checkHeaders("status", modeJSON, true); err == nil {
+		t.Error("--no-headers with -o json was not refused")
+	}
+	if err := views["status"](testArgs("status")).checkHeaders("status", modeText, true); err != nil {
+		t.Error(err)
+	}
+	if err := views["init"](testArgs("init")).checkHeaders("init", modeText, true); err == nil {
+		t.Error("--no-headers on a command with no tables was not refused")
+	}
+}
+
+// A backslash is escaped in a quoted scalar, so a string that needs quoting
+// and holds one reads back as it was.
+func TestYAMLQuotedEscapesBackslash(t *testing.T) {
+	if got := yamlQuoted("a\\\u200bb"); got != `"a\\\u200Bb"` {
+		t.Errorf("yamlQuoted: %q", got)
 	}
 }

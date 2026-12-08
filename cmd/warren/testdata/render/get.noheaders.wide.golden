@@ -1,4 +1,5 @@
-Program   bench    laptop   7        2d   7        ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   0123456789ab   local
-Service   bench    laptop   8        1m   8        ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   fedcba987654   local
-Program   web      agent    <none>   3h   3        ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI   aaaaaaaaaaaa   request
-Program   staged   <none>   <none>   5m   <none>   <none>                                                <none>         staged,local
+Program   bench     laptop   7        2d   7        ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   0123456789ab   local
+Service   bench     laptop   8        1m   8        ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   fedcba987654   local
+Program   web       agent    <none>   3h   3        ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI   aaaaaaaaaaaa   request
+Program   staged    <none>   <none>   5m   <none>   <none>                                                <none>         staged,local
+Program   bignums   laptop   9        2d   9        ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   0123456789ab   local

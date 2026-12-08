@@ -87,6 +87,12 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 		responses[c.method+" "+c.path] = raw
 	}
 	responses["GET /v1/control/members"] = fx["members"][""]
+	// The change endpoints answer with changes that all went well here; the
+	// outcomes that did not are tried below.
+	okChanges := []byte(`{"changes":[{"kind":"Program","name":"bench","outcome":"committed","generation":8},{"kind":"Service","name":"web","outcome":"unchanged"}]}`)
+	for _, p := range []string{"POST /v1/control/apply", "POST /v1/control/delete", "POST /v1/control/enabled", "POST /v1/control/secrets"} {
+		responses[p] = okChanges
+	}
 
 	var mu sync.Mutex
 	var calls []string
@@ -177,10 +183,33 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 	responses["POST /v1/control/delete"] = []byte(`{"changes":[{"kind":"Program","name":"bench","outcome":"committed","generation":9}],"stopped":"the store is full"}`)
 	mu.Unlock()
 	if stdout, stderr, code := run("delete", "Program", "bench"); code != 1 || !strings.Contains(stdout, "Program/bench committed") || !strings.Contains(stderr, "stopped: the store is full") {
-		t.Errorf("stopped change: exit %d, stdout %q, stderr %q", code, stderr, stdout)
+		t.Errorf("stopped change: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	// Every outcome that is not a change made exits 1 in every mode, and -o
+	// name names only the objects that took effect.
+	for _, oc := range []struct {
+		outcome string
+		fails   bool
+		taken   bool
+	}{
+		{"committed", false, true}, {"staged", false, true}, {"unchanged", false, false},
+		{"not-accepted", true, false}, {"stale-base", true, false}, {"held", true, false},
+	} {
+		mu.Lock()
+		responses["POST /v1/control/apply"] = []byte(`{"changes":[{"kind":"Program","name":"p","outcome":"` + oc.outcome + `","reason":"why"}]}`)
+		mu.Unlock()
+		for _, mode := range []string{modeText, modeWide, modeJSON, modeYAML, modeName} {
+			stdout, stderr, code := run("apply", "-f", manifest, "-o", mode)
+			if (code != 0) != oc.fails || (code != 0 && !strings.Contains(stderr, "not made")) {
+				t.Errorf("%s -o %s: exit %d, stderr %q", oc.outcome, mode, code, stderr)
+			}
+			if mode == modeName && (stdout == "program/p\n") != oc.taken {
+				t.Errorf("%s -o name: %q", oc.outcome, stdout)
+			}
+		}
 	}
 	// A value name with -o is refused before any call.
-	if _, stderr, code := run("secret", "reveal", "db", "key", "-o", "yaml"); code == 0 || !strings.Contains(stderr, "-o does not apply") {
+	if _, stderr, code := run("secret", "reveal", "db", "key", "-o", "yaml"); code == 0 || !strings.Contains(stderr, "-o and --no-headers do not apply") {
 		t.Errorf("secret reveal db key -o yaml: exit %d, %q", code, stderr)
 	}
 	// Several kind/name words are one delete.
@@ -205,6 +234,21 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 	out, _, code := run("members", "--output", "text", "--no-headers")
 	if code != 0 || strings.Contains(out, "ACTIVE") || !strings.Contains(out, "laptop") {
 		t.Errorf("--output text --no-headers: %q", out)
+	}
+	// -o and --no-headers where they would be ignored are refused before any call.
+	for _, args := range [][]string{
+		{"secret", "reveal", "db", "key", "--no-headers"},
+		{"invite", "--link", "tcp", "--out", filepath.Join(work, "code"), "-o", "json"},
+		{"gc", "--no-headers"},
+		{"get", "programs", "-o", "json", "--no-headers"},
+	} {
+		_, stderr, code := run(args...)
+		mu.Lock()
+		n := len(calls)
+		mu.Unlock()
+		if code == 0 || n != 0 || !strings.Contains(stderr, "do not apply") && !strings.Contains(stderr, "--no-headers") {
+			t.Errorf("%v: exit %d, %q, %d calls", args, code, stderr, n)
+		}
 	}
 	// A command that is not in the layer refuses -o.
 	if _, stderr, code := run("preset", "keys", "-o", "json"); code == 0 || !strings.Contains(stderr, "are not available") {

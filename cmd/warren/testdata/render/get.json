@@ -78,6 +78,34 @@
       },
       "staged": true,
       "local": true
+    },
+    {
+      "object": {
+        "apiVersion": "warren/v1",
+        "kind": "Program",
+        "metadata": {
+          "name": "bignums",
+          "scope": "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM",
+          "created": "01796558400000000000/00000",
+          "uid": "u-big"
+        },
+        "spec": {
+          "path": "/bin/big",
+          "config": {
+            "id": 9007199254740993,
+            "huge": 12345678901234567890,
+            "limit": 268435456,
+            "count": 1000000,
+            "ratio": 1.5,
+            "exp": 1e3
+          }
+        }
+      },
+      "digest": "sha256:0123456789abcdef0123456789abcdef",
+      "signer": "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM",
+      "seq": 9,
+      "local": true,
+      "generation": 9
     }
   ]
 }

@@ -58,8 +58,8 @@ staged: 0
 staleBy: []
 state: active
 store:
-    bytes: 1.258291e+06
-    limit: 2.68435456e+08
+    bytes: 1258291
+    limit: 268435456
     parked: 0
     versions: 14
 supervisor: systemd

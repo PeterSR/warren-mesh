@@ -152,11 +152,11 @@ is a terminal, so a script that reads the answer passes `-o json`.
 | `text` | the default: key and value lines and tables (upper case headers, aligned columns, ages such as `12s`, `5m`, `3h`, `2d`, `<none>` for an empty value), or one line saying what happened |
 | `wide` | the text with more columns |
 | `json` | the API's answer, indented |
-| `yaml` | the same data as YAML |
+| `yaml` | the whole answer as YAML, exactly what `json` says (for `get`: the objects with their signer, seq, generation and flags), numbers as received |
 | `name` | one `kind/name` per line (lower case kind), where that makes sense (`members`, `peers`, `get`, changes, `gc`, `init`, `join`, `peers label`, `endorse`, `rollout skip`) |
-| `manifest` | `get` only: the objects as `apply -f` takes them |
+| `manifest` | `get` only: one YAML document per object, as `apply -f` takes them |
 
-`--no-headers` leaves the column headers out of a table. A mode a command does
+`--no-headers` leaves the column headers out of a table, and is refused where there is none. `-o name` on a change lists only the objects that took effect (committed or staged), and a change with an object that was not made (not accepted, stale base, held, rolled back) exits 1 in every mode after showing the answer. A mode a command does
 not take is refused before the command calls the node, so nothing changes
 when it is refused. Text from other nodes (names, labels, reasons) is cleaned
 of what a terminal would act on in every form, and a cell is always one line.
@@ -170,7 +170,7 @@ NAME    NODE     GENERATION   AGE   PATH                          ENABLED
 bench   laptop   7            2d    /usr/local/bin/warren-bench   yes
 ```
 
-`-o yaml` says what `-o json` says: text that a terminal would act on is written as an escaped, double quoted scalar, and a document that would not read back as the same value is refused with an error instead of printed.
+`-o yaml` says what `-o json` says, with every number written as it was received (never rounded or in exponent form): text that a terminal would act on is written as an escaped, double quoted scalar, and a document that would not read back as the same value is refused with an error instead of printed.
 
 `warren status` shows:
 
@@ -198,7 +198,7 @@ list.
 `peer/agent`, `bundle/sha256:...`). Only the object kinds go back in:
 `get` and `delete` take `kind/name` as well as `<kind> <name>`, and `delete`
 takes several `kind/name` words, so
-`warren get programs -o name | xargs warren delete` works. `member/`, `peer/`,
+`warren get programs -o name | xargs -r warren delete` works (`-r` so an empty list runs nothing). `member/`, `peer/`,
 `mesh/`, `bundle/` and `artifact/` are names for reading, and are refused as
 kinds. An unknown kind is refused before the call. `get` shows `GENERATION`
 (the `generation` of the object list, left out for a request and a staged

@@ -1,3 +1,4 @@
-NAME    NODE     GENERATION   AGE   PATH                          ENABLED   ARTIFACT   RESTART   ARGS     SEQ   SIGNER                                                DIGEST         FLAGS
-bench   laptop   7            2d    /usr/local/bin/warren-bench   yes       <none>     <none>    2        7     ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   0123456789ab   local
-web     agent    <none>       3h    /usr/bin/web                  yes       <none>     <none>    <none>   3     ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI   aaaaaaaaaaaa   request
+NAME      NODE     GENERATION   AGE   PATH                          ENABLED   ARTIFACT   RESTART   ARGS     SEQ   SIGNER                                                DIGEST         FLAGS
+bench     laptop   7            2d    /usr/local/bin/warren-bench   yes       <none>     <none>    2        7     ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   0123456789ab   local
+web       agent    <none>       3h    /usr/bin/web                  yes       <none>     <none>    <none>   3     ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI   aaaaaaaaaaaa   request
+bignums   laptop   9            2d    /bin/big                      yes       <none>     <none>    <none>   9     ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   0123456789ab   local
