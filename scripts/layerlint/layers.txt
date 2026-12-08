@@ -77,11 +77,11 @@ internal/apidocs test-only
 internal/e2e/... test-only
 internal/testbin test-only
 plugins/warren-tailscale/internal/tailscale/fakets test-only
-plugins/warren-tailscale/internal/tslink/warrenfake test-only
 scripts/installtest test-only
 sdk/go/testkit/conntest test-only
 sdk/go/testkit/openapitest test-only
 sdk/go/testkit/testfd test-only
 sdk/go/testkit/testproc test-only
 sdk/go/testkit/testwait test-only
+sdk/go/testkit/warrenfake test-only
 sdk/go/testkit/warrentest/... test-only

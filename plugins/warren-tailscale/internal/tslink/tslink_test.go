@@ -13,8 +13,8 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/plugins/warren-tailscale/internal/tailscale/fakets"
 	"github.com/warren-mesh/warren-mesh/plugins/warren-tailscale/internal/tslink"
-	"github.com/warren-mesh/warren-mesh/plugins/warren-tailscale/internal/tslink/warrenfake"
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/warrenfake"
 )
 
 var to = testwait.Timeout()

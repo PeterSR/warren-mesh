@@ -1,5 +1,13 @@
-// Package warrenfake is the Warren side of the link and admission APIs, for
-// tests of plugins: it serves link.sock and admission.sock in a directory.
+// Package warrenfake is the Warren side of the link, admission and store APIs,
+// for tests of plugins: it serves link.sock, admission.sock and store.sock in
+// a directory. It uses only the standard library, so a plugin module's tests
+// can import it from the SDK.
+//
+// store.sock follows docs/store-api.md and docs/openapi/store.yaml for the
+// routes a link plugin uses: the view and watch with the name filter, publish
+// Status, derive and self. Children, secrets, artifacts and apply are not
+// served (404 unknown). Switches make the fake refuse, withhold the socket or
+// act as a node that is leaving.
 package warrenfake
 
 import (
@@ -81,15 +89,20 @@ type Fake struct {
 	listeners []net.Listener
 	servers   []*http.Server
 	checks    chan Check
+	st        *store
 	incoming  chan Incoming
 	ctx       context.Context
 	cancel    context.CancelFunc
 }
 
-// New starts a fake in dir (which must exist; keep its path short).
-func New(dir string) (*Fake, error) {
+// New starts a fake in dir (which must exist; keep its path short), with the
+// default store configuration.
+func New(dir string) (*Fake, error) { return NewWith(dir, StoreConfig{}) }
+
+// NewWith is New with a store configuration.
+func NewWith(dir string, cfg StoreConfig) (*Fake, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &Fake{dir: dir, ctx: ctx, cancel: cancel, routesCh: make(chan struct{}), heldCh: make(chan struct{}), admCh: make(chan struct{}),
+	f := &Fake{dir: dir, ctx: ctx, st: newStore(cfg), cancel: cancel, routesCh: make(chan struct{}), heldCh: make(chan struct{}), admCh: make(chan struct{}),
 		verdicts: map[string]chan Verdict{},
 		checks:   make(chan Check, 64), incoming: make(chan Incoming, 64)}
 	if err := f.serve("link.sock", f.linkHandler()); err != nil {
@@ -97,6 +110,10 @@ func New(dir string) (*Fake, error) {
 		return nil, err
 	}
 	if err := f.serve("admission.sock", f.admissionHandler()); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.serveStore(); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -127,6 +144,7 @@ func (f *Fake) Close() {
 	f.closed = true
 	srvs, conns := f.servers, f.conns
 	f.mu.Unlock()
+	f.stopStore()
 	for _, s := range srvs {
 		_ = s.Close()
 	}
@@ -184,7 +202,7 @@ func (c *conn) CloseWrite() error {
 func jsonError(w http.ResponseWriter, code int, e string) {
 	w.Header().Set("X-Warren-Error", e)
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": e})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": e, "detail": ""})
 }
 
 func (f *Fake) linkHandler() http.Handler {
