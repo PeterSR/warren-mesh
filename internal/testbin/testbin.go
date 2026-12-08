@@ -8,11 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strings"
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/modules"
@@ -106,21 +104,20 @@ func buildTo(ctx context.Context, outDir string, real bool, names []string) erro
 			}
 		}
 		pkg, modDir := b.Main, filepath.Join(root, filepath.FromSlash(b.Module))
+		bin := b
 		if stub {
 			// The stub belongs to the root module and needs neither the
 			// binary's dependencies nor the release Go.
 			pkg, modDir = "./"+stubPackage, root
+			bin.Module = "."
 		}
-		cmd := exec.CommandContext(ctx, "go", "build", "-o", out, pkg)
-		cmd.Dir = modDir
-		cmd.Env = append(os.Environ(), "GOWORK=off")
 		if b.GoToolchain == modules.ToolchainRelease && !stub {
-			if v := goVersion(ctx, modDir); v != "go"+modules.ReleaseGo {
+			if v := modules.GoVersion(ctx, modDir); v != "go"+modules.ReleaseGo {
 				return fmt.Errorf("%w: %s needs go%s, this is %s", ErrNeedsReleaseGo, name, modules.ReleaseGo, v)
 			}
 		}
-		if o, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("testbin: go build %s: %v\n%s", name, err, o)
+		if err := modules.Build(ctx, root, bin, pkg, out); err != nil {
+			return fmt.Errorf("testbin: %w", err)
 		}
 	}
 	return nil
@@ -166,13 +163,4 @@ func Templates(t testing.TB) []string {
 		t.Fatal("testbin: no templates are registered")
 	}
 	return out
-}
-
-// goVersion is the Go that builds in dir.
-func goVersion(ctx context.Context, dir string) string {
-	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	out, _ := cmd.Output()
-	return strings.TrimSpace(string(out))
 }

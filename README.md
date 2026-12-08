@@ -158,6 +158,8 @@ thing, built for a few machines of your own rather than a cluster:
 - [docs/architecture.md](docs/architecture.md): processes, sockets, identity,
   objects, streams, limits and the threat model.
 - [docs/design.md](docs/design.md): the main design decisions and why.
+- [docs/testing-with-warren.md](docs/testing-with-warren.md): testing a program
+  against real Warren nodes, from a Go test (`sdk/go/meshtest`).
 - [docs/install.md](docs/install.md): presets, trust, install, burrow and
   several meshes on one machine.
 - [docs/updates.md](docs/updates.md): Distributions, Rollouts and upgrades.

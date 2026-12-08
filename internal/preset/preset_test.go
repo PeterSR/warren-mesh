@@ -151,3 +151,29 @@ func TestPresetsNameTheReleasedBinaries(t *testing.T) {
 		}
 	}
 }
+
+// A directory holding exactly the released binaries of the registry for a
+// platform (what scripts/devbins builds) is enough for every variant of the
+// preset for that platform: no variant needs a binary that is not released, and
+// no released binary is missing from what a variant names.
+func TestReleasedBinariesCoverEveryVariant(t *testing.T) {
+	for _, platform := range modules.Platforms {
+		dir := t.TempDir()
+		for _, b := range modules.Repo.Released() {
+			if len(b.Platforms) > 0 && !slices.Contains(b.Platforms, platform) {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(dir, Binary(b.Name, platform)), []byte("binary of "+b.Name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, v := range variants {
+			if !slices.Contains(v.systems, osName(platform)) {
+				continue
+			}
+			if _, err := Build(name, platform, "0.0.0-test", dir); err != nil {
+				t.Errorf("preset %s for %s from the released binaries: %v", name, platform, err)
+			}
+		}
+	}
+}

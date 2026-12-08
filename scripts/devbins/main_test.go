@@ -2,87 +2,189 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/modules"
-	"github.com/warren-mesh/warren-mesh/sdk/go/warrentest"
+	"github.com/warren-mesh/warren-mesh/sdk/go/meshtest"
 )
 
+// fakeTool is a tool whose builds write a script that answers `version`, and
+// that remembers what it was asked to build.
+func fakeTool(reg modules.Registry, goVersion string) (*tool, *[]string, *bytes.Buffer) {
+	var built []string
+	var out bytes.Buffer
+	tl := &tool{
+		reg: reg, root: "/repo", stdout: &out, goos: "linux", goarch: "amd64",
+		goVersion: func(string) string { return goVersion },
+		build: func(b modules.Binary, dest string) error {
+			built = append(built, b.Name)
+			return os.WriteFile(dest, []byte("#!/bin/sh\necho fake-version\n"), 0o755)
+		},
+		version: func(string) string { return "fake-version" },
+	}
+	return tl, &built, &out
+}
+
 func TestUsage(t *testing.T) {
+	tl, _, _ := fakeTool(modules.Repo, "go"+modules.ReleaseGo)
 	for _, args := range [][]string{nil, {"-o", ""}, {"-o", t.TempDir(), "extra"}} {
-		if err := run(args, &bytes.Buffer{}); err == nil {
+		if err := tl.run(args); err == nil {
 			t.Errorf("run(%v) succeeded, want a usage error", args)
 		}
 	}
 }
 
-// build takes the binaries from the registry it is given: a released one is
-// built, an unreleased one is not, and a new entry needs no change in devbins.
-func TestBuildsTheReleasedBinariesOfTheRegistry(t *testing.T) {
-	root := t.TempDir()
-	for _, m := range []string{"a", "b", "c"} {
-		d := filepath.Join(root, m)
-		if err := os.Mkdir(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		src := "package main\nfunc main() {}\n"
-		if err := os.WriteFile(filepath.Join(d, "main.go"), []byte(src), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(d, "go.mod"), []byte("module example.test/"+m+"\n\ngo 1.21\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	reg := modules.Registry{Binaries: []modules.Binary{
-		{Name: "prog-a", Module: "a", Main: ".", Released: true},
-		{Name: "prog-b", Module: "b", Main: ".", Released: true},
-		{Name: "prog-c", Module: "c", Main: "."},
-	}}
-	out := t.TempDir()
-	var log bytes.Buffer
-	if err := build(reg, root, out, &log); err != nil {
+// With the real registry the tool builds exactly the released binaries, wireguard
+// included, and lists them and records them in the stamp.
+func TestBuildsExactlyTheReleasedRegistry(t *testing.T) {
+	tl, built, out := fakeTool(modules.Repo, "go"+modules.ReleaseGo)
+	dir := filepath.Join(t.TempDir(), "bin")
+	if err := tl.run([]string{"-o", dir}); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]bool{"prog-a": true, "prog-b": true, "prog-c": false} {
-		_, err := os.Stat(filepath.Join(out, name))
-		if (err == nil) != want {
-			t.Errorf("%s built = %v, want %v", name, err == nil, want)
+	var want []string
+	for _, b := range modules.Repo.Released() {
+		want = append(want, b.Name)
+	}
+	if !slices.Equal(*built, want) {
+		t.Fatalf("built %v, want %v", *built, want)
+	}
+	if !slices.Contains(want, "warren-link-wireguard-netstack") || !slices.Contains(want, "warren") {
+		t.Fatalf("the registry's released set lacks warren or wireguard: %v", want)
+	}
+	var st stamp
+	raw, err := os.ReadFile(filepath.Join(dir, stampFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(st.Binaries, want) || st.Version != "fake-version" || st.Go != "go"+modules.ReleaseGo {
+		t.Fatalf("stamp %+v", st)
+	}
+	if strings.Count(out.String(), "\n") != len(want) {
+		t.Fatalf("listed %q", out.String())
+	}
+	if _, err := os.Stat(dir + ".tmp"); err == nil {
+		t.Fatal("the temporary directory is left behind")
+	}
+}
+
+// An unreleased binary is not built, and neither is one the host's platform is
+// not in the list of.
+func TestSkipsUnreleasedAndOtherPlatforms(t *testing.T) {
+	reg := modules.Registry{Binaries: []modules.Binary{
+		{Name: "a", Module: "a", Main: ".", Released: true, Platforms: modules.Platforms},
+		{Name: "b", Module: "b", Main: "."},
+		{Name: "c", Module: "c", Main: ".", Released: true, Platforms: []string{"linux/arm64"}},
+	}}
+	tl, built, _ := fakeTool(reg, "")
+	if err := tl.run([]string{"-o", filepath.Join(t.TempDir(), "bin")}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*built, []string{"a"}) {
+		t.Fatalf("built %v", *built)
+	}
+}
+
+// A binary that needs the release Go is refused, before any build, when the Go
+// is another; with the release Go it is built.
+func TestReleaseGoCheck(t *testing.T) {
+	reg := modules.Registry{Binaries: []modules.Binary{
+		{Name: "plain", Module: "p", Main: ".", Released: true},
+		{Name: "needs", Module: "n", Main: ".", Released: true, GoToolchain: modules.ToolchainRelease},
+	}}
+	for _, c := range []struct {
+		goVersion string
+		ok        bool
+	}{{"go" + modules.ReleaseGo, true}, {"go1.0.0", false}, {"", false}, {modules.ReleaseGo, false}} {
+		tl, built, _ := fakeTool(reg, c.goVersion)
+		dir := filepath.Join(t.TempDir(), "bin")
+		err := tl.run([]string{"-o", dir})
+		if (err == nil) != c.ok {
+			t.Errorf("go version %q: err = %v, want ok = %v", c.goVersion, err, c.ok)
+		}
+		if !c.ok {
+			if len(*built) != 0 {
+				t.Errorf("go version %q: built %v before refusing", c.goVersion, *built)
+			}
+			if _, err := os.Stat(dir); err == nil {
+				t.Errorf("go version %q: left %s", c.goVersion, dir)
+			}
 		}
 	}
-	if strings.Count(log.String(), "\n") != 2 {
-		t.Errorf("listed %q", log.String())
+}
+
+func TestToolchainIsTheReleaseGo(t *testing.T) {
+	if toolchain != "GOTOOLCHAIN=go"+modules.ReleaseGo {
+		t.Fatalf("toolchain = %q", toolchain)
 	}
 }
 
-func TestBuildFailureNamesTheBinary(t *testing.T) {
-	reg := modules.Registry{Binaries: []modules.Binary{{Name: "nope", Module: "missing", Main: ".", Released: true}}}
-	err := build(reg, t.TempDir(), t.TempDir(), &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "nope") {
+// A failed build leaves nothing at the target, and an earlier output there is
+// kept.
+func TestFailedBuildLeavesNothing(t *testing.T) {
+	reg := modules.Registry{Binaries: []modules.Binary{{Name: "a", Module: "a", Main: ".", Released: true}, {Name: "b", Module: "b", Main: ".", Released: true}}}
+	tl, _, _ := fakeTool(reg, "")
+	dir := filepath.Join(t.TempDir(), "bin")
+	if err := tl.run([]string{"-o", dir}); err != nil {
+		t.Fatal(err)
+	}
+	tl.build = func(b modules.Binary, dest string) error {
+		if b.Name == "b" {
+			return errors.New("boom")
+		}
+		return os.WriteFile(dest, nil, 0o755)
+	}
+	if err := tl.run([]string{"-o", dir}); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v", err)
 	}
-}
-
-// warrentest tells a user the Go to build with; it must be the release Go.
-func TestWarrentestNamesTheReleaseGo(t *testing.T) {
-	if !strings.Contains(warrentest.DevbinsCommand, "go"+modules.ReleaseGo+" ") || !strings.Contains(warrentest.DevbinsCommand, "scripts/devbins") {
-		t.Fatalf("warrentest.DevbinsCommand = %q, release Go is %s", warrentest.DevbinsCommand, modules.ReleaseGo)
+	if _, err := os.Stat(filepath.Join(dir, "a")); err != nil {
+		t.Fatalf("the earlier output is gone: %v", err)
 	}
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("no go")
+	if _, err := os.Stat(dir + ".tmp"); err == nil {
+		t.Fatal("the temporary directory is left behind")
 	}
 }
 
-// Every released binary is on the list devbins builds, wireguard included.
-func TestRegistryReleasesWarren(t *testing.T) {
-	var warren bool
-	for _, b := range modules.Released() {
-		warren = warren || b.Name == "warren"
+func TestRefusesAForeignDirectory(t *testing.T) {
+	tl, built, _ := fakeTool(modules.Repo, "go"+modules.ReleaseGo)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "precious"), nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if !warren {
-		t.Fatal("warren is not among the released binaries")
+	if err := tl.run([]string{"-o", dir}); err == nil || len(*built) != 0 {
+		t.Fatalf("err = %v, built %v", err, *built)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "precious")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What devbins writes is what meshtest.Bins accepts: the stamp name and shape
+// agree, and Bins takes the directory.
+func TestOutputIsWhatMeshtestAccepts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake warren is a shell script")
+	}
+	if stampFile != meshtest.StampFile {
+		t.Fatalf("stamp file %q here, %q in meshtest", stampFile, meshtest.StampFile)
+	}
+	tl, _, _ := fakeTool(modules.Repo, "go"+modules.ReleaseGo)
+	dir := filepath.Join(t.TempDir(), "bin")
+	if err := tl.run([]string{"-o", dir}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(meshtest.BinEnv, dir)
+	if got := meshtest.Bins(t); got != dir {
+		t.Fatalf("Bins = %q, want %q", got, dir)
 	}
 }

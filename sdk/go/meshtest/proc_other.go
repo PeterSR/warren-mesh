@@ -1,6 +1,6 @@
 //go:build !linux
 
-package warrentest
+package meshtest
 
 import (
 	"os"
@@ -10,4 +10,6 @@ import (
 func supervisorAttr() *syscall.SysProcAttr { return nil }
 func terminate(p *os.Process)              { _ = p.Kill() }
 func killGroup(p *os.Process)              { _ = p.Kill() }
-func killUnder(string)                     {}
+func killUnder(string) int                 { return 0 }
+func ownedByUs(string) bool                { return false }
+func startTime(int) (string, bool)         { return "", false }

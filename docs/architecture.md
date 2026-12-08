@@ -834,7 +834,7 @@ too); the map is `scripts/layerlint/layers.txt`.
 | engine | A Warren subsystem with state and I/O: `store`, `receive`, `peer`, `mesh`, `svc`, `artifact`, `bundle`, `preset`, `admission`, `linkapi`, `supapi`, `sdk/go/supervisor` and its `process` backend, `sdk/go/link/bootstrap`, `sdk/go/link/tcplink`. | everything below |
 | composition | `internal/daemon`: wires the engines together. | everything below |
 | cmd | Programs: `cmd/...`, `plugins/...` and `scripts/...`. | everything below |
-| test-only | Harnesses, fakes and end to end tests (`internal/e2e`, `scripts/installtest`, the Tailscale fakes, the stub standing in for the WireGuard link in root tests), and the test kit packages `sdk/go/testkit/testwait`, `conntest` (the connection conformance suite and leak check), `testfd`, `testproc`, `openapitest` and `warrentest`. | anything; imported only from test files and other test-only packages |
+| test-only | Harnesses, fakes and end to end tests (`internal/e2e`, `scripts/installtest`, the Tailscale fakes, the stub standing in for the WireGuard link in root tests), and the test kit packages `sdk/go/testkit/testwait`, `conntest` (the connection conformance suite and leak check), `testfd`, `testproc`, `openapitest` and `warrentest` (the harness for Warren's own tests), and `sdk/go/meshtest`, the test helper outside projects use ([testing-with-warren.md](testing-with-warren.md)). | anything; imported only from test files and other test-only packages |
 
 Further rules. lib has no baseline, ever. Test files may reach across layers
 (a conformance test, an end to end test), except that the tests of lib and
