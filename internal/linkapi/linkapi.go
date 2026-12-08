@@ -82,6 +82,10 @@ type Handlers struct {
 	// with Keep) and calls done when the channel is past Warren's handshake
 	// (it counts against MaxUnproven until then).
 	Incoming func(c *own.Conn, address string, done func())
+	// Wrap, when set, wraps the handler of every request the server
+	// answers, which is what calls Routes and Incoming: the owner counts
+	// the requests it must wait for before it closes what they use.
+	Wrap func(http.Handler) http.Handler
 }
 
 // ErrNoLink means the link is down: no routes request is held open.
@@ -236,7 +240,11 @@ func checkPlace(what string, r Route, needAddress bool) error {
 
 // Serve answers on ln until it is closed or ctx ends.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	srv := &http.Server{Handler: s.mux()}
+	var h http.Handler = s.mux()
+	if s.h.Wrap != nil {
+		h = s.h.Wrap(h)
+	}
+	srv := &http.Server{Handler: h}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()

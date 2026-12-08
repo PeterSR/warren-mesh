@@ -702,6 +702,7 @@ import (
 	"time"
 
 	"example.com/warren/@OWN@"
+	"example.com/warren/sdk/go/lib/joined"
 )
 
 func deadlines(c net.Conn) {
@@ -766,6 +767,8 @@ func methodValues(c net.Conn, w http.ResponseWriter, f *os.File) {
 func afterFuncs(ctx context.Context, c net.Conn) {
 	context.AfterFunc(ctx, func() { c.Close() })
 	context.AfterFunc(ctx, func() { c.Close() }) // own:ok it cancels a context only
+	joined.AfterFunc(ctx, func() { c.Close() })
+	joined.AfterFunc(ctx, func() { c.Close() }) // own:ok it cancels a context only
 	AfterFunc := func() {}
 	AfterFunc()
 }
@@ -816,7 +819,7 @@ func TestConnectionRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// afterfunc has no baseline any more: its one finding is always reported,
+	// afterfunc has no baseline any more: its two findings are always reported,
 	// and no rule reports anything the list below and this one do not name.
 	after, fsutilFindings := 0, 0
 	deadlines := map[string]int{}
@@ -838,8 +841,8 @@ func TestConnectionRules(t *testing.T) {
 			t.Errorf("unexpected %s finding in %s", f.rule, f.fn)
 		}
 	}
-	if after != 1 {
-		t.Fatalf("afterfunc findings: %d, want 1", after)
+	if after != 2 {
+		t.Fatalf("afterfunc findings: %d, want 2 (context.AfterFunc and joined.AfterFunc)", after)
 	}
 	if fsutilFindings != 1 {
 		t.Fatalf("fsutil findings in notConnections: %d, want 1 (its net.ListenUnix)", fsutilFindings)

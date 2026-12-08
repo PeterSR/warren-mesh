@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/internal/linkapi"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
@@ -63,6 +64,16 @@ func TestCloseJoinsEverythingTheNodeStarted(t *testing.T) {
 	defer cancel()
 	before := goroutineStacks()
 	a, b := startNode(t, ctx, "laptop"), startNode(t, ctx, "server")
+	// The link's request that is held open ends when the node closes its
+	// links, and calls setRoutes with nil routes on net/http's goroutine. A
+	// slow setRoutes there must be waited for: Close counts that request.
+	slowRoutes := func(rs []linkapi.Route) {
+		if rs == nil {
+			time.Sleep(300 * time.Millisecond) // testwait:ok a deliberately slow callback, the thing under test
+		}
+	}
+	a.inSetRoutes.Store(&slowRoutes)
+	b.inSetRoutes.Store(&slowRoutes)
 	a.sees(b)
 	b.sees(a)
 	waitLink(t, a)

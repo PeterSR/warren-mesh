@@ -37,7 +37,7 @@ import (
 )
 
 // stall is how long every goroutine and request lingers after its Done, set
-// by SetAfterDone.
+// by SetAfterDone, in nanoseconds.
 var stall atomic.Int64
 
 // SetAfterDone makes every goroutine and request of this package sleep for d
@@ -47,10 +47,11 @@ var stall atomic.Int64
 // every time, and a check that is exact passes with it. The sleep is here,
 // not a function the test passes, because a frame of the test's package would
 // be one of the frames the check scans. It returns the function that removes
-// the stall. Not for production code.
+// the previous stall, so calls nest as long as they are undone in reverse
+// order. Not for production code.
 func SetAfterDone(d time.Duration) (restore func()) {
-	stall.Store(int64(d))
-	return func() { stall.Store(0) }
+	prev := stall.Swap(int64(d))
+	return func() { stall.Store(prev) }
 }
 
 func hook() {
@@ -74,7 +75,8 @@ func Go(wg *sync.WaitGroup, f func()) {
 // AfterFunc is context.AfterFunc whose finish function also waits for f: it
 // stops f from starting if ctx has not ended, and if f has started, returns
 // after f has returned and the goroutine has done its last act in this
-// package.
+// package. It is safe to call more than once: later calls return when the
+// first has.
 //
 //go:noinline
 func AfterFunc(ctx context.Context, f func()) (finish func()) {
@@ -84,11 +86,11 @@ func AfterFunc(ctx context.Context, f func()) (finish func()) {
 		defer close(done)
 		f()
 	})
-	return func() {
+	return sync.OnceFunc(func() {
 		if !stop() {
 			<-done
 		}
-	}
+	})
 }
 
 // Handler serves h for each request enter lets in, and counts the request

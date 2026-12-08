@@ -76,7 +76,10 @@ type Node struct {
 	askedView *member.View
 	// beforeLearnLock, for tests, runs in learnRoute before the learn lock.
 	beforeLearnLock atomic.Pointer[func()]
-	joins           chan struct{} // admission checks running at once
+	// inSetRoutes, for tests, runs at the top of setRoutes, which a link's
+	// request goroutine calls (also, as the link closes, with nil routes).
+	inSetRoutes atomic.Pointer[func(rs []linkapi.Route)]
+	joins       chan struct{} // admission checks running at once
 	// afterSponsor, for tests, runs once the endorsement for a join that
 	// spent an invite was signed (or failed to be), before the answer.
 	afterSponsor func(peer.JoinRequest, error)
@@ -101,14 +104,22 @@ type Node struct {
 // spawn runs f in a goroutine Close waits for. It reports false, without
 // running f, once Close has begun.
 func (n *Node) spawn(f func()) bool {
+	if !n.enter() {
+		return false
+	}
+	joined.Go(&n.wg, f)
+	return true
+}
+
+// enter counts one more piece of work Close waits for; the caller calls
+// n.wg.Done when it ends. False once Close has begun.
+func (n *Node) enter() bool {
 	n.mu.Lock()
+	defer n.mu.Unlock()
 	if n.closed {
-		n.mu.Unlock()
 		return false
 	}
 	n.wg.Add(1)
-	n.mu.Unlock()
-	joined.Go(&n.wg, f)
 	return true
 }
 
@@ -382,6 +393,11 @@ func (n *Node) AddLink(ctx context.Context, id, program, dir string, sections ..
 	ctx, stop := n.under(context.WithValue(ctx, linkCtx{}, [2]string{id, program}))
 	srv := linkapi.New(id, filepath.Join(dir, "dial.sock"), linkapi.Handlers{
 		Routes: func(rs []linkapi.Route) { n.setRoutes(id, rs) },
+		// The requests that call Routes and Incoming are counted: Close
+		// closes the links first, which ends the held ones, then waits.
+		Wrap: func(h http.Handler) http.Handler {
+			return joined.Handler(&n.wg, n.enter, h, upgrade.ErrorHandler(http.StatusServiceUnavailable, "not-available", "shutting down"))
+		},
 		Incoming: func(c *own.Conn, addr string, done func()) {
 			if !n.spawn(func() { n.peer.Incoming(ctx, c, addr, done) }) {
 				done()
@@ -450,6 +466,9 @@ func (n *Node) link(id string) *link {
 }
 
 func (n *Node) setRoutes(id string, rs []linkapi.Route) {
+	if hook := n.inSetRoutes.Load(); hook != nil {
+		(*hook)(rs)
+	}
 	n.pruneLearned() // before mu: it takes the learn lock first
 	n.mu.Lock()
 	defer n.mu.Unlock()

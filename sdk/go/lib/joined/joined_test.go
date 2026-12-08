@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 )
@@ -172,4 +173,16 @@ func TestAfterFuncFinishStopsOrWaits(t *testing.T) {
 	if !ended {
 		t.Fatal("finish returned before f did")
 	}
+}
+
+func TestAfterFuncFinishTwiceAndNestedStall(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	finish := joined.AfterFunc(ctx, func() {})
+	finish() // stops f before it starts
+	finish() // a second call must return, not wait for a closer that never ran
+	cancel()
+	restoreOuter := joined.SetAfterDone(time.Millisecond)
+	restoreInner := joined.SetAfterDone(2 * time.Millisecond)
+	restoreInner()
+	restoreOuter()
 }

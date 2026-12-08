@@ -15,7 +15,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
@@ -67,10 +66,12 @@ func Serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
 // connection holds the *own.Conn, and closing that ends ServeOne as well.
 func ServeOne(ctx context.Context, srv *http.Server, c *own.Conn) error {
 	prepare(ctx, srv)
-	l := &oneListener{ch: make(chan net.Conn, 1), done: make(chan struct{}), addr: c.LocalAddr()}
-	l.ch <- c
+	l := newOneListener(c)
 	defer func() { _ = c.Close() }() // the server may have closed it already: Close is idempotent
-	c.OnClose(func() { _ = l.Close() })
+	// The hook is the listener's context.CancelFunc, not a closure of this
+	// package: it runs on whichever goroutine closes c, which can be
+	// net/http's, and only context frames are left there.
+	c.OnClose(l.cancel)
 	finish := joined.AfterFunc(ctx, func() { _ = srv.Close() })
 	err := srv.Serve(l)
 	// Serve returns as soon as the listener ends, which on ctx is before
@@ -86,25 +87,34 @@ func ServeOne(ctx context.Context, srv *http.Server, c *own.Conn) error {
 	return end(err, true)
 }
 
-// oneListener hands out one connection, then blocks until closed.
+// oneListener hands out one connection, then blocks until closed. Its
+// close is a context.CancelFunc, so that it can be handed to a connection's
+// close hook.
 type oneListener struct {
-	ch   chan net.Conn
-	done chan struct{}
-	once sync.Once
-	addr net.Addr
+	ch     chan net.Conn
+	ctx    context.Context
+	cancel context.CancelFunc
+	addr   net.Addr
+}
+
+func newOneListener(c *own.Conn) *oneListener {
+	l := &oneListener{ch: make(chan net.Conn, 1), addr: c.LocalAddr()}
+	l.ctx, l.cancel = context.WithCancel(context.Background())
+	l.ch <- c
+	return l
 }
 
 func (l *oneListener) Accept() (net.Conn, error) {
 	select {
 	case c := <-l.ch:
 		return c, nil
-	case <-l.done:
+	case <-l.ctx.Done():
 		return nil, net.ErrClosed
 	}
 }
 
 func (l *oneListener) Close() error {
-	l.once.Do(func() { close(l.done) })
+	l.cancel()
 	return nil
 }
 

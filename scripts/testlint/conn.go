@@ -13,6 +13,10 @@ const ownAnnotation = "own:ok"
 // ownDir is the directory of the connection owner package.
 const ownDir = "sdk/go/lib/own"
 
+// joinedDir is the directory of joined, whose AfterFunc is context.AfterFunc
+// with a wait: a call of it is the same closer.
+const joinedDir = "sdk/go/lib/joined"
+
 // connScope are the directories whose production code owns connections the
 // way sdk/go/lib/own says: the core, the SDK, and the main binary. The plugins
 // stay out of scope; this split does not change that.
@@ -48,7 +52,7 @@ var embeddedConns = map[string]map[string]bool{
 //	           listener (*net.TCPListener, *net.UnixListener), which the
 //	           file knows by a declared type, a constructor or a type
 //	           assertion. Deadlines on a connection belong to own.Conn.Step.
-//	afterfunc  a call of context.AfterFunc. A connection that must stop when
+//	afterfunc  a call of context.AfterFunc or joined.AfterFunc. A connection that must stop when
 //	           a context ends is stopped by Step, or interrupted by a
 //	           goroutine that selects on Done; a closure that closes it is a
 //	           second closer.
@@ -151,8 +155,8 @@ func checkConnections(r *reporter, f *ast.File, allowed map[int]bool) {
 				deadline(sel, n.Pos())
 			case sel.Sel.Name == "Wrap" && isOwn(sel.X) && len(n.Args) == 1 && isConnParam(n.Args[0], pkgOf):
 				r.flagIn(allowed, "wrap", r.enclosing(n.Pos()), n.Pos(), "own.Wrap of the connection parameter "+types.ExprString(n.Args[0])+": a function that adopts a connection takes an *own.Conn, and its caller passes c.Keep() (or annotate with // "+ownAnnotation+" <reason>)")
-			case sel.Sel.Name == "AfterFunc" && pkgOf(sel.X) == "context":
-				r.flagIn(allowed, "afterfunc", r.enclosing(n.Pos()), n.Pos(), "context.AfterFunc: a connection is stopped by own.Conn.Step or by Interrupt from a goroutine that selects on Done, not by a closure that closes it (or annotate with // "+ownAnnotation+" <reason>)")
+			case sel.Sel.Name == "AfterFunc" && (pkgOf(sel.X) == "context" || strings.HasSuffix(pkgOf(sel.X), "/"+joinedDir)):
+				r.flagIn(allowed, "afterfunc", r.enclosing(n.Pos()), n.Pos(), "context.AfterFunc or joined.AfterFunc: a connection is stopped by own.Conn.Step or by Interrupt from a goroutine that selects on Done, not by a closure that closes it (or annotate with // "+ownAnnotation+" <reason>)")
 			}
 		case *ast.StructType:
 			name := "-"
