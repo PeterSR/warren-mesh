@@ -68,7 +68,8 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-link-ssh
-    main: ./plugins/warren-link-ssh
+    dir: plugins/warren-link-ssh
+    main: .
     binary: warren-link-ssh
     env:
       - CGO_ENABLED=0
