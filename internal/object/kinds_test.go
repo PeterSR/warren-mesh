@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -961,10 +962,34 @@ func TestEveryKindHasPrinting(t *testing.T) {
 		for _, c := range p.Columns {
 			if c.Header == "" || !strings.HasPrefix(c.Path, ".spec.") && !strings.HasPrefix(c.Path, ".body.") {
 				t.Errorf("%s column %+v", k, c)
+				continue
+			}
+			if !pathInType(reflect.TypeOf(kinds[k].spec()), strings.Split(c.Path[len(".spec."):], ".")) {
+				t.Errorf("%s column %s: %s is not a field of %T", k, c.Header, c.Path, kinds[k].spec())
 			}
 		}
 	}
 	if len(printing) != len(Kinds()) {
 		t.Errorf("printing names %d kinds, %d are registered", len(printing), len(Kinds()))
 	}
+}
+
+// pathInType reports whether a dotted path of json names is a field of t.
+func pathInType(t reflect.Type, path []string) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if len(path) == 0 {
+		return true
+	}
+	if t.Kind() != reflect.Struct {
+		return false
+	}
+	for i := 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name == path[0] {
+			return pathInType(t.Field(i).Type, path[1:])
+		}
+	}
+	return false
 }

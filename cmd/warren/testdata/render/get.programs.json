@@ -22,7 +22,8 @@
       "digest": "sha256:0123456789abcdef0123456789abcdef",
       "signer": "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM",
       "seq": 7,
-      "local": true
+      "local": true,
+      "generation": 7
     },
     {
       "object": {

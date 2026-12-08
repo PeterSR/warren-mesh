@@ -20,12 +20,15 @@ const (
 )
 
 // PrinterColumn is one column of a kind's table. Path is a dotted path from
-// the object's root, ".spec.path" or ".body.state"; a missing value is empty.
+// the object's root, ".spec.path" or ".body.state"; a missing value is empty,
+// or Default when that is set (a field whose absence means something, such as
+// an enabled that is true unless said otherwise).
 type PrinterColumn struct {
-	Header string
-	Path   string
-	Type   ColumnType
-	Wide   bool // shown only with -o wide
+	Header  string
+	Path    string
+	Type    ColumnType
+	Wide    bool // shown only with -o wide
+	Default string
 }
 
 // KindPrint is how one kind is named and shown. Names are lower case.
@@ -37,15 +40,18 @@ type KindPrint struct {
 }
 
 func col(header, path string, t ColumnType) PrinterColumn {
-	return PrinterColumn{header, path, t, false}
+	return PrinterColumn{Header: header, Path: path, Type: t}
 }
 func wide(header, path string, t ColumnType) PrinterColumn {
-	return PrinterColumn{header, path, t, true}
+	return PrinterColumn{Header: header, Path: path, Type: t, Wide: true}
 }
+
+// withDefault is c showing def where the object has no value.
+func withDefault(c PrinterColumn, def string) PrinterColumn { c.Default = def; return c }
 
 var printing = map[string]KindPrint{
 	KindProgram: {"programs", "program", []string{"prog"}, []PrinterColumn{
-		col("PATH", ".spec.path", ColString), col("ENABLED", ".spec.enabled", ColBool),
+		col("PATH", ".spec.path", ColString), withDefault(col("ENABLED", ".spec.enabled", ColBool), "yes"),
 		wide("ARTIFACT", ".spec.artifact", ColString), wide("RESTART", ".spec.restart", ColString), wide("ARGS", ".spec.args", ColCount)}},
 	KindExternalProgram: {"externalprograms", "externalprogram", []string{"ext"}, nil},
 	KindService: {"services", "service", []string{"svc"}, []PrinterColumn{
@@ -59,7 +65,7 @@ var printing = map[string]KindPrint{
 	KindStoreAccess: {"storeaccesses", "storeaccess", []string{"sa"}, []PrinterColumn{
 		col("PROGRAM", ".spec.program", ColString), wide("READ", ".spec.read", ColList), wide("WRITE", ".spec.write", ColList)}},
 	KindNodePolicy: {"nodepolicies", "nodepolicy", []string{"np"}, []PrinterColumn{
-		col("ACCEPT", ".spec.accept", ColCount), wide("LISTEN", ".spec.listen", ColBool), wide("RELAY", ".spec.relay", ColBool)}},
+		col("ACCEPT", ".spec.accept", ColCount), withDefault(wide("LISTEN", ".spec.listen", ColBool), "yes"), withDefault(wide("RELAY", ".spec.relay", ColBool), "yes")}},
 	KindNode: {"nodes", "node", nil, []PrinterColumn{
 		col("LABELS", ".spec.labels", ColMap), wide("LOGLEVEL", ".spec.logLevel", ColString)}},
 	KindDistribution: {"distributions", "distribution", []string{"dist"}, []PrinterColumn{
@@ -82,6 +88,15 @@ var printing = map[string]KindPrint{
 func PrintOf(kind string) (KindPrint, bool) {
 	p, ok := printing[kind]
 	return p, ok
+}
+
+// KindWord is how a kind is written lower case on a command line and in
+// `-o name`: its singular, which ResolveKind takes back.
+func KindWord(kind string) string {
+	if p, ok := printing[kind]; ok {
+		return p.Singular
+	}
+	return strings.ToLower(kind)
 }
 
 // ResolveKind finds the kind a command line word names: the kind itself,

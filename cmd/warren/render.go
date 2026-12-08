@@ -178,7 +178,7 @@ type col struct {
 
 // cell makes a value one clean line, or <none>.
 func cell(s string) string {
-	s = strings.TrimSpace(termsafe.Line(s))
+	s = strings.Join(strings.Fields(termsafe.Line(s)), " ")
 	if s == "" {
 		return "<none>"
 	}
@@ -243,6 +243,9 @@ func (d *doc) table(cols []col, rows [][]string) {
 		grid = append(grid, h)
 	}
 	for _, r := range rows {
+		if len(r) != len(cols) {
+			panic(fmt.Sprintf("table row has %d values for %d columns: %q", len(r), len(cols), r))
+		}
 		var line []string
 		for _, i := range show {
 			line = append(line, cell(r[i]))
@@ -283,20 +286,23 @@ func displayWidth(s string) int {
 	return n
 }
 
+// wideRanges are the characters that may take two columns. They err wide: a
+// character counted too narrow would let a cell push its neighbours to the
+// right and pass for another column, a character counted too wide only adds
+// padding.
+var wideRanges = [][2]rune{
+	{0x1100, 0x115F}, {0x231A, 0x231B}, {0x2329, 0x232A}, {0x23E9, 0x23F3}, {0x25FD, 0x25FE},
+	{0x2600, 0x27BF}, {0x2B1B, 0x2B1C}, {0x2B50, 0x2B50}, {0x2B55, 0x2B55},
+	{0x2E80, 0x303E}, {0x3041, 0xA4CF}, {0xA960, 0xA97F}, {0xAC00, 0xD7A3}, {0xF900, 0xFAFF},
+	{0xFE10, 0xFE19}, {0xFE30, 0xFE6F}, {0xFF00, 0xFF60}, {0xFFE0, 0xFFE6},
+	{0x16FE0, 0x18CFF}, {0x1AFF0, 0x1B2FF}, {0x1F000, 0x1FAFF}, {0x20000, 0x3FFFD},
+}
+
 func wideRune(r rune) bool {
-	switch {
-	case r >= 0x1100 && r <= 0x115F,
-		r >= 0x2E80 && r <= 0x303E,
-		r >= 0x3041 && r <= 0xA4CF,
-		r >= 0xAC00 && r <= 0xD7A3,
-		r >= 0xF900 && r <= 0xFAFF,
-		r >= 0xFE30 && r <= 0xFE6F,
-		r >= 0xFF00 && r <= 0xFF60,
-		r >= 0xFFE0 && r <= 0xFFE6,
-		r >= 0x1F300 && r <= 0x1F64F,
-		r >= 0x1F900 && r <= 0x1F9FF,
-		r >= 0x20000 && r <= 0x3FFFD:
-		return true
+	for _, w := range wideRanges {
+		if r >= w[0] && r <= w[1] {
+			return true
+		}
 	}
 	return false
 }
@@ -389,8 +395,24 @@ func toYAML(raw json.RawMessage) ([]byte, error) {
 	return []byte(termsafe.Clean(string(b))), nil
 }
 
+// objectYAML is one object as a YAML document for the terminal or an editor:
+// as it is stored, or as a manifest (what apply -f takes back). It is the
+// one place an object is written as YAML.
+func objectYAML(obj json.RawMessage, manifest bool) ([]byte, error) {
+	if manifest {
+		m, err := manifestOf(obj)
+		if err != nil {
+			return nil, err
+		}
+		if obj, err = json.Marshal(m); err != nil {
+			return nil, err
+		}
+	}
+	return toYAML(obj)
+}
+
 // objectDocs writes each object of a get response as a YAML document, as a
-// manifest (what apply -f takes) when manifest is set.
+// manifest when manifest is set.
 func objectDocs(w io.Writer, raw []byte, manifest bool) error {
 	var res struct {
 		Objects []struct {
@@ -401,17 +423,7 @@ func objectDocs(w io.Writer, raw []byte, manifest bool) error {
 		return err
 	}
 	for _, o := range res.Objects {
-		obj := o.Object
-		if manifest {
-			m, err := manifestOf(obj)
-			if err != nil {
-				return err
-			}
-			if obj, err = json.Marshal(m); err != nil {
-				return err
-			}
-		}
-		y, err := toYAML(obj)
+		y, err := objectYAML(o.Object, manifest)
 		if err != nil {
 			return err
 		}

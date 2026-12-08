@@ -2,6 +2,7 @@
   "objects": [
     {
       "digest": "sha256:0123456789abcdef0123456789abcdef",
+      "generation": 7,
       "local": true,
       "object": {
         "apiVersion": "warren/v1",

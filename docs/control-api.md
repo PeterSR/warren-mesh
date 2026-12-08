@@ -153,7 +153,7 @@ is a terminal, so a script that reads the answer passes `-o json`.
 | `wide` | the text with more columns |
 | `json` | the API's answer, indented |
 | `yaml` | the same data as YAML |
-| `name` | one `kind/name` per line, where that makes sense (`members`, `peers`, `get`, changes, `gc`, `init`, `join`, `peers label`, `endorse`, `rollout skip`) |
+| `name` | one `kind/name` per line (lower case kind), where that makes sense (`members`, `peers`, `get`, changes, `gc`, `init`, `join`, `peers label`, `endorse`, `rollout skip`) |
 | `manifest` | `get` only: the objects as `apply -f` takes them |
 
 `--no-headers` leaves the column headers out of a table. A mode a command does
@@ -166,8 +166,8 @@ columns and the kind's own:
 
 ```
 $ warren get programs
-NAME    NODE     SEQ   AGE   PATH                          ENABLED
-bench   laptop   7     2d    /usr/local/bin/warren-bench   yes
+NAME    NODE     GENERATION   AGE   PATH                          ENABLED
+bench   laptop   7            2d    /usr/local/bin/warren-bench   yes
 ```
 
 `warren status` shows:
@@ -190,8 +190,16 @@ agent         yes      yes   ok        12s
 ```
 
 followed by PROGRAMS, SECRETS and GUARDS tables when there is something to
-list. `get` shows `SEQ`, the signer's sequence number of the version, where the
-JSON has `seq`.
+list.
+
+`-o name` writes `kind/name` with the kind in lower case singular (`program/bench`,
+`peer/agent`, `bundle/sha256:...`). `get` and `delete` take that form back,
+as well as `<kind> <name>`, so `warren get programs -o name | xargs warren delete`
+works. An unknown kind is refused before the call. `get` shows `GENERATION`
+(the `generation` of the object list, left out for a request and a staged
+object); `-o wide` adds `SEQ`, the signer's sequence number. A text value that
+a table would change (several lines, padding) is shown by its size in
+`secret reveal`; `-o json` has it whole.
 
 ### Changes
 

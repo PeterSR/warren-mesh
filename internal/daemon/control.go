@@ -643,12 +643,15 @@ func (d *Daemon) localChange(v *object.Version) Change {
 
 // ObjectView is a stored object as `warren get` shows it.
 type ObjectView struct {
-	Object  object.Object `json:"object"`
-	Digest  string        `json:"digest,omitempty"`
-	Signer  string        `json:"signer,omitempty"`
-	Seq     uint64        `json:"seq,omitempty"`
-	Staged  bool          `json:"staged,omitempty"`
-	Request bool          `json:"request,omitempty"`
+	Object object.Object `json:"object"`
+	Digest string        `json:"digest,omitempty"`
+	Signer string        `json:"signer,omitempty"`
+	Seq    uint64        `json:"seq,omitempty"`
+	// Generation is the generation this node committed the object at, when
+	// this version is the committed one (not for a request or a staged object).
+	Generation uint64 `json:"generation,omitempty"`
+	Staged     bool   `json:"staged,omitempty"`
+	Request    bool   `json:"request,omitempty"`
 	// Local is set for this node's own objects that its operator applied
 	// (staged, or committed by this node with no other author, request or
 	// bundle: locallyApplied). `warren add` changes only those.
@@ -705,7 +708,14 @@ func (d *Daemon) Objects(kind, name, node string) ([]ObjectView, error) {
 		// Local: this node's own committed object or wish, in its scope, as
 		// its operator applied it; never a request it sent to another node.
 		local := (role == object.RoleCommitted || role == object.RoleWish) && v.Object.Metadata.Scope == self && locallyApplied(v, self)
-		out = append(out, ObjectView{Object: v.Object, Digest: row.Digest, Signer: row.Signer, Seq: row.Seq, Request: role == object.RoleRequest,
+		var gen uint64
+		if role == object.RoleCommitted || role == object.RoleWish {
+			id := object.Identity{Kind: v.Object.Kind, Scope: v.Object.Metadata.Scope, Name: v.Object.Metadata.Name}
+			if c, err := d.node.Store().Committed(id.Key()); err == nil && c.Digest == row.Digest {
+				gen = c.Gen
+			}
+		}
+		out = append(out, ObjectView{Object: v.Object, Digest: row.Digest, Signer: row.Signer, Seq: row.Seq, Generation: gen, Request: role == object.RoleRequest,
 			Local: local})
 	}
 	slices.SortFunc(out, func(a, b ObjectView) int {

@@ -210,9 +210,11 @@ func TestTableAlignsWideCharacters(t *testing.T) {
 		{"東京サーバ", "ok", "2"},
 		{"café", "ok", "3"},
 		{"\U0001F600 smile", "", "4"},
+		{strings.Repeat("\U0001F680", 12) + " ed25519:FAKE", "ok", "5"},
+		{"\u2b50\U0001FA90", "ok", "6"},
 	})
 	lines := strings.Split(strings.TrimRight(d.buf.String(), "\n"), "\n")
-	if len(lines) != 5 {
+	if len(lines) != 7 {
 		t.Fatalf("%q", lines)
 	}
 	// The second column starts at the same display column on every line.
@@ -231,6 +233,11 @@ func TestTableAlignsWideCharacters(t *testing.T) {
 		}
 		if col != want {
 			t.Errorf("column at %d, want %d in %q", col, want, l)
+		}
+	}
+	for _, w := range []string{"\U0001F680", "\U0001FA90", "\u2b50", "\u231a", "\U0001F004", "\U0001B000"} {
+		if displayWidth(w) != 2 {
+			t.Errorf("%U is %d wide, want 2", []rune(w)[0], displayWidth(w))
 		}
 	}
 	if displayWidth("東京") != 4 || displayWidth("é") != 1 || displayWidth("\U0001F600") != 2 {
@@ -299,6 +306,57 @@ func TestMainShowsOnlyListedViews(t *testing.T) {
 	for key := range views {
 		if !found[key] && key != "version" {
 			t.Errorf("views has %q, which main.go does not show", key)
+		}
+	}
+}
+
+// get's NODE falls back to a short key when the members call gives no name,
+// and shows ENABLED's default for a Program that does not say.
+func TestGetNodeFallbackAndDefaults(t *testing.T) {
+	useFixedClock(t)
+	fx := fixtures(t)
+	v := getView(viewArgs{pos: []string{"programs"}, nodes: func() map[string]string { return nil }})
+	var buf bytes.Buffer
+	if err := v.write(&buf, outputOpts{mode: modeText}, fx["get"]["programs"]); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "zjDWVm0-") || strings.Contains(buf.String(), "laptop") {
+		t.Errorf("no short key fallback:\n%s", buf.String())
+	}
+	if strings.Count(buf.String(), "yes") != 2 {
+		t.Errorf("ENABLED has no default:\n%s", buf.String())
+	}
+	// An empty answer to a kind asked for still has that kind's columns.
+	buf.Reset()
+	if err := v.write(&buf, outputOpts{mode: modeText}, []byte(`{"objects":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "PATH") || strings.Contains(buf.String(), "KIND") {
+		t.Errorf("empty get lacks the kind's columns: %q", buf.String())
+	}
+}
+
+// get and delete read the kind the same way, and refuse a word nobody knows.
+func TestKindArgs(t *testing.T) {
+	for _, tc := range []struct {
+		pos        []string
+		kind, name string
+		bad        bool
+	}{
+		{nil, "", "", false},
+		{[]string{"programs"}, "Program", "", false},
+		{[]string{"prog", "x"}, "Program", "x", false},
+		{[]string{"Program", "x"}, "Program", "x", false},
+		{[]string{"program/x"}, "Program", "x", false},
+		{[]string{"nodes"}, "Node", "", false},
+		{[]string{"progam"}, "", "", true},
+		{[]string{"program/x", "y"}, "", "", true},
+		{[]string{"program/"}, "", "", true},
+		{[]string{"program", "x", "y"}, "", "", true},
+	} {
+		kind, name, err := kindArgs(tc.pos)
+		if (err != nil) != tc.bad || kind != tc.kind || name != tc.name {
+			t.Errorf("%v: %q %q %v", tc.pos, kind, name, err)
 		}
 	}
 }

@@ -5,6 +5,7 @@ STATE:       active
 MEMBERS:     3
 GENERATION:  42
 SUPERVISOR:  systemd
+UNREADABLE:  Program/broken (staged, unreadable: warren delete Kind/name drops one)
 STALE:       1 object deployed by a key the policy no longer accepts
 STORE:       1.2 MiB of 256.0 MiB, 14 versions, 0 parked
 

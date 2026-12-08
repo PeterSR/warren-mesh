@@ -101,6 +101,9 @@
     }
   ],
   "staged": 0,
+  "stagedUnreadable": [
+    "Program/broken"
+  ],
   "staleBy": [
     {
       "by": "ed25519:k",

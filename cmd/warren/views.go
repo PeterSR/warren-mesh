@@ -67,6 +67,9 @@ var statusView = outView{text: textOf(func(d *doc, s daemon.Status) {
 	if s.Staged > 0 {
 		d.kv("STAGED", plural(s.Staged, "object")+" waiting for init or join")
 	}
+	if len(s.StagedUnreadable) > 0 {
+		d.kv("UNREADABLE", strings.Join(s.StagedUnreadable, ",")+" (staged, unreadable: warren delete Kind/name drops one)")
+	}
 	if len(s.StaleBy) > 0 {
 		d.kv("STALE", plural(len(s.StaleBy), "object")+" deployed by a key the policy no longer accepts")
 	}
@@ -99,8 +102,7 @@ var statusView = outView{text: textOf(func(d *doc, s daemon.Status) {
 	}
 	if len(s.Peers) > 0 {
 		d.section("PEERS")
-		d.table(peerCols(false), peerRows(s.Peers, false))
-		_ = d
+		d.table(peerCols(false), peerRows(s.Peers))
 	}
 	if len(s.Programs) > 0 {
 		var rows [][]string
@@ -109,7 +111,7 @@ var statusView = outView{text: textOf(func(d *doc, s daemon.Status) {
 			if !p.Enabled && state != "" {
 				state += " (disabled)"
 			}
-			rows = append(rows, []string{p.Name, state, ageOf(p.Since), pidText(p.PID), restartText(p.Restarts), p.Detail})
+			rows = append(rows, []string{p.Name, state, ageOf(p.Since), pidText(p.PID), fmt.Sprint(p.Restarts), p.Detail})
 		}
 		d.section("PROGRAMS")
 		d.table([]col{{"NAME", false}, {"STATE", false}, {"AGE", false}, {"PID", true}, {"RESTARTS", true}, {"DETAIL", true}}, rows)
@@ -142,8 +144,6 @@ func pidText(n int) string {
 	return fmt.Sprint(n)
 }
 
-func restartText(n int) string { return fmt.Sprint(n) }
-
 // peerCols are the columns of a peers table: in status the labels are wide,
 // in the peers command they are the point.
 func peerCols(labelsShown bool) []col {
@@ -151,7 +151,7 @@ func peerCols(labelsShown bool) []col {
 		{"LABELS", !labelsShown}, {"KEY", true}, {"OFFSET", true}, {"RTT", true}}
 }
 
-func peerRows(peers []daemon.PeerStatus, _ bool) [][]string {
+func peerRows(peers []daemon.PeerStatus) [][]string {
 	var rows [][]string
 	for _, p := range peers {
 		active := yesNo(p.Active)
@@ -198,7 +198,7 @@ type peersResponse struct {
 
 var peersView = outView{
 	text: textOf(func(d *doc, r peersResponse) {
-		d.table(peerCols(true), peerRows(r.Peers, true))
+		d.table(peerCols(true), peerRows(r.Peers))
 	}),
 	name: namesOf(func(r peersResponse) []string {
 		var out []string
@@ -213,13 +213,14 @@ var peersView = outView{
 // printer columns of its kind can read it.
 type objectsResponse struct {
 	Objects []struct {
-		Object  json.RawMessage `json:"object"`
-		Digest  string          `json:"digest"`
-		Signer  string          `json:"signer"`
-		Seq     uint64          `json:"seq"`
-		Staged  bool            `json:"staged"`
-		Request bool            `json:"request"`
-		Local   bool            `json:"local"`
+		Object     json.RawMessage `json:"object"`
+		Digest     string          `json:"digest"`
+		Signer     string          `json:"signer"`
+		Seq        uint64          `json:"seq"`
+		Generation uint64          `json:"generation"`
+		Staged     bool            `json:"staged"`
+		Request    bool            `json:"request"`
+		Local      bool            `json:"local"`
 	} `json:"objects"`
 }
 
@@ -237,7 +238,7 @@ func objectNames(r objectsResponse) []string {
 	for _, o := range r.Objects {
 		var h objectHead
 		_ = json.Unmarshal(o.Object, &h)
-		out = append(out, h.Kind+"/"+h.Metadata.Name)
+		out = append(out, object.KindWord(h.Kind)+"/"+h.Metadata.Name)
 	}
 	return out
 }
@@ -253,26 +254,31 @@ func getView(a viewArgs) outView {
 			if a.nodes != nil && len(r.Objects) > 0 {
 				members = a.nodes()
 			}
-			kinds := map[string]bool{}
 			heads := make([]objectHead, len(r.Objects))
+			kinds := map[string]bool{}
 			for i, o := range r.Objects {
 				_ = json.Unmarshal(o.Object, &heads[i])
 				kinds[heads[i].Kind] = true
 			}
-			var own []object.PrinterColumn
-			single := false
-			if len(kinds) == 1 {
-				p, ok := object.PrintOf(heads[0].Kind)
-				own, single = p.Columns, ok
+			// The columns are those of the kind asked for; a listing of
+			// every kind, or of a kind with no entry, has the common ones.
+			asked, _, _ := kindArgs(a.pos)
+			if asked == "" && len(kinds) == 1 {
+				asked = heads[0].Kind
 			}
-			cols := []col{{"NAME", false}, {"NODE", false}, {"SEQ", false}, {"AGE", false}}
+			p, single := object.PrintOf(asked)
+			var own []object.PrinterColumn
+			if single {
+				own = p.Columns
+			}
+			cols := []col{{"NAME", false}, {"NODE", false}, {"GENERATION", false}, {"AGE", false}}
 			if !single {
 				cols = append([]col{{"KIND", false}}, cols...)
 			}
 			for _, c := range own {
 				cols = append(cols, col{c.Header, c.Wide})
 			}
-			cols = append(cols, col{"SIGNER", true}, col{"DIGEST", true}, col{"FLAGS", true})
+			cols = append(cols, col{"SEQ", true}, col{"SIGNER", true}, col{"DIGEST", true}, col{"FLAGS", true})
 			var rows [][]string
 			for i, o := range r.Objects {
 				node := ""
@@ -286,7 +292,10 @@ func getView(a viewArgs) outView {
 				if t, err := hlc.Parse(heads[i].Metadata.Created); err == nil && t.Wall > 0 {
 					objAge = relAge(time.Unix(0, t.Wall))
 				}
-				seq := ""
+				gen, seq := "", ""
+				if o.Generation != 0 {
+					gen = fmt.Sprint(o.Generation)
+				}
 				if o.Seq != 0 {
 					seq = fmt.Sprint(o.Seq)
 				}
@@ -303,13 +312,13 @@ func getView(a viewArgs) outView {
 				if !single {
 					row = append(row, heads[i].Kind)
 				}
-				row = append(row, heads[i].Metadata.Name, node, seq, objAge)
+				row = append(row, heads[i].Metadata.Name, node, gen, objAge)
 				var obj any
 				_ = json.Unmarshal(o.Object, &obj)
 				for _, c := range own {
 					row = append(row, columnValue(obj, c))
 				}
-				row = append(row, o.Signer, shortDigest(o.Digest), strings.Join(flags, ","))
+				row = append(row, seq, o.Signer, shortDigest(o.Digest), strings.Join(flags, ","))
 				rows = append(rows, row)
 			}
 			d.table(cols, rows)
@@ -327,6 +336,13 @@ func getView(a viewArgs) outView {
 // columnValue reads a printer column's path out of a decoded object and
 // shows it by the column's type; a value that is not there is "".
 func columnValue(obj any, c object.PrinterColumn) string {
+	if s := columnText(obj, c); s != "" {
+		return s
+	}
+	return c.Default
+}
+
+func columnText(obj any, c object.PrinterColumn) string {
 	v := obj
 	for _, step := range strings.Split(strings.TrimPrefix(c.Path, "."), ".") {
 		m, ok := v.(map[string]any)
@@ -525,7 +541,7 @@ func endorseView(a viewArgs) outView {
 	}, func(_ viewArgs, raw []byte) ([]string, error) {
 		var c changeResult
 		err := json.Unmarshal(raw, &c)
-		return []string{c.Kind + "/" + c.Name}, err
+		return []string{object.KindWord(c.Kind) + "/" + c.Name}, err
 	}, a)
 }
 
@@ -543,7 +559,7 @@ func rolloutSkipView(a viewArgs) outView {
 	}, func(_ viewArgs, raw []byte) ([]string, error) {
 		var c changeResult
 		err := json.Unmarshal(raw, &c)
-		return []string{c.Kind + "/" + c.Name}, err
+		return []string{object.KindWord(c.Kind) + "/" + c.Name}, err
 	}, a)
 }
 
@@ -619,7 +635,7 @@ var changesView = outView{
 	name: namesOf(func(r changesResponse) []string {
 		var out []string
 		for _, c := range r.Changes {
-			out = append(out, c.Kind+"/"+c.Name)
+			out = append(out, object.KindWord(c.Kind)+"/"+c.Name)
 		}
 		return out
 	}),
@@ -650,6 +666,11 @@ var revealView = outView{text: textOf(func(d *doc, r revealResponse) {
 	var rows [][]string
 	for _, k := range keys {
 		if v, ok := r.Data[k]; ok {
+			// A value the table would change (lines joined, spaces trimmed,
+			// something dropped) is not shown as if it were the value.
+			if cell(v) != v {
+				v = fmt.Sprintf("<text, %d bytes, %s>", len(v), plural(strings.Count(v, "\n")+1, "line"))
+			}
 			rows = append(rows, []string{k, v})
 		} else {
 			rows = append(rows, []string{k, fmt.Sprintf("<binary, %d bytes>", len(r.Binary[k]))})
@@ -680,4 +701,32 @@ func revealJSON(name, from, epoch string, data map[string][]byte) []byte {
 	}
 	raw, _ := json.Marshal(out)
 	return bytes.TrimSpace(raw)
+}
+
+// kindArgs reads the kind and name words of get and delete: a kind (any
+// spelling the registry knows), then a name, or kind/name in one word. A
+// kind word nobody knows is an error, not a query that finds nothing.
+func kindArgs(pos []string) (kind, name string, err error) {
+	if len(pos) == 0 {
+		return "", "", nil
+	}
+	word := pos[0]
+	rest := pos[1:]
+	if w, n, ok := strings.Cut(word, "/"); ok {
+		if len(rest) > 0 || n == "" {
+			return "", "", fmt.Errorf("%q is kind/name: give nothing after it", word)
+		}
+		word, rest = w, []string{n}
+	}
+	if len(rest) > 1 {
+		return "", "", fmt.Errorf("too many arguments: a kind and a name")
+	}
+	kind, ok := object.ResolveKind(word)
+	if !ok {
+		return "", "", fmt.Errorf("unknown kind %q (programs, services, links, nodes, secrets, ...: see warren --help)", word)
+	}
+	if len(rest) == 1 {
+		name = rest[0]
+	}
+	return kind, name, nil
 }

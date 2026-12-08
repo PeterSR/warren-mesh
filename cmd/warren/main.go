@@ -69,9 +69,11 @@ func usage(w io.Writer) {
                                without .exe); existing objects someone else wrote are
                                left alone, and this side's keep what the node changed
                                (docs/link-api.md)
-  get [kind [name]] [--node n] [-o yaml|manifest]
-                               show objects (--node "*": every signer's); -o manifest
-                               prints them as apply -f takes them back
+  get [kind [name]] [--node n] [-o wide|json|yaml|name|manifest]
+                               show objects (--node "*": every signer's); a kind is
+                               written Program, program, programs or prog, and
+                               kind/name works too; -o manifest prints them as
+                               apply -f takes them back
   delete <kind> <name> [--node n]
   delete -f <file> [--node n]
   delete --by <key> [--node n] delete everything a key deployed
@@ -131,6 +133,9 @@ func usage(w io.Writer) {
                                this node's key and state
   clock reset                  set the clock floor to the wall time
   version
+
+Output: commands that show an answer print text, and take -o text|wide|json|yaml|name
+(also --output) and --no-headers. Scripts read -o json.
 
 With --node the change is sent to that member as signed requests, in order,
 and each waits for the member's decision.
@@ -443,10 +448,21 @@ func main() {
 		}
 	}
 	pos = append(pos, afterDashes...)
-	outGiven := false
-	fs.Visit(func(f *flag.Flag) { outGiven = outGiven || f.Name == "o" || f.Name == "output" })
-	if _, ok := views[cmd]; !ok && outGiven {
-		die(fmt.Errorf("-o is not available for %s", cmd))
+	// The output flags are checked once, before anything is read or sent.
+	outGiven, headersGiven := false, false
+	fs.Visit(func(f *flag.Flag) {
+		outGiven = outGiven || f.Name == "o" || f.Name == "output"
+		headersGiven = headersGiven || f.Name == "no-headers"
+	})
+	if mkView, ok := views[cmd]; ok {
+		if err := mkView(viewArgs{pos: pos}).check(cmd, *outMode); err != nil {
+			die(err)
+		}
+		if cmd == "secret reveal" && len(pos) == 2 && outGiven {
+			die(errors.New("secret reveal with a value name writes the value raw: -o does not apply"))
+		}
+	} else if outGiven || headersGiven {
+		die(fmt.Errorf("-o and --no-headers are not available for %s", cmd))
 	}
 	if cmd == "version" {
 		(&client{out: outputOpts{mode: *outMode, noHeaders: *noHeaders}}).render("version", viewArgs{}, versionJSON())
@@ -707,10 +723,9 @@ func main() {
 		}
 		ctl.show("init", viewArgs{}, "POST", "/v1/control/init", map[string]string{"node": *node})
 	case "invite":
-		ctl.checkMode("invite", viewArgs{})
 		var res struct{ Code string }
 		ictx, icancel := context.WithTimeout(context.Background(), 6*time.Minute)
-		err := ctl.call(ictx, "POST", "/v1/control/invites", map[string]string{"node": *node, "ttl": *ttl, "link": *link}, &res)
+		err := ctl.call(ictx, "POST", "/v1/control/invites", map[string]string{"node": *node, "ttl": *ttl, "link": *link}, &res) // output:ok the command shows none of the answer, or the view does
 		icancel()
 		if err != nil {
 			var refusal *upgrade.Error
@@ -811,16 +826,16 @@ func main() {
 		}
 	case "get":
 		q := url.Values{}
-		if len(pos) > 0 {
-			// programs, program, prog and Program all name the kind.
-			kind, ok := object.ResolveKind(pos[0])
-			if !ok {
-				kind = pos[0]
-			}
+		// programs, program, prog, Program and program/name all name the kind.
+		kind, name, err := kindArgs(pos)
+		if err != nil {
+			die(err)
+		}
+		if kind != "" {
 			q.Set("kind", kind)
 		}
-		if len(pos) > 1 {
-			q.Set("name", pos[1])
+		if name != "" {
+			q.Set("name", name)
 		}
 		if *node != "" {
 			q.Set("node", *node)
@@ -841,8 +856,15 @@ func main() {
 				refs = append(refs, map[string]string{"kind": o.Kind, "name": o.Metadata.Name})
 			}
 			req["objects"] = refs
-		case len(pos) == 2:
-			req["objects"] = []map[string]string{{"kind": canonicalKind(pos[0]), "name": pos[1]}}
+		case len(pos) > 0:
+			kind, name, err := kindArgs(pos)
+			if err != nil {
+				die(err)
+			}
+			if kind == "" || name == "" {
+				die(fmt.Errorf("delete needs <kind> <name>, <kind>/<name>, -f <file> or --by <key>"))
+			}
+			req["objects"] = []map[string]string{{"kind": kind, "name": name}}
 		default:
 			die(fmt.Errorf("delete needs <kind> <name>, -f <file> or --by <key>"))
 		}
@@ -879,10 +901,7 @@ func main() {
 			Name, From, Epoch string
 			Data              map[string][]byte
 		}
-		if len(pos) == 1 {
-			ctl.checkMode("secret reveal", viewArgs{})
-		}
-		ctl.do("POST", "/v1/control/secrets/reveal", map[string]string{"name": pos[0], "from": *secretFrom}, &res)
+		ctl.do("POST", "/v1/control/secrets/reveal", map[string]string{"name": pos[0], "from": *secretFrom}, &res) // output:ok the command shows none of the answer, or the view does
 		if len(pos) == 2 {
 			v, ok := res.Data[pos[1]]
 			if !ok {
@@ -905,16 +924,6 @@ func main() {
 		usage(termErr())
 		os.Exit(2)
 	}
-}
-
-// canonicalKind lets an operator type a kind in any case.
-func canonicalKind(s string) string {
-	for _, k := range object.Kinds() {
-		if strings.EqualFold(k, s) {
-			return k
-		}
-	}
-	return s
 }
 
 func die(err error) {
@@ -982,7 +991,7 @@ func (c *client) call(ctx context.Context, method, path string, body, out any) e
 func (c *client) do(method, path string, body, out any) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
-	if err := c.call(ctx, method, path, body, out); err != nil {
+	if err := c.call(ctx, method, path, body, out); err != nil { // output:ok the command shows none of the answer, or the view does
 		die(explain(err))
 	}
 }
@@ -1003,19 +1012,10 @@ func explain(err error) error {
 // show makes the call and shows its response through the command's view.
 // A mode the view does not take is refused before the call is made.
 func (c *client) show(cmd string, a viewArgs, method, path string, body any) []byte {
-	c.checkMode(cmd, a)
 	var raw json.RawMessage
-	c.do(method, path, body, &raw)
+	c.do(method, path, body, &raw) // output:ok the command shows none of the answer, or the view does
 	c.render(cmd, a, raw)
 	return raw
-}
-
-// checkMode refuses a mode the command's view does not take. Commands that
-// change something call it before they do.
-func (c *client) checkMode(cmd string, a viewArgs) {
-	if err := views[cmd](a).check(cmd, c.out.mode); err != nil {
-		die(err)
-	}
 }
 
 // render shows a response through the command's view, on standard output
@@ -1037,7 +1037,7 @@ func (c *client) memberNames() map[string]string {
 	var res membersResponse
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if c.call(ctx, "GET", "/v1/control/members", nil, &res) != nil {
+	if c.call(ctx, "GET", "/v1/control/members", nil, &res) != nil { // output:ok the command shows none of the answer, or the view does
 		return nil
 	}
 	out := map[string]string{}

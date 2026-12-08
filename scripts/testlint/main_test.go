@@ -357,17 +357,30 @@ func TestProdLintOutputLayer(t *testing.T) {
 		"cmd/warren/render.go": strings.ReplaceAll(body, "yaml.Marshal(v)", "_ = 0"),
 		"cmd/other/ok.go":      body,
 	})
-	var lines []string
 	for _, g := range got {
-		if !strings.Contains(g, "cmd/warren/bad.go:") || !strings.Contains(g, "output layer") && !strings.Contains(g, "outside render.go") {
+		if !strings.Contains(g, "cmd/warren/bad.go:") || !strings.Contains(g, "outside render.go") {
 			t.Fatalf("unexpected finding %q in %v", g, got)
 		}
-		lines = append(lines, g[strings.Index(g, "bad.go:"):strings.Index(g, "bad.go:")+10])
 	}
 	if len(got) != 4 {
 		t.Fatalf("got %v, want one finding for each of the four calls in bad.go and none in render.go", got)
 	}
-	_ = lines
+}
+
+// A command that calls the control API itself (client.do or client.call) is
+// flagged unless it says why, so output cannot bypass the views.
+func TestProdLintOutputCalls(t *testing.T) {
+	body := "package main\n\ntype client struct{}\n\nfunc (c *client) do()   {}\nfunc (c *client) call() {}\n\nfunc f(c *client) {\n" +
+		"\tc.do()%[1]s\n\tc.call()%[1]s\n}\n"
+	got := lintRoot(t, map[string]string{
+		"cmd/warren/bad.go":    fmt.Sprintf(body, ""),
+		"cmd/warren/ok.go":     fmt.Sprintf(body, " // output:ok shows none of it"),
+		"cmd/warren/render.go": fmt.Sprintf(body, ""),
+		"cmd/other/bad.go":     fmt.Sprintf(body, ""),
+	})
+	if len(got) != 2 || !strings.Contains(got[0], "cmd/warren/bad.go:10") || !strings.Contains(got[1], "cmd/warren/bad.go:9") {
+		t.Fatalf("got %v", got)
+	}
 }
 
 func TestTmpLiteral(t *testing.T) {

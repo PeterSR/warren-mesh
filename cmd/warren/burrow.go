@@ -69,7 +69,7 @@ func burrow(ctx context.Context, c *client, opt daemon.InstallOptions, target st
 		return errors.New("--node expects a valid node name")
 	}
 	var status daemon.Status
-	if err := c.call(ctx, http.MethodGet, "/v1/control/status", nil, &status); err != nil {
+	if err := c.call(ctx, http.MethodGet, "/v1/control/status", nil, &status); err != nil { // output:ok reads the answer for its own logic and shows none of it
 		return err
 	}
 	if status.Mesh == "" || status.State != "active" {
@@ -138,7 +138,7 @@ func burrow(ctx context.Context, c *client, opt daemon.InstallOptions, target st
 		return err
 	}
 	var nodes struct{ Objects []daemon.ObjectView }
-	if err := c.call(ctx, http.MethodGet, "/v1/control/objects?kind=Node", nil, &nodes); err != nil {
+	if err := c.call(ctx, http.MethodGet, "/v1/control/objects?kind=Node", nil, &nodes); err != nil { // output:ok reads the answer for its own logic and shows none of it
 		return err
 	}
 	for _, n := range nodes.Objects {
@@ -322,7 +322,7 @@ func awaitBurrow(ctx context.Context, c *client, path string, attempt *burrowAtt
 		}
 		if key != "" {
 			var now daemon.Status
-			if err := c.call(wait, http.MethodGet, "/v1/control/status", nil, &now); err != nil {
+			if err := c.call(wait, http.MethodGet, "/v1/control/status", nil, &now); err != nil { // output:ok reads the answer for its own logic and shows none of it
 				return err
 			}
 			if peerUp(now, key) {
@@ -350,7 +350,7 @@ func awaitBurrow(ctx context.Context, c *client, path string, attempt *burrowAtt
 // that use them. A Link the target's preset lacks cannot take one.
 func sponsorLinkShared(ctx context.Context, c *client, m *bundle.Manifest, dir string, add func(name, path string, mode int64) error) ([]string, error) {
 	var links struct{ Objects []daemon.ObjectView }
-	if err := c.call(ctx, http.MethodGet, "/v1/control/objects?kind=Link", nil, &links); err != nil {
+	if err := c.call(ctx, http.MethodGet, "/v1/control/objects?kind=Link", nil, &links); err != nil { // output:ok reads the answer for its own logic and shows none of it
 		return nil, err
 	}
 	have := map[string]bool{}
@@ -736,7 +736,7 @@ func temporaryLink(ctx context.Context, runtime, exe, configFile string) (string
 
 func burrowTicket(ctx context.Context, c *client, token, link, node string, finish bool) (redemption, error) {
 	var red redemption
-	err := c.call(ctx, http.MethodPost, "/v1/control/burrow-invite", map[string]any{"token": token, "link": link, "node": node, "finish": finish}, &red)
+	err := c.call(ctx, http.MethodPost, "/v1/control/burrow-invite", map[string]any{"token": token, "link": link, "node": node, "finish": finish}, &red) // output:ok reads the answer for its own logic and shows none of it
 	return red, err
 }
 
@@ -782,7 +782,7 @@ func settleBurrow(ctx context.Context, c *client, key string, unmanaged bool) er
 	var last error
 	for {
 		var status daemon.Status
-		if err := c.call(wait, http.MethodGet, "/v1/control/status", nil, &status); err != nil {
+		if err := c.call(wait, http.MethodGet, "/v1/control/status", nil, &status); err != nil { // output:ok reads the answer for its own logic and shows none of it
 			return settleFailure(ctx, wait, err, last)
 		}
 		err := confirmBurrow(wait, c, status, key, unmanaged)
@@ -827,7 +827,7 @@ func confirmBurrow(ctx context.Context, c *client, status daemon.Status, key str
 		}
 		if !unmanaged {
 			var remote daemon.Status
-			if err := c.call(ctx, http.MethodGet, "/v1/control/manage/status?node="+url.QueryEscape(key), nil, &remote); err != nil {
+			if err := c.call(ctx, http.MethodGet, "/v1/control/manage/status?node="+url.QueryEscape(key), nil, &remote); err != nil { // output:ok reads the answer for its own logic and shows none of it
 				// The target answers not granted until it commits the policy
 				// that carries the grant, which its daemon retries: wait for it.
 				return fmt.Errorf("target joined, but its management grant is unavailable: %w (%w)", err, errBurrowSettling)

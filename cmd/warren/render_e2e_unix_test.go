@@ -101,7 +101,9 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 		mu.Lock()
 		calls = append(calls, r.Method+" "+p)
 		mu.Unlock()
+		mu.Lock()
 		raw, ok := responses[r.Method+" "+p]
+		mu.Unlock()
 		if !ok {
 			http.Error(w, "unexpected "+r.Method+" "+p, 500)
 			return
@@ -166,13 +168,30 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 			t.Errorf("%v: default output %q (exit %d)", c.args, stdout, code)
 		}
 	}
+	// A change that stopped part way shows what committed, then exits 1.
+	mu.Lock()
+	responses["POST /v1/control/delete"] = []byte(`{"changes":[{"kind":"Program","name":"bench","outcome":"committed","generation":9}],"stopped":"the store is full"}`)
+	mu.Unlock()
+	if stdout, stderr, code := run("delete", "Program", "bench"); code != 1 || !strings.Contains(stdout, "Program/bench committed") || !strings.Contains(stderr, "stopped: the store is full") {
+		t.Errorf("stopped change: exit %d, stdout %q, stderr %q", code, stderr, stdout)
+	}
+	// An unknown kind is refused before any call.
+	for _, args := range [][]string{{"get", "progam"}, {"delete", "progam", "x"}} {
+		_, stderr, code := run(args...)
+		mu.Lock()
+		n := len(calls)
+		mu.Unlock()
+		if code == 0 || !strings.Contains(stderr, "unknown kind") || n != 0 {
+			t.Errorf("%v: exit %d, %q, %d calls", args, code, stderr, n)
+		}
+	}
 	// --output is -o, and --no-headers takes the headers off.
 	out, _, code := run("members", "--output", "text", "--no-headers")
 	if code != 0 || strings.Contains(out, "ACTIVE") || !strings.Contains(out, "laptop") {
 		t.Errorf("--output text --no-headers: %q", out)
 	}
 	// A command that is not in the layer refuses -o.
-	if _, stderr, code := run("preset", "keys", "-o", "json"); code == 0 || !strings.Contains(stderr, "-o is not available") {
+	if _, stderr, code := run("preset", "keys", "-o", "json"); code == 0 || !strings.Contains(stderr, "are not available") {
 		t.Errorf("-o on a command outside the layer: exit %d, %q", code, stderr)
 	}
 }

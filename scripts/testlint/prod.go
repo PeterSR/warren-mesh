@@ -6,7 +6,6 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +22,12 @@ const termsafeAnnotation = "termsafe:ok"
 // outputLayerFile is the one file of cmd/warren that writes JSON and YAML of
 // an API response.
 const outputLayerFile = "render.go"
+
+// outputAnnotation allows a command in cmd/warren to call the control API
+// itself (client.do or client.call) rather than through client.show; a reason
+// must follow: it says that the command shows none of the answer, or shows it
+// by its own rules that clean it.
+const outputAnnotation = "output:ok"
 
 // prodSkipDirs are the directories that may make the raw calls: the
 // primitives themselves and the repository's own tooling.
@@ -122,7 +127,8 @@ func checkProdFile(path, rel string) ([]finding, error) {
 	r := newReporter(fset, f, rel, allowedLines(fset, f, fsutilAnnotation))
 	termAllowed := allowedLines(fset, f, termsafeAnnotation)
 	inCLI := rel == "cmd/warren" || strings.HasPrefix(rel, "cmd/warren/")
-	inOutputLayer := inCLI && filepath.Base(path) == outputLayerFile
+	inOutputLayer := rel == "cmd/warren/"+outputLayerFile
+	outputAllowed := allowedLines(fset, f, outputAnnotation)
 	// flagHard is a finding no annotation silences: what the rule protects
 	// has one owner, and a reason written at the call site cannot change that.
 	flagHard := func(pos token.Pos, what string) {
@@ -237,6 +243,10 @@ func checkProdFile(path, rel string) ([]finding, error) {
 				// layer's: JSON and YAML are written once, from the raw
 				// response, and a command gives it a text renderer.
 				r.flagIn(nil, "outputlayer", r.enclosing(n.Pos()), n.Pos(), fmt.Sprintf("%s: JSON or YAML of an API response written outside %s (give the command a view in cmd/warren/views.go; not suppressible)", types.ExprString(n.Fun), outputLayerFile))
+			case inCLI && !inOutputLayer && pkg == "" && local == "" && (name == "do" || name == "call"):
+				// A command that makes its own call can print its own text of
+				// the answer, with lines another host chose.
+				r.flagIn(outputAllowed, "outputlayer", r.enclosing(n.Pos()), n.Pos(), fmt.Sprintf("%s: a control API call outside client.show, whose answer a command may print its own way (show it through a view in cmd/warren/views.go, or annotate with // %s <reason>)", types.ExprString(n.Fun), outputAnnotation))
 			case inCLI && ((pkg == "encoding/json" && name == "MarshalIndent") || (pkg == "fmt" && (name == "Print" || name == "Printf" || name == "Println"))):
 				// JSON from a remote host, or text printed straight past
 				// the CLI's output helpers (outf, outln, termOut, termErr),

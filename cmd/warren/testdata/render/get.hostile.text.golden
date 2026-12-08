@@ -1,5 +1,5 @@
-KIND      NAME                             NODE     SEQ      AGE
-Program   bencha[2J[31mfake forged: line   laptop   7        2d
-Service   東京                             laptop   8        1m
-Program   web                              agent    3        3h
-Program   staged                           <none>   <none>   5m
+KIND      NAME                             NODE     GENERATION   AGE
+Program   bencha[2J[31mfake forged: line   laptop   <none>       2d
+Service   東京                             laptop   <none>       1m
+Program   web                              agent    <none>       3h
+Program   staged                           <none>   <none>       5m

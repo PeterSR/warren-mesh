@@ -77,6 +77,8 @@ secrets:
       secret: tls
       state: unavailable
 staged: 0
+stagedUnreadable:
+    - Program/broken
 staleBy:
     - by: ed25519:k
       digest: sha256:x

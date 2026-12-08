@@ -69,7 +69,7 @@ func printBurrowProof(ctx context.Context, c *client, p burrowProofArgs) error {
 		return nil
 	}
 	var answer struct{ Key, Signature string }
-	err := c.call(ctx, http.MethodPost, "/v1/control/burrow-proof", map[string]string{"nonce": p.Nonce, "target": p.Target, "inviter": p.Inviter}, &answer)
+	err := c.call(ctx, http.MethodPost, "/v1/control/burrow-proof", map[string]string{"nonce": p.Nonce, "target": p.Target, "inviter": p.Inviter}, &answer) // output:ok reads the answer for its own logic and shows none of it
 	var refusal *upgrade.Error
 	if errors.As(err, &refusal) && (refusal.Status == http.StatusNotFound || refusal.Status == http.StatusMethodNotAllowed) {
 		return errOldTarget
@@ -331,7 +331,7 @@ func install(ctx context.Context, opt daemon.InstallOptions, f installFlags, c *
 		return err
 	}
 	var status daemon.Status
-	if err := c.call(ctx, http.MethodGet, "/v1/control/status", nil, &status); err != nil {
+	if err := c.call(ctx, http.MethodGet, "/v1/control/status", nil, &status); err != nil { // output:ok reads the answer for its own logic and shows none of it
 		return err
 	}
 	if status.Mesh == "" {
@@ -339,7 +339,7 @@ func install(ctx context.Context, opt daemon.InstallOptions, f installFlags, c *
 			Changes []daemon.Change
 			Stopped string
 		}
-		if err := c.call(ctx, http.MethodPost, "/v1/control/apply", map[string]any{"objects": manifests}, &staged); err != nil {
+		if err := c.call(ctx, http.MethodPost, "/v1/control/apply", map[string]any{"objects": manifests}, &staged); err != nil { // output:ok reads the answer for its own logic and shows none of it
 			return fmt.Errorf("stage install defaults: %w", err)
 		}
 		if staged.Stopped != "" {
@@ -352,14 +352,14 @@ func install(ctx context.Context, opt daemon.InstallOptions, f installFlags, c *
 		if wanted.Mode == "init" {
 			route = "/v1/control/init"
 		}
-		if err := c.call(ctx, http.MethodPost, route, joinBody, nil); err != nil {
+		if err := c.call(ctx, http.MethodPost, route, joinBody, nil); err != nil { // output:ok reads the answer for its own logic and shows none of it
 			if wanted.Mode == "invite" {
 				return errors.New("invite join failed; check the sponsor and installed links, then retry")
 			}
 			return err
 		}
 	}
-	if err := c.call(ctx, http.MethodGet, "/v1/control/status", nil, &status); err != nil {
+	if err := c.call(ctx, http.MethodGet, "/v1/control/status", nil, &status); err != nil { // output:ok reads the answer for its own logic and shows none of it
 		return err
 	}
 	if err := checkInstalledStatus(status, wanted); err != nil {
@@ -384,7 +384,7 @@ func checkInstalledStatus(status daemon.Status, wanted installState) error {
 
 func confirmInstalled(ctx context.Context, c *client, saved installState) error {
 	var status daemon.Status
-	if err := c.call(ctx, http.MethodGet, "/v1/control/status", nil, &status); err != nil {
+	if err := c.call(ctx, http.MethodGet, "/v1/control/status", nil, &status); err != nil { // output:ok reads the answer for its own logic and shows none of it
 		return err
 	}
 	if err := checkInstalledStatus(status, saved); err != nil {
