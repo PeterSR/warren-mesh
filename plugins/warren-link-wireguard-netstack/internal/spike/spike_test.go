@@ -7,6 +7,8 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"os"
+	"strconv"
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
@@ -17,6 +19,23 @@ const streamBytes = 16 << 20
 
 func loopback(port uint16) netip.AddrPort {
 	return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
+}
+
+// forwarderSeed is the seed of the forwarder's drops: 7, or the number in
+// WARREN_SPIKE_SEED, so a failing run can be repeated with the same drops. It
+// is logged.
+func forwarderSeed(t *testing.T) uint64 {
+	t.Helper()
+	seed := uint64(7)
+	if v := os.Getenv("WARREN_SPIKE_SEED"); v != "" {
+		n, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			t.Fatalf("WARREN_SPIKE_SEED %q: %v", v, err)
+		}
+		seed = n
+	}
+	t.Logf("forwarder seed %d (set WARREN_SPIKE_SEED to repeat a run)", seed)
+	return seed
 }
 
 func newPair(t *testing.T) (a, b *Node) {
@@ -100,6 +119,22 @@ func TestRoamingThroughCandidateSet(t *testing.T) {
 	}
 	defer dead.Close()
 
+	// What the dead socket receives: a send to a set reaches every candidate.
+	deadGot := make(chan []byte, 8)
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, _, err := dead.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			select {
+			case deadGot <- append([]byte(nil), buf[:n]...):
+			default:
+			}
+		}
+	}()
+
 	a.Bind.SetCandidates(b.Public, []netip.AddrPort{dead.LocalAddr().(*net.UDPAddr).AddrPort(), loopback(pb)})
 	if err := a.AddPeer(b, SetPrefix+b.Public); err != nil {
 		t.Fatal(err)
@@ -112,6 +147,11 @@ func TestRoamingThroughCandidateSet(t *testing.T) {
 	}
 
 	echo(t, a, b)
+
+	// The dead candidate was sent the handshake initiation too (message type 1).
+	if p, _ := testwait.Recv(t, deadGot, "the dead candidate to receive a packet"); len(p) == 0 || p[0] != 1 {
+		t.Errorf("the dead candidate's first packet is %v, want a handshake initiation (type 1)", p)
+	}
 
 	testwait.For(t, "a's endpoint for b to roam to b's real address", func() bool {
 		ep, _ := a.PeerEndpoint(b)
@@ -131,7 +171,8 @@ func TestRoamingThroughCandidateSet(t *testing.T) {
 func TestStreamThroughLossyForwarder(t *testing.T) {
 	a, b := newPair(t)
 	pa, pb := ports(t, a, b)
-	f, err := newForwarder(loopback(pa), loopback(pb), 7, 10)
+	seed := forwarderSeed(t)
+	f, err := newForwarder(loopback(pa), loopback(pb), seed, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for considering a contribution. You need Go 1.26 or newer.
+Thanks for considering a contribution. You need Go 1.26.3 or newer. The WireGuard link plugin builds and tests on Go 1.26.11 only; the module tool skips it on any other Go (set WARREN_REQUIRE_RELEASE_GO=1 to make that an error).
 
 The repository has several Go modules, built alone with the workspace off.
 `go run ./scripts/modules` runs a go command in every module (the command line
