@@ -86,3 +86,4 @@ sdk/go/testkit/testproc test-only
 sdk/go/testkit/testwait test-only
 sdk/go/testkit/warrenfake test-only
 sdk/go/testkit/warrentest/... test-only
+sdk/go/warrentest test-only
