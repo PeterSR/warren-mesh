@@ -208,7 +208,7 @@ func mergeWithExisting(ctx context.Context, c *client, node, template string, ob
 		var st struct {
 			Key string `json:"key"`
 		}
-		if err := c.call(ctx, http.MethodGet, "/v1/control/status", nil, &st); err != nil { // output:ok reads the answer for its own logic and shows none of it
+		if err := c.call(ctx, http.MethodGet, "/v1/control/status", nil, &st); err != nil { // output:ok reads the answer for its own logic and prints none of it
 			return nil, err
 		}
 		self = st.Key
@@ -361,7 +361,7 @@ func existingObject(ctx context.Context, c *client, node, kind, name string) (*e
 	var res struct {
 		Objects []existing `json:"objects"`
 	}
-	if err := c.call(ctx, http.MethodGet, "/v1/control/objects?"+q.Encode(), nil, &res); err != nil { // output:ok reads the answer for its own logic and shows none of it
+	if err := c.call(ctx, http.MethodGet, "/v1/control/objects?"+q.Encode(), nil, &res); err != nil { // output:ok reads the answer for its own logic and prints none of it
 		return nil, err
 	}
 	if len(res.Objects) == 0 {
@@ -465,7 +465,7 @@ func runAdd(ctx context.Context, c *client, node, exe string, stdout, stderr io.
 		}
 		Stopped string
 	}
-	if err := c.call(ctx, http.MethodPost, "/v1/control/apply", map[string]any{"node": node, "objects": objs}, &res); err != nil { // output:ok reads the answer for its own logic and shows none of it
+	if err := c.call(ctx, http.MethodPost, "/v1/control/apply", map[string]any{"node": node, "objects": objs}, &res); err != nil { // output:ok prints each change line of the answer through changeLine and the cleaned writer it is given
 		return err
 	}
 	for _, ch := range res.Changes {

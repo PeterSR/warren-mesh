@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"go.yaml.in/yaml/v3"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -358,5 +359,115 @@ func TestKindArgs(t *testing.T) {
 		if (err != nil) != tc.bad || kind != tc.kind || name != tc.name {
 			t.Errorf("%v: %q %q %v", tc.pos, kind, name, err)
 		}
+	}
+}
+
+// YAML never changes a value: whatever -o yaml shows reads back as what the
+// answer holds, which is what -o json shows. A value that cannot be shown
+// faithfully makes the command fail rather than print another one.
+func TestRenderYAMLKeepsTheResponse(t *testing.T) {
+	useFixedClock(t)
+	for key, variants := range fixtures(t) {
+		for variant, raw := range variants {
+			v := views[key](testArgs(key))
+			var buf bytes.Buffer
+			if err := v.write(&buf, outputOpts{mode: modeYAML}, raw); err != nil {
+				t.Errorf("%s.%s: %v", key, variant, err)
+				continue
+			}
+			var want any
+			_ = json.Unmarshal(raw, &want)
+			var got any
+			if key == "get" {
+				// one document per object
+				var docs []any
+				dec := yaml.NewDecoder(&buf)
+				for {
+					var d any
+					if err := dec.Decode(&d); err != nil {
+						break
+					}
+					docs = append(docs, d)
+				}
+				var objs []any
+				for _, o := range want.(map[string]any)["objects"].([]any) {
+					objs = append(objs, o.(map[string]any)["object"])
+				}
+				got, want = docs, objs
+			} else if err := yaml.Unmarshal(buf.Bytes(), &got); err != nil {
+				t.Errorf("%s.%s: %v", key, variant, err)
+				continue
+			}
+			if !sameJSON(got, want) {
+				t.Errorf("%s.%s: -o yaml differs from -o json:\n%s", key, variant, buf.String())
+			}
+		}
+	}
+}
+
+func TestToYAMLIsValuePreserving(t *testing.T) {
+	for _, s := range []string{"\u200btrue", "\u00adtrue", "\u202etrue", "\u200b123", "\u200b#x", "\u200bnull", "\u200b~",
+		"\u200b- a", "\u200b*al", " true", "true", "null", "123", "a: b", "x\u200b: y", "\U0001F680\u200b", "line\nbreak", "\ttab", "\x1b[2J"} {
+		raw, _ := json.Marshal(map[string]any{"v": s, s: []any{s, 1, true, nil}})
+		y, err := toYAML(raw)
+		if err != nil {
+			t.Errorf("%q: %v", s, err)
+			continue
+		}
+		var back any
+		if err := yaml.Unmarshal(y, &back); err != nil {
+			t.Errorf("%q: %v\n%s", s, err, y)
+			continue
+		}
+		var want any
+		_ = json.Unmarshal(raw, &want)
+		// What a terminal acts on (the escape character) is dropped from a
+		// value everywhere; the rest is kept exactly.
+		if s != "\x1b[2J" && !sameJSON(back, want) {
+			t.Errorf("%q: read back as %v\n%s", s, back, y)
+		}
+		if forbidden.Match(y) {
+			t.Errorf("%q: a terminal control in %q", s, y)
+		}
+	}
+}
+
+// The text shows a table's own limits: emoji presentation, blank looking
+// characters and the symbol block.
+func TestWidthAndBlanks(t *testing.T) {
+	for s, want := range map[string]int{"\u2614": 2, "\u2702": 2, "\u2194\ufe0f": 2, "\u00a9\ufe0f": 2, "#\ufe0f\u20e3": 2, "e\u0301": 1, "a\ufe0f": 2} {
+		if got := displayWidth(s); got != want {
+			t.Errorf("%q: width %d, want %d", s, got, want)
+		}
+	}
+	if got := cell("prod\u2800\u2800\u2800yes\u3164no"); got != "prod yes no" {
+		t.Errorf("blank looking characters: %q", got)
+	}
+}
+
+// A view that ends on key and value lines still shows them.
+func TestWriteFlushes(t *testing.T) {
+	v := outView{text: func(d *doc, _ []byte) error { d.kv("A", "1"); return nil }}
+	var buf bytes.Buffer
+	if err := v.write(&buf, outputOpts{mode: modeText}, []byte(`{}`)); err != nil || buf.String() != "A:  1\n" {
+		t.Errorf("%q %v", buf.String(), err)
+	}
+}
+
+func TestDeleteRefs(t *testing.T) {
+	refs, err := deleteRefs([]string{"program/a", "service/b"})
+	if err != nil || len(refs) != 2 || refs[1]["kind"] != "Service" || refs[1]["name"] != "b" {
+		t.Errorf("%v %v", refs, err)
+	}
+	if refs, err = deleteRefs([]string{"Program", "x"}); err != nil || len(refs) != 1 {
+		t.Errorf("%v %v", refs, err)
+	}
+	for _, bad := range [][]string{{"program/a", "b"}, {"program/a", "service"}, {"program"}, {"member/x"}, {"program/"}} {
+		if refs, err := deleteRefs(bad); err == nil {
+			t.Errorf("%v accepted: %v", bad, refs)
+		}
+	}
+	if _, _, err := kindArgs([]string{"program/"}); err == nil || !strings.Contains(err.Error(), "needs a name") {
+		t.Errorf("program/: %v", err)
 	}
 }

@@ -19,3 +19,9 @@ peers:
       offset: 3s
       rtt: 40ms
       up: false
+    - active: false
+      key: ed25519:9kXHXTVnVnsynxYIFSX54gdc9BBb4iCOZpw6HqU83Rw
+      labels: {}
+      left: true
+      name: old-box
+      up: false

@@ -1,5 +1,5 @@
 artifacts: []
 bundles:
-    - "ba\e[2J\e[31mfake\x9B\nforged: line"
+    - "ba\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
 bytes: 10
 kept: 0

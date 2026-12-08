@@ -72,7 +72,7 @@ var printing = map[string]KindPrint{
 		col("VERSION", ".spec.version", ColString), col("BUNDLES", ".spec.bundles", ColCount),
 		col("ROLLOUT", ".spec.rollout", ColString), wide("OBJECTS", ".spec.objects", ColCount)}},
 	KindRollout: {"rollouts", "rollout", nil, []PrinterColumn{
-		col("DISTRIBUTION", ".spec.distribution", ColString), col("PAUSED", ".spec.paused", ColBool),
+		col("DISTRIBUTION", ".spec.distribution", ColString), withDefault(col("PAUSED", ".spec.paused", ColBool), "no"),
 		wide("ONFAILURE", ".spec.onFailure", ColString), wide("SKIP", ".spec.skip", ColList)}},
 	KindSecret: {"secrets", "secret", nil, []PrinterColumn{
 		col("EPOCH", ".spec.epoch", ColString), col("RECIPIENTS", ".spec.recipients", ColCount), wide("PROGRAMS", ".spec.programs", ColList)}},

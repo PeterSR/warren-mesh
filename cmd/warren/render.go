@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,6 +102,7 @@ func (v outView) write(w io.Writer, o outputOpts, raw []byte) error {
 		if err := v.text(d, raw); err != nil {
 			return err
 		}
+		d.flush()
 		_, err := io.WriteString(w, termsafe.Clean(d.buf.String()))
 		return err
 	case modeJSON:
@@ -178,11 +180,22 @@ type col struct {
 
 // cell makes a value one clean line, or <none>.
 func cell(s string) string {
-	s = strings.Join(strings.Fields(termsafe.Line(s)), " ")
+	s = strings.Join(strings.Fields(strings.Map(blankToSpace, termsafe.Line(s))), " ")
 	if s == "" {
 		return "<none>"
 	}
 	return s
+}
+
+// blankToSpace makes the printable characters that draw as blanks (braille
+// blank, Hangul fillers) the spaces they look like, so they cannot fake a gap
+// between columns.
+func blankToSpace(r rune) rune {
+	switch r {
+	case '\u2800', '\u3164', '\uFFA0', '\u115F', '\u1160':
+		return ' '
+	}
+	return r
 }
 
 // kv adds a line to the key and value block, which is written by flush (or
@@ -273,14 +286,22 @@ func (d *doc) table(cols []col, rows [][]string) {
 // displayWidth is how many terminal columns s takes: wide (East Asian and
 // emoji) characters take two, combining marks none.
 func displayWidth(s string) int {
-	n := 0
-	for _, r := range s {
+	n, last := 0, 0
+	for _, c := range s {
 		switch {
-		case unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf):
-		case wideRune(r):
+		case c == 0xFE0F:
+			// emoji presentation: a narrow symbol before it is drawn wide
+			if last == 1 {
+				n++
+				last = 2
+			}
+		case unicode.In(c, unicode.Mn, unicode.Me, unicode.Cf):
+		case wideRune(c):
 			n += 2
+			last = 2
 		default:
 			n++
+			last = 1
 		}
 	}
 	return n
@@ -379,20 +400,113 @@ func renderJSON(v any) string {
 	return termsafe.EscapeJSON(string(b))
 }
 
-// toYAML renders a JSON object as a YAML document for the terminal. YAML
-// writes bidi and some other format characters as they are, and objects
-// may come from another node, so the text is cleaned of control and format
-// characters.
+// toYAML renders a JSON value as a YAML document for the terminal. It never
+// changes a value. A string that terminal cleaning would alter (zero width and
+// bidi characters, which YAML writes as they are, and the like) is written as
+// a double quoted scalar with \u and \U escapes, so the document says the same
+// and holds nothing a terminal acts on. As a last check the document is read
+// back and compared with the input: if they differ, nothing is printed.
 func toYAML(raw json.RawMessage) ([]byte, error) {
 	var v any
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return nil, err
 	}
-	b, err := yaml.Marshal(v)
+	var escaped []string
+	prefix := "wyesc"
+	for strings.Contains(string(raw), prefix) {
+		prefix += "x"
+	}
+	token := func(s string) string {
+		escaped = append(escaped, s)
+		return fmt.Sprintf("%s%dz", prefix, len(escaped)-1)
+	}
+	b, err := yaml.Marshal(tokenize(v, token))
 	if err != nil {
 		return nil, err
 	}
-	return []byte(termsafe.Clean(string(b))), nil
+	text := string(b)
+	for i, s := range escaped {
+		text = strings.ReplaceAll(text, fmt.Sprintf("%s%dz", prefix, i), yamlQuoted(s))
+	}
+	text = termsafe.Clean(text)
+	var back any
+	if err := yaml.Unmarshal([]byte(text), &back); err != nil || !sameJSON(v, back) {
+		return nil, errors.New("the answer holds text YAML cannot show faithfully: use -o json")
+	}
+	return []byte(text), nil
+}
+
+// tokenize replaces each string (and key) that cleaning would change with a
+// plain token that stands for it.
+func tokenize(v any, token func(string) string) any {
+	switch x := v.(type) {
+	case string:
+		if needsQuoting(x) {
+			return token(x)
+		}
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = tokenize(e, token)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			if needsQuoting(k) {
+				k = token(k)
+			}
+			out[k] = tokenize(e, token)
+		}
+		return out
+	}
+	return v
+}
+
+// needsQuoting reports whether a string must be written as an escaped
+// scalar: cleaning would change it, or the YAML writer would not give it back
+// as it is.
+func needsQuoting(s string) bool {
+	if termsafe.Clean(s) != s {
+		return true
+	}
+	b, err := yaml.Marshal(s)
+	var back string
+	return err != nil || yaml.Unmarshal(b, &back) != nil || back != s
+}
+
+// yamlQuoted writes s as a YAML double quoted scalar: ASCII as it is, the
+// rest as \u or \U escapes.
+func yamlQuoted(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, c := range s {
+		switch {
+		case c == '"' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(c)
+		case c == '\n':
+			b.WriteString(`\n`)
+		case c == '\t':
+			b.WriteString(`\t`)
+		case c >= 0x20 && c < 0x7f:
+			b.WriteRune(c)
+		case c < 0x10000:
+			fmt.Fprintf(&b, `\u%04X`, c)
+		default:
+			fmt.Fprintf(&b, `\U%08X`, c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// sameJSON reports whether two decoded values say the same, numbers
+// included (YAML reads 7 as an int, JSON as a float).
+func sameJSON(a, b any) bool {
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
 }
 
 // objectYAML is one object as a YAML document for the terminal or an editor:
@@ -432,4 +546,54 @@ func objectDocs(w io.Writer, raw []byte, manifest bool) error {
 		}
 	}
 	return nil
+}
+
+// show makes the call and shows its response through the command's view.
+// A mode the view does not take is refused before the call is made.
+func (c *client) show(cmd string, a viewArgs, method, path string, body any) []byte {
+	var raw json.RawMessage
+	c.do(method, path, body, &raw)
+	c.render(cmd, a, raw)
+	return raw
+}
+
+// render shows a response through the command's view, on standard output
+// (or the client's writer, for a test).
+func (c *client) render(cmd string, a viewArgs, raw []byte) {
+	v := views[cmd](a)
+	w := c.w
+	if w == nil {
+		w = termOut()
+	}
+	if err := v.write(w, c.out, raw); err != nil {
+		die(err)
+	}
+}
+
+// memberNames maps member keys to names, for the tables that show a node.
+// It is best effort: a table falls back to short keys.
+func (c *client) memberNames() map[string]string {
+	var res membersResponse
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if c.call(ctx, "GET", "/v1/control/members", nil, &res) != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, m := range res.Members {
+		if m.Name != "" {
+			out[m.Key] = m.Name
+		}
+	}
+	return out
+}
+
+// change sends a change and shows what each object came to. A change that
+// stopped part way shows what committed and exits 1.
+func (c *client) change(cmd, path string, body any) {
+	var res changesResponse
+	raw := c.show(cmd, viewArgs{}, "POST", path, body)
+	if json.Unmarshal(raw, &res) == nil && res.Stopped != "" {
+		die(fmt.Errorf("stopped: %s", res.Stopped))
+	}
 }

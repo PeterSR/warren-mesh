@@ -243,10 +243,6 @@ func checkProdFile(path, rel string) ([]finding, error) {
 				// layer's: JSON and YAML are written once, from the raw
 				// response, and a command gives it a text renderer.
 				r.flagIn(nil, "outputlayer", r.enclosing(n.Pos()), n.Pos(), fmt.Sprintf("%s: JSON or YAML of an API response written outside %s (give the command a view in cmd/warren/views.go; not suppressible)", types.ExprString(n.Fun), outputLayerFile))
-			case inCLI && !inOutputLayer && pkg == "" && local == "" && (name == "do" || name == "call"):
-				// A command that makes its own call can print its own text of
-				// the answer, with lines another host chose.
-				r.flagIn(outputAllowed, "outputlayer", r.enclosing(n.Pos()), n.Pos(), fmt.Sprintf("%s: a control API call outside client.show, whose answer a command may print its own way (show it through a view in cmd/warren/views.go, or annotate with // %s <reason>)", types.ExprString(n.Fun), outputAnnotation))
 			case inCLI && ((pkg == "encoding/json" && name == "MarshalIndent") || (pkg == "fmt" && (name == "Print" || name == "Printf" || name == "Println"))):
 				// JSON from a remote host, or text printed straight past
 				// the CLI's output helpers (outf, outln, termOut, termErr),
@@ -261,6 +257,12 @@ func checkProdFile(path, rel string) ([]finding, error) {
 				flag(n.Pos(), name+": a raw file lock")
 			}
 		case *ast.SelectorExpr:
+			// client.do, client.call and client.open, called or taken as a
+			// method value: a command that makes its own call can print its
+			// own text of the answer, with lines another host chose.
+			if id, ok := n.X.(*ast.Ident); ok && inCLI && !inOutputLayer && imports[id.Name] == "" && (n.Sel.Name == "do" || n.Sel.Name == "call" || n.Sel.Name == "open") {
+				r.flagIn(outputAllowed, "outputlayer", r.enclosing(n.Pos()), n.Pos(), fmt.Sprintf("%s: a control API call outside client.show, whose answer a command may print its own way (show it through a view in cmd/warren/views.go, or annotate with // %s <reason>)", types.ExprString(n), outputAnnotation))
+			}
 			// os.Stdout and os.Stderr, however used (written to, passed to
 			// fmt.Fprint*, io.Copy or a logger): the CLI prints through
 			// termOut, termErr, outf and outln, which clean what they write.

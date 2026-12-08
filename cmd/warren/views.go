@@ -713,7 +713,10 @@ func kindArgs(pos []string) (kind, name string, err error) {
 	word := pos[0]
 	rest := pos[1:]
 	if w, n, ok := strings.Cut(word, "/"); ok {
-		if len(rest) > 0 || n == "" {
+		if n == "" {
+			return "", "", fmt.Errorf("%q: kind/name needs a name", word)
+		}
+		if len(rest) > 0 {
 			return "", "", fmt.Errorf("%q is kind/name: give nothing after it", word)
 		}
 		word, rest = w, []string{n}
@@ -729,4 +732,31 @@ func kindArgs(pos []string) (kind, name string, err error) {
 		name = rest[0]
 	}
 	return kind, name, nil
+}
+
+// deleteRefs reads what delete is given: a kind and a name, or one or more
+// kind/name words.
+func deleteRefs(pos []string) ([]map[string]string, error) {
+	var refs []map[string]string
+	if len(pos) > 0 && strings.Contains(pos[0], "/") {
+		for _, w := range pos {
+			kind, name, err := kindArgs([]string{w})
+			if err != nil {
+				return nil, err
+			}
+			if name == "" {
+				return nil, fmt.Errorf("%q: kind/name needs a name", w)
+			}
+			refs = append(refs, map[string]string{"kind": kind, "name": name})
+		}
+		return refs, nil
+	}
+	kind, name, err := kindArgs(pos)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "" || name == "" {
+		return nil, fmt.Errorf("delete needs <kind> <name>, <kind>/<name>..., -f <file> or --by <key>")
+	}
+	return []map[string]string{{"kind": kind, "name": name}}, nil
 }

@@ -1,4 +1,3 @@
 key: ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI
 labels:
-    ? "ka\e[2J\e[31mfake\x9B\nforged: line"
-    : "va\e[2J\e[31mfake\x9B\nforged: line"
+    "ka\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line": "va\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"

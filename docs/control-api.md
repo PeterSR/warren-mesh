@@ -170,6 +170,8 @@ NAME    NODE     GENERATION   AGE   PATH                          ENABLED
 bench   laptop   7            2d    /usr/local/bin/warren-bench   yes
 ```
 
+`-o yaml` says what `-o json` says: text that a terminal would act on is written as an escaped, double quoted scalar, and a document that would not read back as the same value is refused with an error instead of printed.
+
 `warren status` shows:
 
 ```
@@ -181,21 +183,24 @@ GENERATION:  42
 SUPERVISOR:  systemd
 
 LINKS
-NAME   PROGRAM                 UP    ADDRESS
-tcp    warren-link-tcp         yes   10.0.0.1:7000
+NAME   PROGRAM           UP    ADDRESS
+tcp    warren-link-tcp   yes   10.0.0.1:7000
 
 PEERS
-NAME          ACTIVE   UP    CLOCK     LAST SEEN
-agent         yes      yes   ok        12s
+NAME    ACTIVE   UP    CLOCK   LAST SEEN
+agent   yes      yes   ok      12s
 ```
 
 followed by PROGRAMS, SECRETS and GUARDS tables when there is something to
 list.
 
 `-o name` writes `kind/name` with the kind in lower case singular (`program/bench`,
-`peer/agent`, `bundle/sha256:...`). `get` and `delete` take that form back,
-as well as `<kind> <name>`, so `warren get programs -o name | xargs warren delete`
-works. An unknown kind is refused before the call. `get` shows `GENERATION`
+`peer/agent`, `bundle/sha256:...`). Only the object kinds go back in:
+`get` and `delete` take `kind/name` as well as `<kind> <name>`, and `delete`
+takes several `kind/name` words, so
+`warren get programs -o name | xargs warren delete` works. `member/`, `peer/`,
+`mesh/`, `bundle/` and `artifact/` are names for reading, and are refused as
+kinds. An unknown kind is refused before the call. `get` shows `GENERATION`
 (the `generation` of the object list, left out for a request and a staged
 object); `-o wide` adds `SEQ`, the signer's sequence number. A text value that
 a table would change (several lines, padding) is shown by its size in

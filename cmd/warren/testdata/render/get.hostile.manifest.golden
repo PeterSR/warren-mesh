@@ -2,7 +2,7 @@
 apiVersion: warren/v1
 kind: Program
 metadata:
-    name: "bencha\e[2J\e[31mfake\x9B\nforged: line"
+    name: "bencha\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
 spec:
     path: /usr/local/bin/warren-bench
 ---

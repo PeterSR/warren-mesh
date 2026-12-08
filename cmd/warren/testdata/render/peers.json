@@ -24,6 +24,14 @@
       "rtt": "40ms",
       "lastSeen": "2026-12-08T11:55:00Z",
       "clock": "warning"
+    },
+    {
+      "key": "ed25519:9kXHXTVnVnsynxYIFSX54gdc9BBb4iCOZpw6HqU83Rw",
+      "name": "old-box",
+      "active": false,
+      "left": true,
+      "up": false,
+      "labels": {}
     }
   ]
 }

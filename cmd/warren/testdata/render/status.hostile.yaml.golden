@@ -1,14 +1,14 @@
-detail: "da\e[2J\e[31mfake\x9B\nforged: line"
+detail: "da\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
 generation: 42
 key: ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM
 links:
     tcp:
-        address: "1.2.3.4a\e[2J\e[31mfake\x9B\nforged: line"
+        address: "1.2.3.4a\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
         capabilities:
             - dial
             - listen
         name: laptop
-        note: "na\e[2J\e[31mfake\x9B\nforged: line"
+        note: "na\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
         program: warren-link-tcp
         up: true
     wg:
@@ -17,16 +17,15 @@ links:
         up: false
 members: 3
 mesh: jmvrog2qyvqdjlkr2y2pk2dobzvvxdmf
-node: "lapa\e[2J\e[31mfake\x9B\nforged: line"
+node: "lapa\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
 peers:
     - active: true
       clock: ok
       key: ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI
       labels:
-        ? "ka\e[2J\e[31mfake\x9B\nforged: line"
-        : "va\e[2J\e[31mfake\x9B\nforged: line"
+        "ka\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line": "va\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
       lastSeen: "2026-12-08T11:59:48Z"
-      name: "agenta\e[2J\e[31mfake\x9B\nforged: line"
+      name: "agenta\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
       offset: 12ms
       rtt: 3ms
       up: true
@@ -42,7 +41,7 @@ peers:
 programs:
     - enabled: true
       instances: []
-      name: "proga\e[2J\e[31mfake\x9B\nforged: line"
+      name: "proga\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
       pid: 4242
       restarts: 1
       since: "2026-12-08T09:00:00Z"

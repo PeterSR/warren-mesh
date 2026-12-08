@@ -36,10 +36,17 @@ func TestObjectsLocalIsOwnObjectsOnly(t *testing.T) {
 			if !v.Local {
 				t.Errorf("this node's own ExternalProgram is not local")
 			}
+			// The committed version carries the generation it was committed at.
+			if gen, _ := a.d.node.Store().LastGen(); v.Generation == 0 || v.Generation > gen {
+				t.Errorf("own object has generation %d, last is %d", v.Generation, gen)
+			}
 		case v.Request:
 			sawRequest = true
 			if v.Local {
 				t.Errorf("this node's request to server is local: %+v", v)
+			}
+			if v.Generation != 0 {
+				t.Errorf("a request has generation %d", v.Generation)
 			}
 		case v.Signer != a.key() && v.Local:
 			t.Errorf("server's object is local here: %+v", v)

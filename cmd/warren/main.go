@@ -75,6 +75,7 @@ func usage(w io.Writer) {
                                kind/name works too; -o manifest prints them as
                                apply -f takes them back
   delete <kind> <name> [--node n]
+  delete <kind>/<name>... [--node n]
   delete -f <file> [--node n]
   delete --by <key> [--node n] delete everything a key deployed
   delete Distribution <name> --orphan
@@ -648,7 +649,7 @@ func main() {
 		var res *http.Response
 		if *node != "" {
 			q.Set("node", *node)
-			res, err = ctl.open(ctx, http.MethodGet, "/v1/control/manage/logs?"+q.Encode(), nil)
+			res, err = ctl.open(ctx, http.MethodGet, "/v1/control/manage/logs?"+q.Encode(), nil) // output:ok the log stream is copied through newSanitizedWriter, which cleans it
 		} else {
 			c := installedSupervisor(stateDir, runtimeDir)
 			defer c.Close()
@@ -725,7 +726,7 @@ func main() {
 	case "invite":
 		var res struct{ Code string }
 		ictx, icancel := context.WithTimeout(context.Background(), 6*time.Minute)
-		err := ctl.call(ictx, "POST", "/v1/control/invites", map[string]string{"node": *node, "ttl": *ttl, "link": *link}, &res) // output:ok the command shows none of the answer, or the view does
+		err := ctl.call(ictx, "POST", "/v1/control/invites", map[string]string{"node": *node, "ttl": *ttl, "link": *link}, &res) // output:ok the code is shown by the invite view (or written to --out) below
 		icancel()
 		if err != nil {
 			var refusal *upgrade.Error
@@ -857,16 +858,13 @@ func main() {
 			}
 			req["objects"] = refs
 		case len(pos) > 0:
-			kind, name, err := kindArgs(pos)
+			refs, err := deleteRefs(pos)
 			if err != nil {
 				die(err)
 			}
-			if kind == "" || name == "" {
-				die(fmt.Errorf("delete needs <kind> <name>, <kind>/<name>, -f <file> or --by <key>"))
-			}
-			req["objects"] = []map[string]string{{"kind": kind, "name": name}}
+			req["objects"] = refs
 		default:
-			die(fmt.Errorf("delete needs <kind> <name>, -f <file> or --by <key>"))
+			die(fmt.Errorf("delete needs <kind> <name>, <kind>/<name>..., -f <file> or --by <key>"))
 		}
 		if *orphan {
 			req["orphan"] = true
@@ -901,7 +899,7 @@ func main() {
 			Name, From, Epoch string
 			Data              map[string][]byte
 		}
-		ctl.do("POST", "/v1/control/secrets/reveal", map[string]string{"name": pos[0], "from": *secretFrom}, &res) // output:ok the command shows none of the answer, or the view does
+		ctl.do("POST", "/v1/control/secrets/reveal", map[string]string{"name": pos[0], "from": *secretFrom}, &res) // output:ok a value name is written raw by rawOut, by design and guarded (docs/secrets.md); the rest is shown by the reveal view
 		if len(pos) == 2 {
 			v, ok := res.Data[pos[1]]
 			if !ok {
@@ -976,7 +974,7 @@ func (c *client) open(ctx context.Context, method, path string, body any) (*http
 }
 
 func (c *client) call(ctx context.Context, method, path string, body, out any) error {
-	res, err := c.open(ctx, method, path, body)
+	res, err := c.open(ctx, method, path, body) // output:ok the transport of the layer: call and logs read through it
 	if err != nil {
 		return err
 	}
@@ -991,7 +989,7 @@ func (c *client) call(ctx context.Context, method, path string, body, out any) e
 func (c *client) do(method, path string, body, out any) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
-	if err := c.call(ctx, method, path, body, out); err != nil { // output:ok the command shows none of the answer, or the view does
+	if err := c.call(ctx, method, path, body, out); err != nil { // output:ok the transport of the layer: show and the commands that read for their own logic call it
 		die(explain(err))
 	}
 }
@@ -1007,56 +1005,6 @@ func explain(err error) error {
 		return fmt.Errorf("is warren running? %w", err)
 	}
 	return err
-}
-
-// show makes the call and shows its response through the command's view.
-// A mode the view does not take is refused before the call is made.
-func (c *client) show(cmd string, a viewArgs, method, path string, body any) []byte {
-	var raw json.RawMessage
-	c.do(method, path, body, &raw) // output:ok the command shows none of the answer, or the view does
-	c.render(cmd, a, raw)
-	return raw
-}
-
-// render shows a response through the command's view, on standard output
-// (or the client's writer, for a test).
-func (c *client) render(cmd string, a viewArgs, raw []byte) {
-	v := views[cmd](a)
-	w := c.w
-	if w == nil {
-		w = termOut()
-	}
-	if err := v.write(w, c.out, raw); err != nil {
-		die(err)
-	}
-}
-
-// memberNames maps member keys to names, for the tables that show a node.
-// It is best effort: a table falls back to short keys.
-func (c *client) memberNames() map[string]string {
-	var res membersResponse
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if c.call(ctx, "GET", "/v1/control/members", nil, &res) != nil { // output:ok the command shows none of the answer, or the view does
-		return nil
-	}
-	out := map[string]string{}
-	for _, m := range res.Members {
-		if m.Name != "" {
-			out[m.Key] = m.Name
-		}
-	}
-	return out
-}
-
-// change sends a change and shows what each object came to. A change that
-// stopped part way shows what committed and exits 1.
-func (c *client) change(cmd, path string, body any) {
-	var res changesResponse
-	raw := c.show(cmd, viewArgs{}, "POST", path, body)
-	if json.Unmarshal(raw, &res) == nil && res.Stopped != "" {
-		die(fmt.Errorf("stopped: %s", res.Stopped))
-	}
 }
 
 // checkControlDir refuses to talk to a control socket whose directory, or

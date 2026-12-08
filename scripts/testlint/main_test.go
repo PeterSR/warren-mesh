@@ -370,16 +370,22 @@ func TestProdLintOutputLayer(t *testing.T) {
 // A command that calls the control API itself (client.do or client.call) is
 // flagged unless it says why, so output cannot bypass the views.
 func TestProdLintOutputCalls(t *testing.T) {
-	body := "package main\n\ntype client struct{}\n\nfunc (c *client) do()   {}\nfunc (c *client) call() {}\n\nfunc f(c *client) {\n" +
-		"\tc.do()%[1]s\n\tc.call()%[1]s\n}\n"
+	body := "package main\n\ntype client struct{}\n\nfunc (c *client) do()   {}\nfunc (c *client) call() {}\nfunc (c *client) open() {}\n\nfunc f(c *client) {\n" +
+		"\tc.do()%[1]s\n\tc.call()%[1]s\n\tg := c.call%[1]s\n\t_ = g\n\tc.open()%[1]s\n}\n"
 	got := lintRoot(t, map[string]string{
 		"cmd/warren/bad.go":    fmt.Sprintf(body, ""),
 		"cmd/warren/ok.go":     fmt.Sprintf(body, " // output:ok shows none of it"),
 		"cmd/warren/render.go": fmt.Sprintf(body, ""),
 		"cmd/other/bad.go":     fmt.Sprintf(body, ""),
 	})
-	if len(got) != 2 || !strings.Contains(got[0], "cmd/warren/bad.go:10") || !strings.Contains(got[1], "cmd/warren/bad.go:9") {
+	// c.do, c.call, the method value c.call and c.open, in bad.go only.
+	if len(got) != 4 {
 		t.Fatalf("got %v", got)
+	}
+	for i, line := range []string{"10", "11", "12", "14"} {
+		if !strings.Contains(got[i], "cmd/warren/bad.go:"+line+":") {
+			t.Errorf("finding %d: %v", i, got[i])
+		}
 	}
 }
 

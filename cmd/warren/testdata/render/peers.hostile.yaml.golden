@@ -3,10 +3,9 @@ peers:
       clock: ok
       key: ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI
       labels:
-        ? "enva\e[2J\e[31mfake\x9B\nforged: line"
-        : "pa\e[2J\e[31mfake\x9B\nforged: line"
+        "enva\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line": "pa\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
       lastSeen: "2026-12-08T11:59:48Z"
-      name: "agenta\e[2J\e[31mfake\x9B\nforged: line"
+      name: "agenta\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
       offset: 12ms
       rtt: 3ms
       up: true

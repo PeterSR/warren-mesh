@@ -36,13 +36,13 @@ GENERATION:  9
 SUPERVISOR:  systemd
 
 LINKS
-NAME   PROGRAM          UP    ADDRESS
-tcp    warren-link-tcp  yes   192.168.1.20:7779
-ssh    warren-link-ssh  yes   <none>
+NAME   PROGRAM           UP    ADDRESS
+tcp    warren-link-tcp   yes   192.168.1.20:7779
+ssh    warren-link-ssh   yes   <none>
 
 PROGRAMS
-NAME    STATE     AGE
-update  running   12s
+NAME     STATE     AGE
+update   running   12s
 ```
 
 To download by hand instead, take `warren-linux-amd64` or `warren-linux-arm64` from the release,

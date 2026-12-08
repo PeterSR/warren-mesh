@@ -1,3 +1,4 @@
 NAME          ACTIVE   UP    CLOCK     LAST SEEN   LABELS                 KEY                                                   OFFSET   RTT
 agent         yes      yes   ok        12s         env=prod,role=worker   ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI   12ms     3ms
 homeserver2   yes      no    warning   5m          <none>                 ed25519:7hJfA2cPq9LwXs0YdE5mVnB8rTgUk1ZoIy3QvCaWxHM   3s       40ms
+old-box       left     no    <none>    <none>      <none>                 ed25519:9kXHXTVnVnsynxYIFSX54gdc9BBb4iCOZpw6HqU83Rw   <none>   <none>

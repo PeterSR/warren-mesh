@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -89,6 +90,7 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 
 	var mu sync.Mutex
 	var calls []string
+	var lastBody string
 	ln, err := net.Listen("unix", filepath.Join(sockDir, "control.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -98,8 +100,10 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 		if strings.HasPrefix(p, "/v1/control/peers/") {
 			p = "/v1/control/peers/agent/labels"
 		}
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		mu.Lock()
 		calls = append(calls, r.Method+" "+p)
+		lastBody = string(body)
 		mu.Unlock()
 		mu.Lock()
 		raw, ok := responses[r.Method+" "+p]
@@ -174,6 +178,18 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 	mu.Unlock()
 	if stdout, stderr, code := run("delete", "Program", "bench"); code != 1 || !strings.Contains(stdout, "Program/bench committed") || !strings.Contains(stderr, "stopped: the store is full") {
 		t.Errorf("stopped change: exit %d, stdout %q, stderr %q", code, stderr, stdout)
+	}
+	// A value name with -o is refused before any call.
+	if _, stderr, code := run("secret", "reveal", "db", "key", "-o", "yaml"); code == 0 || !strings.Contains(stderr, "-o does not apply") {
+		t.Errorf("secret reveal db key -o yaml: exit %d, %q", code, stderr)
+	}
+	// Several kind/name words are one delete.
+	run("delete", "program/a", "service/b")
+	mu.Lock()
+	sent := lastBody
+	mu.Unlock()
+	if !strings.Contains(sent, `"name":"a"`) || !strings.Contains(sent, `"kind":"Service"`) || !strings.Contains(sent, `"name":"b"`) {
+		t.Errorf("delete of several sent %s", sent)
 	}
 	// An unknown kind is refused before any call.
 	for _, args := range [][]string{{"get", "progam"}, {"delete", "progam", "x"}} {

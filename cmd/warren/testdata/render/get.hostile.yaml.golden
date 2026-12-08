@@ -3,7 +3,7 @@ apiVersion: warren/v1
 kind: Program
 metadata:
     created: 01796558400000000000/00000
-    name: "bencha\e[2J\e[31mfake\x9B\nforged: line"
+    name: "bencha\u001B[2J\u001B[31mfake\u202E\u009B\nforged: line"
     scope: ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM
     uid: u-bench
 spec:
