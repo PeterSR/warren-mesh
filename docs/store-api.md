@@ -70,6 +70,11 @@ any process of the user can connect to any `store.sock`. Warren never returns
 the node key or anything it can be recovered from, and never logs a derived
 key. A role without `keys: true` is `403 refused`; `503 not-available` means
 no node key is loaded. The Go client has `Self` and `DeriveKey`.
+The WireGuard link (`warren-link-wireguard-netstack`) is the first user: it
+derives its private key with purpose `wireguard` (clamped as Curve25519
+requires), reads and watches Statuses named `x.wireguard-netstack.endpoint`
+with the `name` filter, and writes that one Status of its own. Its StoreAccess
+role is `read: [Status]`, `write: [Status]`, `keys: true`.
 
 ## Secrets of its own
 

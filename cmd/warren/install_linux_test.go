@@ -65,7 +65,7 @@ func newBurrowRig(t *testing.T) *burrowRig {
 	if err := os.Mkdir(bins, 0700); err != nil {
 		t.Fatal(err)
 	}
-	testbin.Build(t, ctx, bins, "warren", "warren-exec", "warren-link-ssh", "warren-link-tcp", "warren-tailscale", "warren-update")
+	testbin.Build(t, ctx, bins, "warren", "warren-exec", "warren-link-ssh", "warren-link-tcp", "warren-link-wireguard-netstack", "warren-tailscale", "warren-update")
 	putTestFile(t, filepath.Join(bins, "systemctl"), "#!/bin/sh\nexit 0\n", 0700)
 	putTestFile(t, filepath.Join(bins, "ssh"), fakeSSH, 0700)
 	putTestFile(t, filepath.Join(bins, "scp"), fakeSCP, 0700)
@@ -250,7 +250,7 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 	}
 	retry := exec.CommandContext(ctx, warrenExe, "node", "install", "--preset", second, "--artifacts", bins, "--trust-key", key.String(),
 		"--node", "beta", "--grant", alpha.Key, "--join-file", "-", "--link-shared", "tcp="+sharedFile,
-		"--link-shared", "ssh="+emptyFile, "--link-shared", "ts="+emptyFile)
+		"--link-shared", "ssh="+emptyFile, "--link-shared", "ts="+emptyFile, "--link-shared", "wireguard-netstack="+emptyFile)
 	retry.Env, retry.Stdin = env(b), strings.NewReader(ticket.Code)
 	if out, err := retry.CombinedOutput(); err != nil || !strings.Contains(string(out), beta.Key) || strings.Contains(string(out), "wrn1.") {
 		t.Fatalf("rerun the target installer: %v %s", err, out)

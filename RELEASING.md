@@ -6,7 +6,7 @@ A release is a `v*` tag. Pushing one runs [.github/workflows/release.yml](.githu
 2. **release** builds with goreleaser ([.goreleaser.yaml](.goreleaser.yaml)) and creates a
    **draft** GitHub release with:
    - the binaries `warren`, `warren-exec`, `warren-link-tcp`, `warren-link-ssh`,
-     `warren-tailscale` and `warren-update` for linux, darwin and windows on amd64 and arm64, and
+     `warren-link-wireguard-netstack`, `warren-tailscale` and `warren-update` for linux, darwin and windows on amd64 and arm64, and
      `warren-systemd` for linux, each named `<binary>-<os>-<arch>` (`.exe` on Windows), which is
      the URL the presets name;
    - an SPDX SBOM for each binary;

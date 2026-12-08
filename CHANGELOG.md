@@ -47,6 +47,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A StoreAccess role with `secrets: true` may create, read and delete Secrets of its own through `store.sock` (`PUT`, `GET` and `DELETE /v1/store/secrets/<name>`): up to 16 values and 64 KiB, sealed to this node only, named `x-<program>-<name>` and annotated `warren/by: local:<program>`. Warren tombstones them when the Program is gone, and leaves them out of this node's Leave inventory. `sdk/store` gains `PutSecret`, `GetSecret` and `DeleteSecret`. An older Warren refuses the new `secrets` field ([store API](docs/store-api.md#secrets-of-its-own)).
 
+- `warren-link-wireguard-netstack`, a link that carries Warren's channels in WireGuard over UDP (default port 7782) inside a userspace network stack, so it needs no privileges and no tunnel device. Each node derives its WireGuard key from its node key and publishes its endpoints as a Status; routes come up after the first handshake. It is in the four regular presets and on by default ([link API](docs/link-api.md#plugins-that-ship), [install guide](docs/install.md#wireguard-link)). Built on the release Go only. The Link's `listenPort` is per node, so a second mesh on one host needs its own.
+
 ### Changed
 
 - A node that has begun to leave keeps answering reads on `store.sock` (view, watch, `self`, derive, artifact download) to its programs until the wipe, and refuses every write. Before, every call was refused from that moment, so a link plugin that restarted during a leave could not rebuild its routes and the Leave stayed stranded ([store API](docs/store-api.md#while-the-node-is-leaving)).

@@ -72,7 +72,7 @@ func Build(name, platform, releaseVersion, artifacts string) ([]byte, error) {
 		Platform: platform, Core: "warren", Supervisor: v.supervisor}
 	names := []string{h.Core, h.Supervisor}
 	if v.plugins {
-		names = append(names, "warren-link-tcp", "warren-link-ssh", "warren-tailscale", "warren-update")
+		names = append(names, "warren-link-tcp", "warren-link-ssh", "warren-link-wireguard-netstack", "warren-tailscale", "warren-update")
 	}
 	refs := map[string]string{}
 	for _, n := range names {
@@ -97,6 +97,10 @@ func Build(name, platform, releaseVersion, artifacts string) ([]byte, error) {
 			manifest(object.KindLink, "tcp", map[string]any{"program": "tcp"}),
 			manifest(object.KindProgram, "ssh", map[string]any{"artifact": refs["warren-link-ssh"]}),
 			manifest(object.KindLink, "ssh", map[string]any{"program": "ssh"}),
+			manifest(object.KindProgram, "wireguard-netstack", map[string]any{"artifact": refs["warren-link-wireguard-netstack"]}),
+			manifest(object.KindLink, "wireguard-netstack", map[string]any{"program": "wireguard-netstack"}),
+			manifest(object.KindStoreAccess, "wireguard-netstack", map[string]any{"program": "wireguard-netstack",
+				"read": []string{"Status"}, "write": []string{"Status"}, "keys": true}),
 			manifest(object.KindProgram, "tailscale", map[string]any{"artifact": refs["warren-tailscale"], "enabled": false}),
 			manifest(object.KindLink, "ts", map[string]any{"program": "tailscale"}),
 			manifest(object.KindAdmission, "ts", map[string]any{"program": "tailscale"}),

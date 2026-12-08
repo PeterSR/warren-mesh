@@ -18,9 +18,9 @@ running version. The manifest must cover the target platform. Set
 | `windows-exec` | Windows amd64, arm64 | `warren-exec` |
 | `minimal` | All six | `warren-exec` |
 
-The four regular presets start the TCP and SSH links and update plugin.
-They include the Tailscale link and admission plugin, disabled until it is
-configured and started. The minimal preset contains the core and a
+The four regular presets start the TCP, SSH and WireGuard links and the update
+plugin. They include the Tailscale link and admission plugin, disabled until
+it is configured and started. The minimal preset contains the core and a
 supervisor. Build and sign a preset from binaries for one target with
 `warren preset build --name NAME --platform OS/ARCH --artifacts DIR --key FILE`.
 To customize the generated defaults, edit the YAML and sign it again with
@@ -153,7 +153,9 @@ The first-party links read these keys, with these defaults when absent. In
 only a host), the Tailscale link `port` (7778, used to listen and to dial
 peers) and `tag` (`tag:warren`), and the SSH link `warrenPort` (7780). In
 `config`: the SSH link's `port`, `self`, `routes`, `listen`, `identityFile` and
-`knownHosts` (see below). A key is read from one section only. The plugin's own
+`knownHosts` (see below), and the WireGuard link's `listenPort` (UDP, 7782;
+see [WireGuard link](#wireguard-link)), which is this node's own and so is
+not copied by burrow. A key is read from one section only. The plugin's own
 flags remain the fallback for a plugin run by hand. A file for a Link the preset
 does not have is refused, and both kinds of override are recorded in
 `install.json` so a retry must repeat them; a retry that differs is refused with
@@ -467,6 +469,75 @@ to do it remotely:
 
 Change the tag in the tailnet policy and on the machines too. Without a
 `shared` section the plugin uses `tag:warren` and port 7778.
+
+## WireGuard link
+
+The regular presets install a WireGuard link (Link `wireguard-netstack`,
+program `wireguard-netstack`, running `warren-link-wireguard-netstack`) next
+to the TCP and SSH links, and `warren add warren-link-wireguard-netstack`
+applies the same objects. It carries Warren's channels in WireGuard over UDP,
+inside the plugin's own userspace network stack, so it needs no privileges, no
+tunnel device and no kernel module. The plugin starts by itself and does
+nothing until the node is a member of a mesh; see
+[link-api.md](link-api.md#plugins-that-ship) for what it advertises and reads.
+
+The plugin cannot be used to join, because a joiner's WireGuard key is in no
+member's peer set until it is a member. Burrowing and joining go over the SSH
+or TCP link as before, and the WireGuard routes come up by themselves as
+soon as both sides have published their adverts, usually within seconds.
+The first handshake of two nodes that publish at nearly the same moment can
+take up to 5 s longer.
+
+**Port and firewall.** The plugin listens on UDP port 7782 on every
+interface (`listenPort` in the Link's `config`; 0 takes an ephemeral port, at
+the cost of a changed advert after every restart). Peers send to it, so on a
+host with a firewall allow UDP 7782 in. A home network behind a router needs
+nothing for outgoing handshakes, but a node that no one can reach (both behind
+NAT) is reachable only through a third member (see below). `listenPort` is
+per node and per mesh: a second mesh on one host needs its own, for example
+
+    echo 'listenPort: 7783' > wg.yaml
+    warren install --mesh work --link-config wireguard-netstack=wg.yaml --preset ...
+
+(7781 and 7789 to 7791 are used as examples elsewhere in this guide.) A port
+that is taken is retried for ten seconds, after which the plugin exits and
+`warren status` shows it restarting. On macOS the application firewall and on
+Windows the Defender firewall may ask, the first time the plugin runs, whether
+to allow incoming connections for an unsigned program: allow it, or the link
+cannot receive and stays down. Other `config` keys: `endpoints` (names or
+addresses to advertise first, for a host behind NAT with a forwarded port or
+a DNS name), `autoEndpoints`, `keepalive`, `mtu`.
+
+**Moving a mesh from tcp to WireGuard.** Warren keeps one session per member
+and uses whichever route it dialled first, so a mesh keeps running over tcp
+until tcp is stopped. To move node S, with the sponsor L, both running the
+preset (tcp and WireGuard on):
+
+1. Check that the WireGuard routes are up. On L, `warren status` lists the
+   `wireguard-netstack` route to S as `up`, and on S (`warren status
+   --node S`) the routes to every peer S must reach are `up` on
+   `wireguard-netstack`. A route that is waiting behind the tcp session
+   shows `up` too. The check is Warren's route state, not a handshake count.
+2. From L, `warren stop tcp --node S`. This is a remote change to a Program
+   that fills a Link role, so it is committed under the lockout guard: if L
+   cannot reach S over a fresh pipe within the 120 s confirm window, S rolls
+   the stop back by itself and tcp returns. No ssh rescue is needed.
+3. Stop tcp on L last, locally, with `warren stop tcp`. A local stop is not
+   guarded, so check L's routes first. If sessions do not come back on
+   `wireguard-netstack`, `warren start tcp` on L restores them.
+
+**Adding a node to a WireGuard-only mesh** needs tcp on the sponsor again for
+the join (`warren start tcp`), because a join needs a link with an advertised
+address and this link has none. Stop it again once the new node's routes show
+`up`. **Leaving** works as usual; repeat `warren leave` if it ends with `409`
+because no route was up. After a leave the other members keep the leaver as
+a WireGuard peer for 10 minutes so the acknowledgement gets back.
+
+A node that moves (a laptop on a new network) still knows the others'
+candidates and handshakes to them, and the other side learns the new address
+by roaming. Two nodes that both moved, behind NAT, while neither has a session
+with a member that can reach both, cannot find each other over this link; use
+another link then.
 
 ## SSH link configuration
 

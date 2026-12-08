@@ -110,8 +110,8 @@ Run `warren --help` to list its commands.
 These are the programs in this repository today, and the role each one
 plays. They are not part of Warren itself: the release presets bundle them
 as a starting set. A preset runs `warren` with one supervisor
-(`warren-systemd` on Linux with systemd, `warren-exec` elsewhere), the TCP
-and SSH links and `warren-update`. `warren-tailscale` is in the presets but
+(`warren-systemd` on Linux with systemd, `warren-exec` elsewhere), the TCP,
+SSH and WireGuard links and `warren-update`. `warren-tailscale` is in the presets but
 off until you turn it on, and the `minimal` preset has only `warren` and
 `warren-exec`.
 
@@ -120,6 +120,7 @@ off until you turn it on, and the `minimal` preset has only `warren` and
 | `warren` | <a href="docs/architecture.md#on-one-machine"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roles/node-dark.svg"><img alt="node" src="docs/images/roles/node-light.svg"></picture></a> | The node: key, objects, channels, sockets. |
 | `warren-link-tcp` | <a href="docs/link-api.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roles/link-dark.svg"><img alt="link" src="docs/images/roles/link-light.svg"></picture></a> | Moves bytes over plain TCP to fixed peers. |
 | `warren-link-ssh` | <a href="docs/link-api.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roles/link-dark.svg"><img alt="link" src="docs/images/roles/link-light.svg"></picture></a> | Moves bytes over OpenSSH, and runs the installer on another machine for `burrow`. |
+| `warren-link-wireguard-netstack` | <a href="docs/link-api.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roles/link-dark.svg"><img alt="link" src="docs/images/roles/link-light.svg"></picture></a> | Moves bytes over WireGuard in userspace, with keys derived from the node key. |
 | `warren-tailscale` | <a href="docs/link-api.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roles/link-dark.svg"><img alt="link" src="docs/images/roles/link-light.svg"></picture></a> <a href="docs/admission-api.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roles/admission-dark.svg"><img alt="admission" src="docs/images/roles/admission-light.svg"></picture></a> | Moves bytes over a tailnet, and vouches for tagged tailnet machines that want to join. |
 | `warren-update` | <a href="docs/service-api.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roles/service-dark.svg"><img alt="service" src="docs/images/roles/service-light.svg"></picture></a> <a href="docs/store-api.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roles/store-access-dark.svg"><img alt="store access" src="docs/images/roles/store-access-light.svg"></picture></a> | Fetches the artifacts for upgrades from other members and URLs. |
 | `warren-systemd` | <a href="docs/supervisor-api.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roles/supervisor-dark.svg"><img alt="supervisor" src="docs/images/roles/supervisor-light.svg"></picture></a> | Runs Warren and the programs as systemd user units. |

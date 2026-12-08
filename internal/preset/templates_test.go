@@ -25,8 +25,8 @@ import (
 // its own.
 func TestTemplatesMatchPresets(t *testing.T) {
 	dir := t.TempDir()
-	plugins := map[string]string{"warren-link-tcp": "tcp", "warren-link-ssh": "ssh", "warren-tailscale": "tailscale", "warren-update": "update"}
-	for _, name := range []string{"warren", "warren-systemd", "warren-link-tcp", "warren-link-ssh", "warren-tailscale", "warren-update"} {
+	plugins := map[string]string{"warren-link-tcp": "tcp", "warren-link-ssh": "ssh", "warren-tailscale": "tailscale", "warren-update": "update", "warren-link-wireguard-netstack": "wireguard-netstack"}
+	for _, name := range []string{"warren", "warren-systemd", "warren-link-tcp", "warren-link-ssh", "warren-link-wireguard-netstack", "warren-tailscale", "warren-update"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o700); err != nil {
 			t.Fatal(err)
 		}

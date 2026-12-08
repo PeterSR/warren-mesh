@@ -11,8 +11,8 @@ Implemented by `internal/linkapi` (Warren's side) and the SDK package
 `Network`, `ReadConfig`, `ReadSections`, `ReadConfigIfServed`,
 `ReadSectionsIfServed`, `ListenRetry`). [sdk/go/link/bootstrap](../sdk/go/link/bootstrap)
 is the optional bootstrap protocol and [sdk/go/link/tcplink](../sdk/go/link/tcplink) a
-plain TCP link built on `sdk/go/link`. `warren-tailscale`, `warren-link-tcp` and
-`warren-link-ssh` all use `sdk/go/link`.
+plain TCP link built on `sdk/go/link`. `warren-tailscale`, `warren-link-tcp`,
+`warren-link-ssh` and `warren-link-wireguard-netstack` all use `sdk/go/link`.
 
 Each operation uses a new HTTP/1.1 connection.
 
@@ -362,6 +362,36 @@ program takes `--dir` (default `$WARREN_PROGRAM_DIR`).
   can reach the port can open channels and hold handshake slots until
   Warren's deadline, which the limits only spread out, so keep the port on
   networks you trust (the default listens on every interface).
+- `warren-link-wireguard-netstack` (Link, StoreAccess and program
+  `wireguard-netstack`): WireGuard over UDP, in userspace with no tunnel
+  device, so it needs no privileges and no kernel support. It is a plain
+  Link: no `bootstrap` capability and no admission role, so a node joins over
+  another link (tcp or ssh) first. Each node publishes one Status,
+  `x.wireguard-netstack.endpoint`, with its WireGuard public key, name and
+  UDP candidates (the Link's `endpoints`, then its interface addresses), and
+  reads the same Status of every other member. Its routes are the members
+  whose advert it holds and that have completed a WireGuard handshake; an
+  address is `wireguard-netstack-<64 hex of the WireGuard public key>`. A
+  member that is removed stays a WireGuard peer for 10 minutes so its leave
+  gets acknowledged. The WireGuard key is the one Warren derives for the
+  Program ([store-api.md](store-api.md#derived-keys)), so a node has no key
+  file and a reinstall keeps its key. Inside the tunnel a node has an IPv6
+  address derived from the mesh id and its key, nothing else is reachable
+  through it, and Warren's own channel runs over it as over any link (TLS
+  1.3 with node keys inside WireGuard). It listens on UDP port 7782. Its Link
+  `config` keys, all optional: `listenPort` (default 7782; 0 takes an
+  ephemeral port, and the advert follows it), `endpoints` (a list of
+  `host:port`, host may be a DNS name, at most 8, advertised first),
+  `autoEndpoints` (default true: advertise this host's interface addresses),
+  `keepalive` (seconds, default 25, 0 is off), `mtu` (1280 to 1420, default
+  1420), `allowLoopbackEndpoints` (default false, for tests), `mode` (only
+  `netstack`) and `key` (only `derived`). It has no `shared` section. An
+  unknown key is ignored with a warning in the log; an invalid value exits
+  with code 2, naming the key. Flags: `--dir` (default
+  `$WARREN_PROGRAM_DIR`) and `--version`. The binary is built on the
+  repository's release Go only, because gVisor's network stack reaches into
+  the Go runtime. See the
+  [install guide](install.md#wireguard-link) for the cutover from tcp.
 - `warren-link-ssh` (Link and program `ssh`): routes are `user@host` (IPv6
   hosts use brackets). Warren channels use `ssh -W 127.0.0.1:<warrenPort>`
   and the target plugin can listen on loopback. It advertises `bootstrap`,

@@ -110,7 +110,7 @@ var Repo = Registry{
 		{Name: "warren-tailscale", Module: "plugins/warren-tailscale", Main: ".", Platforms: Platforms, Released: true, Template: "warren-tailscale.warren.yaml"},
 		{Name: "warren-update", Module: "plugins/warren-update", Main: ".", Platforms: Platforms, Released: true, Template: "warren-update.warren.yaml"},
 		{Name: "warren-bench", Module: "plugins/warren-bench", Main: ".", Platforms: Platforms, Template: "warren-bench.warren.yaml"},
-		{Name: "warren-link-wireguard-netstack", Module: "plugins/warren-link-wireguard-netstack", Main: ".", Platforms: Platforms,
+		{Name: "warren-link-wireguard-netstack", Module: "plugins/warren-link-wireguard-netstack", Main: ".", Platforms: Platforms, Released: true,
 			Template: "warren-link-wireguard-netstack.warren.yaml", GoToolchain: ToolchainRelease, RootTestStub: true},
 	},
 }

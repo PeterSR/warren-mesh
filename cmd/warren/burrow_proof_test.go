@@ -122,7 +122,7 @@ func newProofHarness(t *testing.T, a burrowAttempt) *proofHarness {
 
 	// Dummy artifacts and a preset signed by a throwaway key.
 	bins := t.TempDir()
-	for _, name := range []string{"warren", "warren-exec", "warren-link-tcp", "warren-link-ssh", "warren-tailscale", "warren-update"} {
+	for _, name := range []string{"warren", "warren-exec", "warren-link-tcp", "warren-link-ssh", "warren-link-wireguard-netstack", "warren-tailscale", "warren-update"} {
 		if err := os.WriteFile(filepath.Join(bins, name), []byte("fake "+name), 0o700); err != nil {
 			t.Fatal(err)
 		}

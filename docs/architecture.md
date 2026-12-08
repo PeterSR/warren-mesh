@@ -19,6 +19,7 @@ services) is a separate **program** that Warren talks to over unix sockets.
 warren-systemd     the supervisor: started at login, starts Warren and the programs below
 warren             the node, one per mesh (Program "warren")
 warren-link-tcp    Program "tcp", filling the Link role "tcp"
+warren-link-wireguard-netstack   Program "wireguard-netstack", filling the Link role "wireguard-netstack"
 warren-tailscale   Program "tailscale", filling the Link and Admission roles "ts"
 warren-update      Program "update": a Service and a StoreAccess role
 my-service         Program "chat" with a Service "chat"
@@ -510,7 +511,10 @@ sponsored and the routes its members shared of the nodes they sponsored
 ([Join and admission](#join-and-admission)).
 
 Several links can run at once (for example `tcp` and `ts`); routes are per
-link. Warren only talks to members it reaches directly over a route. Objects
+link. The WireGuard link (`wireguard-netstack`) lists a route to a member only
+after the first handshake with it, and Warren, which keeps one session per
+member, moves a mesh onto it when the other links of that member are stopped
+([install.md](install.md#wireguard-link)). Warren only talks to members it reaches directly over a route. Objects
 spread through other members (above); streams and the service directory do
 not.
 
@@ -830,7 +834,7 @@ too); the map is `scripts/layerlint/layers.txt`.
 | engine | A Warren subsystem with state and I/O: `store`, `receive`, `peer`, `mesh`, `svc`, `artifact`, `bundle`, `preset`, `admission`, `linkapi`, `supapi`, `sdk/go/supervisor` and its `process` backend, `sdk/go/link/bootstrap`, `sdk/go/link/tcplink`. | everything below |
 | composition | `internal/daemon`: wires the engines together. | everything below |
 | cmd | Programs: `cmd/...`, `plugins/...` and `scripts/...`. | everything below |
-| test-only | Harnesses, fakes and end to end tests (`internal/e2e`, `scripts/installtest`, the Tailscale fakes), and the test kit packages `sdk/go/testkit/testwait`, `conntest` (the connection conformance suite and leak check), `testfd`, `testproc`, `openapitest` and `warrentest`. | anything; imported only from test files and other test-only packages |
+| test-only | Harnesses, fakes and end to end tests (`internal/e2e`, `scripts/installtest`, the Tailscale fakes, the stub standing in for the WireGuard link in root tests), and the test kit packages `sdk/go/testkit/testwait`, `conntest` (the connection conformance suite and leak check), `testfd`, `testproc`, `openapitest` and `warrentest`. | anything; imported only from test files and other test-only packages |
 
 Further rules. lib has no baseline, ever. Test files may reach across layers
 (a conformance test, an end to end test), except that the tests of lib and

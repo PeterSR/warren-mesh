@@ -308,7 +308,7 @@ func newHostEnv(t *testing.T) *hostEnv {
 	if err := os.Mkdir(e.bins, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	testbin.Build(t, ctx, e.bins, "warren", "warren-exec", "warren-link-ssh", "warren-link-tcp", "warren-tailscale", "warren-update")
+	testbin.Build(t, ctx, e.bins, "warren", "warren-exec", "warren-link-ssh", "warren-link-tcp", "warren-link-wireguard-netstack", "warren-tailscale", "warren-update")
 	sleeper := exec.CommandContext(ctx, "go", "build", "-o", filepath.Join(e.bins, "sleeper"), "./testdata/sleeper")
 	if out, err := sleeper.CombinedOutput(); err != nil {
 		t.Fatalf("build sleeper: %v\n%s", err, out)
@@ -707,7 +707,7 @@ func concurrentGC(t *testing.T, e *hostEnv, host *hostNode, hb daemon.Status) {
 	if err := os.Mkdir(bins2, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"warren", "warren-exec", "warren-link-ssh", "warren-link-tcp", "warren-tailscale", "warren-update"} {
+	for _, name := range []string{"warren", "warren-exec", "warren-link-ssh", "warren-link-tcp", "warren-link-wireguard-netstack", "warren-tailscale", "warren-update"} {
 		raw, err := os.ReadFile(filepath.Join(e.bins, name))
 		if err != nil {
 			t.Fatal(err)

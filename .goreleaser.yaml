@@ -109,6 +109,20 @@ builds:
     ldflags:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
+  - id: warren-link-wireguard-netstack
+    dir: plugins/warren-link-wireguard-netstack
+    main: .
+    binary: warren-link-wireguard-netstack
+    env:
+      - CGO_ENABLED=0
+      - GOWORK=off
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
   # END generated
 
 archives:

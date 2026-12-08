@@ -38,7 +38,7 @@ and servers).
 
 | # | Layer | API | Default |
 |---|---|---|---|
-| 1 | **Link**: reachability, NAT, bytes between machines | [link-api.md](link-api.md) | `warren-link-tcp`, `warren-link-ssh`, `warren-tailscale` (off by default) |
+| 1 | **Link**: reachability, NAT, bytes between machines | [link-api.md](link-api.md) | `warren-link-tcp`, `warren-link-ssh`, `warren-link-wireguard-netstack`, `warren-tailscale` (off by default) |
 | 2 | **Identity**: which node is this | node keys, TLS 1.3 on every channel ([architecture.md](architecture.md#identity)) | Warren (not pluggable) |
 | 3 | **Admission**: who may become a member | [admission-api.md](admission-api.md) | invite codes, `warren-tailscale` (tag and name) |
 | 4 | **Membership and objects**: the member list and every other shared fact or wish | signed objects; membership from Endorsement and Leave objects ([architecture.md](architecture.md#membership)) | Warren (not pluggable) |
@@ -86,7 +86,8 @@ a network cannot forge a member.
 
 A link is a Program named by a `Link` object. Warren serves `link.sock` in the
 program's directory and the plugin serves `dial.sock` there. The shipped
-links are `warren-tailscale`, `warren-link-tcp` and `warren-link-ssh`. A new
+links are `warren-tailscale`, `warren-link-tcp`, `warren-link-ssh` and
+`warren-link-wireguard-netstack`. A new
 network is a new program that speaks [link-api.md](link-api.md): a LAN,
 another VPN, libp2p with hole punching.
 

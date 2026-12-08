@@ -27,7 +27,7 @@ func TestReleasePresets(t *testing.T) {
 	}
 	t.Setenv("WARREN_PRESET_DIR", dir)
 	for _, system := range []string{"linux", "darwin", "windows"} {
-		for _, name := range []string{"warren", "warren-systemd", "warren-exec", "warren-link-tcp", "warren-link-ssh", "warren-tailscale", "warren-update"} {
+		for _, name := range []string{"warren", "warren-systemd", "warren-exec", "warren-link-tcp", "warren-link-ssh", "warren-link-wireguard-netstack", "warren-tailscale", "warren-update"} {
 			file := Binary(name, system+"/amd64")
 			if err := os.WriteFile(filepath.Join(dir, file), []byte(file), 0700); err != nil {
 				t.Fatal(err)
