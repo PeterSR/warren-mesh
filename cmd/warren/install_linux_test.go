@@ -227,7 +227,7 @@ func TestInstallAndBurrowAfterLostReply(t *testing.T) {
 	}
 	// The burrowed target ran warren from a staging directory that is gone
 	// now; the install left it a warren command.
-	if out, err := exec.Command(filepath.Join(b, ".local", "bin", "warren"), "version").CombinedOutput(); err != nil {
+	if out, err := versionCmd(b).CombinedOutput(); err != nil {
 		t.Fatalf("the target's warren command: %v %s", err, out)
 	}
 	testwait.For(t, "alpha to list beta's key in beta's status", func() bool {
@@ -511,3 +511,11 @@ while [ "$#" -gt 1 ]; do
  shift
 done
 `
+
+// versionCmd is the target's own warren command, run as `warren version`
+// under scratch directories.
+func versionCmd(home string) *exec.Cmd {
+	cmd := exec.Command(filepath.Join(home, ".local", "bin", "warren"), "version")
+	cmd.Env = scratchEnv(home)
+	return cmd
+}

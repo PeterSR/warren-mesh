@@ -58,6 +58,25 @@ var spellings = []spelling{
 	{path: "version", canon: "version"},
 }
 
+// takesNoArgs is whether a command takes no word after its flags.
+func takesNoArgs(canon string) bool {
+	for _, s := range spellings {
+		if s.canon == canon && s.noArgs {
+			return true
+		}
+	}
+	return false
+}
+
+// checkNoArgs refuses words left over after the flags for a command that
+// takes none, whatever came between the command and the word.
+func checkNoArgs(canon string, pos []string) error {
+	if takesNoArgs(canon) && len(pos) != 0 {
+		return fmt.Errorf("%s takes no argument", canon)
+	}
+	return nil
+}
+
 // resolveCommand reads the command off args (its leading words) and returns
 // the canonical command and the arguments after it. An unknown command, or
 // a subcommand a group does not have, is an error. With no command word

@@ -224,12 +224,12 @@ followed by PROGRAMS, SECRETS and GUARDS tables when there is something to
 list.
 
 `-o name` writes `kind/name` with the kind in lower case singular (`program/bench`,
-`peer/agent`, `bundle/sha256:...`). Only the object kinds go back in:
-`get` and `delete` take `kind/name` as well as `<kind> <name>`, and `delete`
+`peer/agent`, `bundle/sha256:...`). Every verb that takes an object
+(`get`, `describe`, `edit`, `delete`) takes `kind/name` as well as `<kind> <name>`, and `delete`
 takes several `kind/name` words, so
-`warren get programs -o name | xargs -r warren delete` works (`-r` so an empty list runs nothing). `member/`, `peer/`,
-`mesh/`, `bundle/` and `artifact/` are names for reading, and are refused as
-kinds. An unknown kind is refused before the call. `get` shows `GENERATION`
+`warren get programs -o name | xargs -r warren delete` works (`-r` so an empty list runs nothing). `member/` and `peer/` are views
+and go back into `get` and `describe`; `mesh/`, `bundle/` and `artifact/` are
+names for reading, and are refused as kinds. An unknown kind is refused before the call. `get` shows `GENERATION`
 (the `generation` of the object list, left out for a request and a staged
 object); `-o wide` adds `SEQ`, the signer's sequence number. A text value that
 a table would change (several lines, padding) is shown by its size in

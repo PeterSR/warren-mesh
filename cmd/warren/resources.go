@@ -216,3 +216,16 @@ func runAPIResources(w io.Writer) error {
 	_, err := w.Write(d.buf.Bytes())
 	return err
 }
+
+// objectWords reads the words of describe and edit: a resource and a name,
+// either way written, and a --node that names one node.
+func objectWords(cmd string, pos []string, node string) (resource, string, error) {
+	r, name, err := resourceArgs(pos, verb(cmd))
+	if err != nil {
+		return r, "", err
+	}
+	if r.Name == "" || name == "" {
+		return r, "", fmt.Errorf("%s needs a kind and a name: warren %s <kind> <name>", cmd, cmd)
+	}
+	return r, name, checkTargetNode(cmd, node)
+}

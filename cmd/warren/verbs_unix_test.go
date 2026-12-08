@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
 	"github.com/warren-mesh/warren-mesh/internal/object"
@@ -397,7 +399,7 @@ func TestEditSignals(t *testing.T) {
 			t.Skip("needs /proc")
 		}
 		ign := filepath.Join(t.TempDir(), "ign")
-		editEnv(t, `grep '^SigIgn' /proc/self/status | cut -f2 > `+ign+`; kill -INT $WARREN_TEST_PID`)
+		editEnv(t, `grep '^SigIgn' /proc/self/status | cut -f2 > `+ign+`; kill -INT $WARREN_TEST_PID; while [ $(( 0x$(grep '^ShdPnd' /proc/$WARREN_TEST_PID/status | cut -f2) & 2 )) -ne 0 ]; do :; done`)
 		var out bytes.Buffer
 		if err := runEdit(c, &out, "program", "web", ""); err != nil {
 			t.Fatalf("a SIGINT while the editor ran ended the edit: %v", err)
@@ -765,7 +767,8 @@ func TestDescribeAndEditWords(t *testing.T) {
 		{[]string{"describe", "program", "web", "--node", "*"}, "not \"*\""},
 		{[]string{"edit", "program", "web", "--node", "*"}, "not \"*\""},
 		{[]string{"stop", "web", "extra"}, "takes one name"},
-		{[]string{"node", "run", "extra"}, "unknown command"},
+		{[]string{"peers", "-o", "json", "extra"}, "takes no argument"},
+		{[]string{"api-resources", "--mesh", "default", "extra"}, "takes no argument"},
 	} {
 		out, code := run(tc.args...)
 		if code == 0 || !strings.Contains(out, tc.want) {
@@ -822,5 +825,75 @@ func TestLogsPathCheck(t *testing.T) {
 		if err := logsReachable(tc.r, tc.node); (err == nil) != tc.ok {
 			t.Errorf("%+v node %q: %v", tc.r, tc.node, err)
 		}
+	}
+}
+
+// A command that takes no word refuses one wherever it stands among the
+// flags. The words left after the flags are what is checked.
+func TestNoArgsCommands(t *testing.T) {
+	for _, canon := range []string{"run", "peers", "api-resources"} {
+		if err := checkNoArgs(canon, nil); err != nil {
+			t.Errorf("%s with no word: %v", canon, err)
+		}
+		if err := checkNoArgs(canon, []string{"extra"}); err == nil {
+			t.Errorf("%s took a word", canon)
+		}
+	}
+	if err := checkNoArgs("get", []string{"programs"}); err != nil {
+		t.Errorf("get: %v", err)
+	}
+	for _, args := range [][]string{{"node", "run", "extra"}, {"peers", "extra"}, {"api-resources", "extra"}} {
+		if cmd, _, err := resolveCommand(args); err == nil && cmd != "" {
+			t.Errorf("%v resolves to %q", args, cmd)
+		}
+	}
+}
+
+// The built command, with a flag between the command and the stray word. The
+// binary runs under scratch directories with no mesh, a deadline and a
+// process group that is killed with it, so even a command that wrongly
+// started would end with the test and find no mesh to run.
+func TestNoArgsAfterFlags(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "warren")
+	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("cannot build the command: %v\n%s", err, out)
+	}
+	work := t.TempDir()
+	for _, args := range [][]string{{"node", "run", "--debug", "extra"}, {"peers", "-o", "json", "extra"}, {"api-resources", "--mesh", "default", "extra"}} {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cmd := exec.CommandContext(ctx, exe, args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.Env = scratchEnv(work, "WARREN_RUNTIME_DIR="+filepath.Join(work, "r"), "WARREN_STATE_DIR="+filepath.Join(work, "s"))
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err == nil || !strings.Contains(string(out), "takes no argument") {
+			t.Errorf("%v: %v %q", args, err, out)
+		}
+	}
+	// The words of describe are checked before any mesh is looked for.
+	cmd := exec.Command(exe, "describe", "program")
+	cmd.Env = scratchEnv(work, "WARREN_RUNTIME_DIR="+filepath.Join(work, "r"), "WARREN_STATE_DIR="+filepath.Join(work, "s"))
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "needs a kind and a name") {
+		t.Errorf("describe program with no mesh: %v %q", err, out)
+	}
+}
+
+// A view's YAML that cannot be shown faithfully is said to be left out.
+func TestDescribeSaysSpecIsNotShown(t *testing.T) {
+	c, f := newFakeNode(t)
+	f.objects["Program"] = []string{program("web")}
+	old := yamlEmit
+	defer func() { yamlEmit = old }()
+	yamlEmit = func(v any) ([]byte, error) {
+		b, err := old(v)
+		return bytes.Replace(b, []byte("true"), []byte("false"), 1), err
+	}
+	var out bytes.Buffer
+	if err := runDescribe(c, &out, "program", "web", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "SPEC") || !strings.Contains(out.String(), "<not shown") {
+		t.Errorf("the left out SPEC is not said:\n%s", out.String())
 	}
 }

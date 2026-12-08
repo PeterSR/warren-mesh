@@ -495,10 +495,20 @@ func main() {
 	} else if outGiven || headersGiven {
 		die(fmt.Errorf("-o and --no-headers are not available for %s", cmd))
 	}
-	if cmd == "api-resources" {
-		if len(pos) != 0 {
-			die(errors.New("api-resources takes no argument"))
+	if err := checkNoArgs(cmd, pos); err != nil {
+		die(err)
+	}
+	// The words of describe and edit are checked before anything is looked
+	// up, the mesh included.
+	var objRes resource
+	var objName string
+	if cmd == "describe" || cmd == "edit" {
+		var err error
+		if objRes, objName, err = objectWords(cmd, pos, *node); err != nil {
+			die(err)
 		}
+	}
+	if cmd == "api-resources" {
 		if err := runAPIResources(termOut()); err != nil {
 			die(err)
 		}
@@ -886,7 +896,7 @@ func main() {
 				die(fmt.Errorf("%s is what this node sees: --node does not apply", res.Name))
 			}
 			if name != "" {
-				die(fmt.Errorf("get %s takes no name: describe %s <name> shows one", pos[0], pos[0]))
+				die(fmt.Errorf("get %s takes no name: describe %s <name> shows one", res.Singular, res.Singular))
 			}
 			ctl.show(res.View, viewArgs{}, "GET", res.Endpoint, nil)
 			return
@@ -903,20 +913,10 @@ func main() {
 		}
 		ctl.show("get", viewArgs{pos: pos, nodes: ctl.memberNames}, "GET", "/v1/control/objects?"+q.Encode(), nil)
 	case "describe", "edit":
-		r, name, rerr := resourceArgs(pos, verb(cmd))
-		if rerr != nil {
-			die(rerr)
-		}
-		if r.Name == "" || name == "" {
-			die(fmt.Errorf("%s needs a kind and a name: warren %s <kind> <name>", cmd, cmd))
-		}
-		if err := checkTargetNode(cmd, *node); err != nil {
-			die(err)
-		}
 		if cmd == "describe" {
-			err = runDescribe(ctl, termOut(), r.Name, name, *node)
+			err = runDescribe(ctl, termOut(), objRes.Name, objName, *node)
 		} else {
-			err = runEdit(ctl, termOut(), r.Name, name, *node)
+			err = runEdit(ctl, termOut(), objRes.Name, objName, *node)
 		}
 		if err != nil {
 			die(err)

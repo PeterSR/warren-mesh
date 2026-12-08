@@ -449,7 +449,11 @@ func manifestOf(raw json.RawMessage) (map[string]any, error) {
 // "*" lists every signer's objects for get and names no node to change.
 func checkTargetNode(cmd, node string) error {
 	if node == "*" {
-		return fmt.Errorf("%s changes one node: --node takes a member's name or key, not \"*\"", cmd)
+		what := "changes one node"
+		if cmd == "describe" {
+			what = "describes one node's copy"
+		}
+		return fmt.Errorf("%s %s: --node takes a member's name or key, not \"*\"", cmd, what)
 	}
 	return nil
 }
