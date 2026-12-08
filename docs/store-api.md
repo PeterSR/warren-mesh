@@ -79,19 +79,25 @@ with its durability (journal, fsync, snapshots) instead of a plain file.
 - `PUT /v1/store/secrets/<name>` takes `{"values":{"<value>":"<base64url>"}}`:
   value names as in [secrets.md](secrets.md), at most 16 values and 64 KiB of
   raw bytes in all (more, or a Secret that would not fit the 256 KiB object
-  limit, is `400 bad-request`). Warren creates or replaces the Secret
-  `x-<program>-<name>`, which must be a DNS label of at most 63 bytes (else
-  `400 bad-request`), under a new epoch, and answers `{"name","epoch"}`. It has
+  limit, is `400 bad-request`). `<name>` is lower case letters and digits
+  only, no hyphen, else `400 bad-request`. Warren creates or replaces the
+  Secret `x-<program>-<name>`, which must be a DNS label of at most 63 bytes
+  (else `400 bad-request`), under a new epoch, and answers `{"name","epoch"}`. It has
   scope this node, `nodes` this node alone, `programs` the program behind the
   socket, and the annotation `warren/by: local:<program>`.
 - `GET /v1/store/secrets/<name>` answers `{"epoch","values"}`, for a Secret
   of the program's own only; any other is `404 no-target`.
 - `DELETE /v1/store/secrets/<name>` tombstones it.
 
-A Secret of that name without the annotation (an operator can make the
-name, and `x-a-b-c` is both program `a` with `b-c` and program `a-b` with
-`c`) is `403 refused` on `PUT` and `DELETE` and nothing changes. A role without
-`secrets: true` is `403 refused`.
+Because `<name>` has no hyphen, the last hyphen of `x-<program>-<name>` is the
+separator and the name is one to one: program `a` with `bc` is `x-a-bc`, and
+program `a-b` with `c` is `x-a-b-c`; two programs never share a Secret. A Secret
+of that name without the annotation (an operator can make the name) is
+`403 refused` on `PUT` and `DELETE` and nothing changes, and `404 no-target` on
+`GET`, so a program can tell that the name is taken only by the `403`. An
+operator cannot widen a program-made Secret's `nodes` or `programs` (it is
+refused); revealing it, replacing its values and deleting it work as for any
+Secret. A role without `secrets: true` is `403 refused`.
 
 The Secret syncs like any other, as ciphertext only: it is a mesh-wide
 object on every member and counts against this node's per-signer quota (2000
@@ -99,7 +105,9 @@ live versions and 8 MiB), and every `PUT` makes a version. It is sealed to this
 node's key, so a node that is given a new key cannot open it, and a database
 rollback or a snapshot restore brings back the older epoch. Warren
 tombstones the Secrets of a Program that is gone (no Program or
-ExternalProgram of that name, committed or staged). The Secret is left out of
+ExternalProgram of that name, committed or staged) when its next sweep runs; a
+Program of that name added again before then finds the Secret and may read and
+replace it. The Secret is left out of
 this node's Leave inventory, so it lapses when the node leaves. While the node
 is leaving, `PUT`, `DELETE` and `GET` are all refused. The Go client has
 `PutSecret`, `GetSecret` and `DeleteSecret`.

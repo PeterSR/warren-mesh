@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -284,5 +285,41 @@ func TestSweepNeverFollowsASymlink(t *testing.T) {
 	}
 	if !exists(filepath.Join(outside, "keep")) {
 		t.Fatal("the sweep removed what a link pointed to")
+	}
+}
+
+// A name retired again while its move is still pending keeps the holders of
+// both retirements, in one wait file.
+func TestRetireAgainMergesHolders(t *testing.T) {
+	s := New(t.TempDir())
+	mk(t, s, "chat")
+	s.rename = func(a, b string) error { return errors.New("file in use") }
+	if err := s.Retire("chat", []string{"i1/a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Retire("chat", []string{"i2/b"}); err != nil {
+		t.Fatal(err)
+	}
+	waits := 0
+	for _, n := range names(t, s) {
+		if strings.HasSuffix(n, ".wait") {
+			waits++
+		}
+	}
+	if waits != 1 {
+		t.Fatalf("%d wait files: %v", waits, names(t, s))
+	}
+	s.rename = os.Rename
+	if err := s.Sweep(alive("i2/b"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(s.Root(), ".deleted-chat-1", "data")) {
+		t.Fatalf("the second retirement's holder was lost: %v", names(t, s))
+	}
+	if err := s.Sweep(alive(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, s); len(got) != 0 {
+		t.Fatalf("left behind: %v", got)
 	}
 }

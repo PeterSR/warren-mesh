@@ -4,7 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
-	"strings"
+	"regexp"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
@@ -31,12 +31,18 @@ func (s *secretValuesPut) Validate() error {
 	return nil
 }
 
+// localSecretNameRE is what a Program may call its Secret. It has no hyphen,
+// so the last hyphen of x-<program>-<name> is the separator and the mapping
+// from (program, name) to the Secret's name is one to one: program a with b-c
+// and program a-b with c would otherwise both be x-a-b-c.
+var localSecretNameRE = regexp.MustCompile(`^[a-z0-9]+$`)
+
 // localSecretName is the Secret behind a name a Program picked: x-<program>-<name>.
 // It must be a Secret name, so a name that leaves it too long is refused.
 func localSecretName(program, name string) (string, error) {
 	full := "x-" + program + "-" + name
-	if name == "" || strings.ContainsAny(name, "/\\") {
-		return "", errors.New("secret name: a DNS label")
+	if !localSecretNameRE.MatchString(name) {
+		return "", errors.New("secret name: lower case letters and digits only (a hyphen is the separator)")
 	}
 	if err := object.ValidName(object.KindSecret, full); err != nil {
 		return "", err

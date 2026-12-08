@@ -153,11 +153,11 @@ func TestProgramSecretLimits(t *testing.T) {
 	// x-link- is 7 bytes: a name of 57 fits in 63, 57 plus one does not.
 	secretCall(t, mux, "PUT", strings.Repeat("a", 56), putBody(many(1)), 200)
 	secretCall(t, mux, "PUT", strings.Repeat("a", 57), putBody(many(1)), 400)
-	for _, bad := range []string{"Upper", "under_score", "a.b", "%20"} {
+	for _, bad := range []string{"Upper", "under_score", "a.b", "%20", "b-c", "-lead", "trail-", "a--b"} {
 		secretCall(t, mux, "PUT", bad, putBody(many(1)), 400)
 		secretCall(t, mux, "GET", bad, "", 400)
 	}
-	secretCall(t, mux, "GET", "unknown-ok", "", 404)
+	secretCall(t, mux, "GET", "unknownok", "", 404)
 	if v := liveSecret(d, "x-link-over"); v != nil {
 		t.Fatal("a refused put stored a Secret")
 	}
@@ -190,14 +190,25 @@ func TestProgramSecretOwnership(t *testing.T) {
 		t.Fatalf("operator Secret: %v", err)
 	}
 
-	// x-a-b-c is a's b-c and a-b's c.
-	secretCall(t, mux, "PUT", "b-c", putBody(map[string][]byte{"k": []byte("a's")}), 200)
-	secretCall(t, longer, "PUT", "c", putBody(map[string][]byte{"k": []byte("a-b's")}), 403)
-	secretCall(t, longer, "DELETE", "c", "", 403)
-	secretCall(t, longer, "GET", "c", "", 404)
-	if got := secretCall(t, mux, "GET", "b-c", "", 200); got.Values["k"] != b64([]byte("a's")) {
+	// Program a with bc and program a-b with c cannot collide: with no hyphen
+	// in a name, the last hyphen is the separator. Program a's b-c, the old
+	// collision, is a 400.
+	secretCall(t, mux, "PUT", "b-c", putBody(map[string][]byte{"k": []byte("x")}), 400)
+	if a := secretCall(t, mux, "PUT", "bc", putBody(map[string][]byte{"k": []byte("a's")}), 200); a.Name != "x-a-bc" {
+		t.Fatalf("a's Secret is %q", a.Name)
+	}
+	if ab := secretCall(t, longer, "PUT", "c", putBody(map[string][]byte{"k": []byte("a-b's")}), 200); ab.Name != "x-a-b-c" {
+		t.Fatalf("a-b's Secret is %q", ab.Name)
+	}
+	if got := secretCall(t, mux, "GET", "bc", "", 200); got.Values["k"] != b64([]byte("a's")) {
 		t.Fatalf("a's Secret changed: %+v", got)
 	}
+	if got := secretCall(t, longer, "GET", "c", "", 200); got.Values["k"] != b64([]byte("a-b's")) {
+		t.Fatalf("a-b's Secret changed: %+v", got)
+	}
+	// Neither reaches the other's through its own name.
+	secretCall(t, mux, "GET", "c", "", 404)
+	secretCall(t, longer, "GET", "bc", "", 404)
 
 	// A role without secrets: true.
 	apply(t, d, man(object.KindExternalProgram, "nogrant", map[string]any{}),
@@ -217,7 +228,7 @@ func TestProgramSecretOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ method, body string }{{"PUT", putBody(map[string][]byte{"k": {1}})}, {"GET", ""}, {"DELETE", ""}} {
-		secretCall(t, mux, c.method, "b-c", c.body, 403)
+		secretCall(t, mux, c.method, "bc", c.body, 403)
 	}
 }
 
@@ -337,6 +348,33 @@ func TestProgramSecretLeavesNoInventory(t *testing.T) {
 	}
 	for _, c := range storeWrites[len(storeWrites)-3:] {
 		secretCall(t, mux, c.method, "mine", c.body, 403)
+	}
+}
+
+// An operator cannot widen a Secret a program made: it would stay marked as
+// the program's (swept with it, left out of the Leave inventory) while sealed
+// to other members. Revealing, replacing the values and deleting stay allowed.
+func TestOperatorCannotWidenProgramSecret(t *testing.T) {
+	d := secretNode(t)
+	_, mux := keysFixture(t, d, "link", false)
+	secretCall(t, mux, "PUT", "key", putBody(map[string][]byte{"k": {1}}), 200)
+	other := "ed25519:" + strings.Repeat("A", 43)
+	for _, in := range []secretInput{
+		{Nodes: nodesOf(d.Node().Self(), other)},
+		{Programs: &[]string{"link", "more"}},
+	} {
+		if _, err := d.WriteSecret("x-link-key", in); err == nil {
+			t.Fatalf("widened a program's Secret with %+v", in)
+		}
+	}
+	if v := liveSecret(d, "x-link-key"); v == nil || v.Object.Metadata.Annotations[object.AnnBy] != "local:link" {
+		t.Fatal("the Secret changed")
+	}
+	if _, err := d.WriteSecret("x-link-key", secretInput{Data: map[string][]byte{"k": {2}}}); err != nil {
+		t.Fatalf("replacing values: %v", err)
+	}
+	if got := secretCall(t, mux, "GET", "key", "", 200); got.Values["k"] != b64([]byte{2}) {
+		t.Fatalf("after operator replace %+v", got)
 	}
 }
 

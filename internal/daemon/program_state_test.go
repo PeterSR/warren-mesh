@@ -95,6 +95,9 @@ func TestProgramStateDirPrivacy(t *testing.T) {
 
 	// Swap the directory for a link to somewhere else.
 	elsewhere := tmp(t)
+	if err := os.Chmod(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	other := stateDirOf(root, "other")
 	if err := os.RemoveAll(other); err != nil {
 		t.Fatal(err)
@@ -115,6 +118,9 @@ func TestProgramStateDirPrivacy(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
 		t.Fatal("something was made through the link")
+	}
+	if m := mode(t, elsewhere); m != 0o755 {
+		t.Fatalf("the mode of what the link points to was changed to %o", m)
 	}
 	if p, _ := programProblem(d, "app"); p != "" {
 		t.Fatalf("another Program's problem spread: %q", p)
@@ -188,7 +194,9 @@ func TestProgramStateDirGoesOnAppliedDelete(t *testing.T) {
 	if len(old) != 1 || !exists(filepath.Join(root, "s", "programs", old[0], "key")) {
 		t.Fatalf("the retired directory is missing or lost its content: %v", old)
 	}
-	d.instanceStatus([]supervisor.Status{running})
+	// A report that ends some other instance sweeps while app/i1 runs.
+	other := supervisor.Status{ID: "other", Instance: "i1", Launch: supervisor.Nonce(), State: supervisor.StateEnded}
+	d.instanceStatus([]supervisor.Status{running, other})
 	if len(retired(root)) != 1 {
 		t.Fatal("removed while the instance still ran")
 	}
@@ -214,20 +222,87 @@ func TestProgramStateDirGoesOnAppliedDelete(t *testing.T) {
 	}
 }
 
-// With no instance alive the first status report after a start removes the
-// directory a delete retired.
-func TestProgramStateDirGoesAtStartWithNoInstance(t *testing.T) {
+// With no instance alive a delete removes the directory at once, once the
+// first status report has said what runs.
+func TestProgramStateDirGoesAtOnceWithNoInstance(t *testing.T) {
+	root := tmp(t)
+	d := start(t, root)
+	commitNode(t, d)
+	d.instanceStatus(nil)
+	apply(t, d, prog("app", "/bin/true"))
+	deleteProgram(t, d, "app")
+	if exists(stateDirOf(root, "app")) || len(retired(root)) != 0 {
+		t.Fatalf("not removed: %v", retired(root))
+	}
+}
+
+// A delete committed after a restart but before the first status report is not
+// retired yet (the instances alive are not known), and nothing is lost: the
+// pass after the report retires it with the instance that runs as its holder.
+func TestProgramStateDirDeleteBeforeFirstReport(t *testing.T) {
 	root := tmp(t)
 	d := start(t, root)
 	commitNode(t, d)
 	apply(t, d, prog("app", "/bin/true"))
+	key := filepath.Join(stateDirOf(root, "app"), "key")
+	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d = start(t, root) // a restart: no instance is known
+
+	deleteProgram(t, d, "app")
+	if !exists(key) || len(retired(root)) != 0 {
+		t.Fatal("retired before the first status report")
+	}
+	d.stateMu.Lock()
+	held := d.delGen
+	d.stateMu.Unlock()
+	if last, _ := d.node.Store().LastGen(); held >= last {
+		t.Fatalf("delGen %d advanced to the delete at %d", held, last)
+	}
+	// The surviving supervisor reports the old instance running.
+	launch := supervisor.Nonce()
+	d.instanceStatus([]supervisor.Status{{ID: "app", Instance: "i1", Launch: launch, State: supervisor.StateRunning}})
+	if err := d.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(stateDirOf(root, "app"))) || len(retired(root)) != 1 {
+		t.Fatalf("not retired after the report: %v", retired(root))
+	}
+	if got := retired(root); !exists(filepath.Join(root, "s", "programs", got[0], "key")) {
+		t.Fatal("the retired directory lost its content while its instance runs")
+	}
+	d.instanceStatus([]supervisor.Status{{ID: "app", Instance: "i1", Launch: launch, State: supervisor.StateEnded}})
+	if len(retired(root)) != 0 {
+		t.Fatalf("not removed once the instance ended: %v", retired(root))
+	}
+}
+
+// The holder carries the launch nonce: after a restart a Program that was
+// added again runs an instance with the same id, which is not the one the
+// retired directory waits for.
+func TestProgramStateDirHolderIsTheLaunch(t *testing.T) {
+	root := tmp(t)
+	d := start(t, root)
+	commitNode(t, d)
+	d.instanceStatus(nil)
+	apply(t, d, prog("app", "/bin/true"))
+	old := supervisor.Nonce()
+	if _, err := d.registerInstance(supervisor.InstanceRequest{Program: "app", Instance: "i1", Launch: old}, ""); err != nil {
+		t.Fatal(err)
+	}
 	deleteProgram(t, d, "app")
 	if len(retired(root)) != 1 {
 		t.Fatalf("not retired: %v", retired(root))
 	}
-	d.instanceStatus(nil)
+	// What the daemon knew is gone (a restart); the new instance is i1 again.
+	d.instanceMu.Lock()
+	d.instanceLaunch = map[string]map[string]string{"app": {"i1": supervisor.Nonce()}}
+	d.sweepStateDirs()
+	d.instanceMu.Unlock()
 	if got := retired(root); len(got) != 0 {
-		t.Fatalf("not swept: %v", got)
+		t.Fatalf("the new instance held the old directory back: %v", got)
 	}
 }
 
@@ -251,6 +326,7 @@ func TestProgramStateDirKeptWhenNothingWasDeleted(t *testing.T) {
 	}
 
 	commitNode(t, d)
+	d.instanceStatus(nil)
 	apply(t, d, prog("app", "/bin/true"))
 	key := filepath.Join(stateDirOf(root, "app"), "key")
 	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
@@ -292,8 +368,8 @@ func TestProgramStateDirKeptWhenNothingWasDeleted(t *testing.T) {
 	d.delGen = gen - 1
 	d.stateMu.Unlock()
 	d.retireDeleted(gen)
-	if exists(key) || len(retired(root)) != 1 {
-		t.Fatalf("the delete was not retired: %v", retired(root))
+	if exists(key) || exists(stateDirOf(root, "app")) {
+		t.Fatalf("the delete was not carried out: %v", retired(root))
 	}
 }
 
@@ -304,6 +380,7 @@ func TestProgramStateDirKeptWhileStagedAgain(t *testing.T) {
 	root := tmp(t)
 	d := start(t, root)
 	commitNode(t, d)
+	d.instanceStatus(nil)
 	apply(t, d, prog("app", "/bin/true"))
 	if _, err := d.Delete(context.Background(), "", []ObjectRef{{Kind: object.KindProgram, Name: "app"}}); err != nil {
 		t.Fatal(err)

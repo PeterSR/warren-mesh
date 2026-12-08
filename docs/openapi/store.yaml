@@ -272,9 +272,11 @@ paths:
         in: path
         required: true
         description: >-
-          The program's name for the Secret. Warren makes the Secret
-          `x-<program>-<name>`, which must be a DNS label of at most 63 bytes.
-        schema: {type: string, maxLength: 59}
+          The program's name for the Secret: lower case letters and digits, no
+          hyphen, so the last hyphen of `x-<program>-<name>` is the separator.
+          Warren makes the Secret `x-<program>-<name>`, which must be a DNS
+          label of at most 63 bytes.
+        schema: {type: string, pattern: '^[a-z0-9]+$', maxLength: 59}
     put:
       operationId: storePutSecret
       summary: Create or replace this program's Secret, sealed to this node only.
@@ -341,10 +343,12 @@ paths:
         '403':
           $ref: '#/components/responses/Refused'
           description: "The committed StoreAccess does not grant `secrets: true`, or the node is leaving (code refused)."
-        '404': {description: "There is no such Secret of this program's (code no-target)."}
+        '404': {description: "There is no such Secret of this program's, or the name is an operator's (GET does not tell them apart; PUT and DELETE answer 403 for those) (code no-target)."}
     delete:
       operationId: storeDeleteSecret
       summary: Delete this program's Secret.
+      description: >-
+        Requires `secrets: true`, and is refused while the node is leaving.
       responses:
         '200': {$ref: '#/components/responses/Change'}
         '400': {description: "Bad name (code bad-request)."}

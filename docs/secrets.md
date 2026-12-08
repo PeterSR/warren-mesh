@@ -121,7 +121,7 @@ affects that entry only: every other program keeps running.
 
 A program whose StoreAccess role has `secrets: true` can create, read and
 delete Secrets of its own through its [store socket](store-api.md#secrets-of-its-own),
-for random key material it made itself. They are named `x-<program>-<name>`,
+for random key material it made itself. They are named `x-<program>-<name>` (the program's name for it has no hyphen),
 sealed to this node alone, annotated `warren/by: local:<program>` and listed
 for that program only. An operator can reveal or delete one like any other
 Secret. They lapse when the node leaves, and Warren deletes

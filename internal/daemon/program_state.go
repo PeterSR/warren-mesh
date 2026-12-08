@@ -88,8 +88,18 @@ func (d *Daemon) stateHolders(program string) []string {
 // tombstones of Program objects. A name with a Program committed or staged
 // again keeps its directory. A database rollback moves gen back below
 // delGen, which retires nothing. A generation it cannot read leaves delGen
-// where it was, so the next pass tries again. recMu held.
+// where it was, so the next pass tries again. Nothing is scanned before the
+// first status report after a start (the holders are not known yet), and
+// delGen stays, so that pass finds the delete. recMu held.
 func (d *Daemon) retireDeleted(gen uint64) {
+	// Until the first status report the instances alive are not known, and a
+	// directory retired now would have no holders: it waits, delGen stays.
+	d.instanceMu.Lock()
+	swept := d.stateSwept
+	d.instanceMu.Unlock()
+	if !swept {
+		return
+	}
 	d.stateMu.Lock()
 	from := d.delGen
 	if gen < from {
@@ -116,6 +126,11 @@ func (d *Daemon) retireDeleted(gen uint64) {
 				continue
 			}
 			v, err := st.Blob(c.After)
+			if errors.Is(err, store.ErrNotFound) {
+				// A version since replaced and collected: not the tombstone
+				// that stands, which a later generation lists.
+				continue
+			}
 			if err != nil {
 				d.log.Debug("read change for program state", "gen", g, "key", c.Key, "err", err)
 				return
@@ -154,6 +169,13 @@ func (d *Daemon) retireDeleted(gen uint64) {
 		d.delGen = gen
 	}
 	d.stateMu.Unlock()
+	if len(names) > 0 {
+		// A Program with no instance running loses its directory now, not at
+		// the next report that ends an instance.
+		d.instanceMu.Lock()
+		d.sweepStateDirs()
+		d.instanceMu.Unlock()
+	}
 }
 
 // sweepStateDirs deletes retired state directories none of whose instances

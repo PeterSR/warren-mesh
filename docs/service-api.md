@@ -37,9 +37,17 @@ the user`. Warren writes nothing there afterwards, and sets no quota. A
 supervisor that does not set the variable leaves the program without it: treat
 that as "no persistent state".
 
+Warren makes the directory: do not create it. If it is missing, you have no
+persistent state (a program that makes it again leaves an orphan that a later
+Program of that name inherits).
+
 The directory goes only when this node commits a delete of the Program, and
 then only after every instance that ran with it has ended. A Program added
-again starts empty. A `warren db rollback`, a self-update rollback or a dropped
+again usually starts empty, but do not assume it: one added again before
+Warren noticed the delete (both committed within one pass), after a crash or
+restart that came between the delete and Warren noticing it, after a staged
+Program was dropped before the node joined, or in place of an ExternalProgram
+of that name, keeps what is there. A `warren db rollback`, a self-update rollback or a dropped
 stage deletes nothing, and the directory is not rolled back with the database:
 a program must accept state that is newer than the database. `warren leave`
 and `warren uninstall` remove it with the rest of the mesh's state.

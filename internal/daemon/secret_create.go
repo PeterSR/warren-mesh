@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
@@ -81,6 +82,9 @@ func (d *Daemon) sealSecret(name string, in *secretInput) (*object.Version, erro
 		nodes = selector.NodeSelectors{{Keys: []string{self}}}
 		programs = []string{in.Program}
 	} else if in != nil {
+		if prev != nil && strings.HasPrefix(prev.Object.Metadata.Annotations[object.AnnBy], "local:") && (in.Nodes != nil || in.Programs != nil) {
+			return nil, refuse(400, "bad-request", "a Secret a program made stays sealed to this node and listed for that program; reveal or delete it instead")
+		}
 		if in.Nodes != nil {
 			nodes = in.Nodes
 		}
