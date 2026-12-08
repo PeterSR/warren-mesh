@@ -1,5 +1,5 @@
 // Package gvisorcompat is the Go-runtime compatibility gate of the pinned
-// gVisor (wg-link design 5.3). gVisor's pkg/sync copies constants of the Go
+// gVisor and wireguard-go (wg-link design 5.3). gVisor's pkg/sync copies constants of the Go
 // runtime, assumes the layout of runtime types and links to eleven runtime
 // and sync functions by name. A Go release that moves any of them makes it
 // misbehave without a compile error, so the gate reads the sources of the
@@ -31,6 +31,10 @@ const (
 	// KindAsmOffset: a #define of a struct offset in an assembly file of
 	// gVisor has the offset of the field of the runtime type it names.
 	KindAsmOffset = "asmoffset"
+	// KindAsmSym: a symbol of another package that an assembly file of
+	// gVisor names (runtime·sched(SB)). It exists in that package, and has
+	// the type the list says.
+	KindAsmSym = "asmsym"
 )
 
 // Check is one thing gVisor assumes about the Go it is built with.
@@ -38,6 +42,8 @@ type Check struct {
 	Kind string
 	// Arch limits the check to one GOARCH ("" for both amd64 and arm64).
 	Arch string
+	// OS limits the check to one GOOS ("" for every platform).
+	OS string
 	// Pkg is the gVisor package that makes the assumption.
 	Pkg string
 	// Name is what the check is called in Pkg: the constant, the "Type.Field"
@@ -51,6 +57,13 @@ type Check struct {
 	// Sig is gVisor's declaration of a linknamed function, as the type
 	// checker prints it (KindLinkname only).
 	Sig string
+	// Size is the size in bytes the assembly treats a field as (KindAsmOffset
+	// only; 0 means unchecked).
+	Size int64
+	// Type is the Go type of the symbol, as the type checker prints it with
+	// package names
+	// (KindAsmSym only; "" means unchecked).
+	Type string
 }
 
 // Key identifies a check for the comparison of the lists.
@@ -97,5 +110,19 @@ var Expected = []Check{
 	// pkg/sync/runtime_spinning_asm_impl_amd64.s reaches runtime.sched.nmspinning
 	// by a hard-coded offset. The design's three lists do not name it; the
 	// gate found it (arm64 does not use it).
-	{Kind: KindAsmOffset, Arch: "amd64", Pkg: sync, Name: "NMSPINNING_OFFSET", Target: "runtime.schedt.nmspinning"},
+	// gVisor does atomic.AddInt32 on the field, so it has to stay 4 bytes.
+	{Kind: KindAsmOffset, Arch: "amd64", Pkg: sync, Name: "NMSPINNING_OFFSET", Target: "runtime.schedt.nmspinning", Size: 4},
+	{Kind: KindAsmSym, Arch: "amd64", Pkg: sync, Name: "runtime·sched", Target: "runtime.sched", Type: "runtime.schedt"},
+
+	// wireguard-go's timers.go pushes the same runtime function by name. It is
+	// not gVisor's, but it is the same risk.
+	{Kind: KindLinkname, Pkg: "golang.zx2c4.com/wireguard/device", Name: "fastrandn", Target: "runtime.fastrandn",
+		Sig: "func(n uint32) uint32"},
+	// The windows files of wireguard-go push runtime.procyield and runtime.nanotime.
+	{Kind: KindLinkname, OS: "windows", Pkg: "golang.zx2c4.com/wireguard/conn", Name: "procyield", Target: "runtime.procyield",
+		Sig: "func(cycles uint32)"},
+	{Kind: KindLinkname, OS: "windows", Pkg: "golang.zx2c4.com/wireguard/tun", Name: "procyield", Target: "runtime.procyield",
+		Sig: "func(cycles uint32)"},
+	{Kind: KindLinkname, OS: "windows", Pkg: "golang.zx2c4.com/wireguard/tun", Name: "nanotime", Target: "runtime.nanotime",
+		Sig: "func() int64"},
 }

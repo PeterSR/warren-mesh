@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +24,34 @@ import (
 	"unicode/utf8"
 )
 
-const gvisorModule = "gvisor.dev/gvisor"
+const (
+	gvisorModule    = "gvisor.dev/gvisor"
+	wireguardModule = "golang.zx2c4.com/wireguard"
+)
+
+// target is one build the gate reads the sources of: the plugin ships for six
+// platforms and CI runs the spike with -race, so the files that compile (and
+// the assembly) can differ from the linux default.
+type target struct {
+	goos, arch string
+	tags       string
+}
+
+func (tg target) String() string {
+	s := tg.goos + "-" + tg.arch
+	if tg.tags != "" {
+		s += "-" + tg.tags
+	}
+	return s
+}
+
+// targets is every platform of the plugin, and linux with the race build.
+var targets = []target{
+	{"linux", "amd64", ""}, {"linux", "arm64", ""},
+	{"darwin", "amd64", ""}, {"darwin", "arm64", ""},
+	{"windows", "amd64", ""}, {"windows", "arm64", ""},
+	{"linux", "amd64", "race"}, {"linux", "arm64", "race"},
+}
 
 // listedPkg is what the gate needs of go list -json.
 type listedPkg struct {
@@ -44,6 +72,14 @@ func (p *listedPkg) isGVisor() bool {
 	return p.Module != nil && p.Module.Path == gvisorModule
 }
 
+// audited says whether the gate reads the package for assumptions about the
+// Go runtime: gVisor, and wireguard-go (it links runtime.fastrandn). The
+// other third-party modules the plugin links use only Go-team linknames
+// (x/sys, x/net), which move with the Go release together.
+func (p *listedPkg) audited() bool {
+	return p.isGVisor() || (p.Module != nil && p.Module.Path == wireguardModule)
+}
+
 // moduleDir is the plugin module's root, two levels up from this package.
 func moduleDir(t testing.TB) string {
 	t.Helper()
@@ -54,13 +90,17 @@ func moduleDir(t testing.TB) string {
 	return d
 }
 
-// listDeps lists the module's non-test dependencies for linux and arch, with
-// the files that compile under that target only.
-func listDeps(t testing.TB, arch string) map[string]*listedPkg {
+// listDeps lists the module's non-test dependencies for the target, with the
+// files that compile under that target only.
+func listDeps(t testing.TB, tg target) map[string]*listedPkg {
 	t.Helper()
-	cmd := exec.Command("go", "list", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,SFiles,ImportMap,Module", "./...")
+	args := []string{"list", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,SFiles,ImportMap,Module"}
+	if tg.tags != "" {
+		args = append(args, "-tags", tg.tags)
+	}
+	cmd := exec.Command("go", append(args, "./...")...)
 	cmd.Dir = moduleDir(t)
-	cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
+	cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0", "GOOS="+tg.goos, "GOARCH="+tg.arch)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -91,11 +131,11 @@ type world struct {
 	sizes types.Sizes
 }
 
-func newWorld(t testing.TB, arch string) *world {
+func newWorld(t testing.TB, tg target) *world {
 	return &world{
-		t: t, arch: arch, fset: token.NewFileSet(), pkgs: listDeps(t, arch),
+		t: t, arch: tg.arch, fset: token.NewFileSet(), pkgs: listDeps(t, tg),
 		done: map[string]*types.Package{}, files: map[string][]*ast.File{},
-		sizes: types.SizesFor("gc", arch),
+		sizes: types.SizesFor("gc", tg.arch),
 	}
 }
 
@@ -144,7 +184,7 @@ func (w *world) load(path string) (*types.Package, error) {
 		IgnoreFuncBodies: true,
 		FakeImportC:      true,
 		Error:            func(error) {},
-		GoVersion:        "go" + strings.TrimPrefix(runtime.Version(), "go")[:strings.LastIndex(strings.TrimPrefix(runtime.Version(), "go"), ".")],
+		GoVersion:        version.Lang(runtime.Version()),
 	}
 	pkg, _ := cfg.Check(path, w.fset, files, nil)
 	w.done[path] = pkg
@@ -164,8 +204,15 @@ func (w *world) mustLoad(path string) *types.Package {
 // ---- discovery ----
 
 var (
-	annotation  = regexp.MustCompile(`\+check(const|offset|alignedoffset|size)\b(.*)`)
-	asmDefine   = regexp.MustCompile(`(?m)^\s*#define\s+(\w*OFFSET\w*)\s+(\d+)`)
+	annotation = regexp.MustCompile(`\+check(const|offset|alignedoffset|size)\b(.*)`)
+	asmDefine  = regexp.MustCompile(`(?m)^\s*#define\s+(\w*OFFSET\w*)\s+(\d+)`)
+	// asmSym is a symbol of another package in Go assembly: pkg·name(SB).
+	asmSym = regexp.MustCompile(`([A-Za-z0-9_∕/.]+)·([A-Za-z0-9_]+)\(SB\)`)
+	// asmImm is a numeric immediate, such as $120 or $0x78, and asmDisp a
+	// numeric displacement off a register, such as 8(AX) (not off the frame
+	// pseudo registers, whose offsets are the assembler's own).
+	asmImm      = regexp.MustCompile(`\$-?(0[xX][0-9a-fA-F]+|[0-9]+)\b`)
+	asmDisp     = regexp.MustCompile(`(?:^|[\s,])-?(?:0[xX][0-9a-fA-F]+|[0-9]+)\((\w+)\)`)
 	constPrefix = regexp.MustCompile(`^(WaitReason|TraceBlock)[A-Z]`)
 )
 
@@ -180,7 +227,7 @@ func lowerFirst(s string) string {
 func (w *world) discover() (found []Check, problems []string) {
 	var paths []string
 	for p, lp := range w.pkgs {
-		if lp.isGVisor() {
+		if lp.audited() {
 			paths = append(paths, p)
 		}
 	}
@@ -248,9 +295,99 @@ func (w *world) discover() (found []Check, problems []string) {
 			for _, m := range asmDefine.FindAllStringSubmatch(string(data), -1) {
 				found = append(found, Check{Kind: KindAsmOffset, Arch: w.arch, Pkg: path, Name: m[1]})
 			}
+			refs := asmForeignRefs(string(data))
+			for _, r := range refs {
+				found = append(found, Check{Kind: KindAsmSym, Arch: w.arch, Pkg: path, Name: r})
+			}
+			if len(refs) > 0 {
+				for _, n := range asmRawNumbers(string(data)) {
+					problems = append(problems, fmt.Sprintf("%s/%s: assembly that reaches another package's symbol uses a raw number (%s); write it as a #define named ...OFFSET so the gate can check it", path, name, n))
+				}
+			}
 		}
 	}
 	return found, problems
+}
+
+// asmCode is the instructions of an assembly file: comments dropped, and the
+// directives that carry numbers by design (#include, #define, TEXT, DATA,
+// GLOBL, FUNCDATA, PCDATA, NO_LOCAL_POINTERS) left out.
+func asmCode(text string) []string {
+	var out []string
+	inBlock := false
+	for _, line := range strings.Split(text, "\n") {
+		if inBlock {
+			var ok bool
+			if _, line, ok = strings.Cut(line, "*/"); !ok {
+				continue
+			}
+			inBlock = false
+		}
+		for {
+			i := strings.Index(line, "/*")
+			if i < 0 {
+				break
+			}
+			if j := strings.Index(line[i:], "*/"); j >= 0 {
+				line = line[:i] + line[i+j+2:]
+				continue
+			}
+			line, inBlock = line[:i], true
+			break
+		}
+		if i := strings.Index(line, "//"); i >= 0 {
+			line = line[:i]
+		}
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		switch strings.Fields(line)[0] {
+		case "TEXT", "DATA", "GLOBL", "FUNCDATA", "PCDATA", "NO_LOCAL_POINTERS":
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// asmForeignRefs is the symbols of other packages (runtime·sched) an
+// assembly file refers to, as "runtime·sched", sorted and without repeats.
+func asmForeignRefs(text string) []string {
+	set := map[string]bool{}
+	for _, line := range asmCode(text) {
+		for _, m := range asmSym.FindAllStringSubmatch(line, -1) {
+			if m[1] != "" {
+				set[m[1]+"·"+m[2]] = true
+			}
+		}
+	}
+	var out []string
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// asmRawNumbers is the numeric immediates (other than $0) and register
+// displacements in the instructions of an assembly file. A struct offset the
+// gate has to check is written as a #define, which is not in this list.
+func asmRawNumbers(text string) []string {
+	var out []string
+	for _, line := range asmCode(text) {
+		for _, m := range asmImm.FindAllString(line, -1) {
+			if m != "$0" {
+				out = append(out, m+" in "+strconv.Quote(line))
+			}
+		}
+		for _, m := range asmDisp.FindAllStringSubmatch(line, -1) {
+			if m[1] != "FP" && m[1] != "SP" && m[1] != "SB" && m[1] != "PC" {
+				out = append(out, strings.TrimSpace(m[0])+" in "+strconv.Quote(line))
+			}
+		}
+	}
+	return out
 }
 
 func annotatedConstLine(f *ast.File, fset *token.FileSet, line int) bool {
@@ -306,11 +443,11 @@ func offsetCheck(pkg string, vs *ast.ValueSpec, anno []string) (Check, error) {
 
 // compare reports a check discovery found that the list lacks, and one the
 // list holds that discovery did not find. found is for one arch.
-func compare(found, expected []Check, arch string) []string {
+func compare(found, expected []Check, arch, goos string) []string {
 	var out []string
 	have := map[string]Check{}
 	for _, c := range expected {
-		if c.Arch == "" || c.Arch == arch {
+		if (c.Arch == "" || c.Arch == arch) && (c.OS == "" || c.OS == goos) {
 			have[c.Key()] = c
 		}
 	}
@@ -373,6 +510,8 @@ func (w *world) check(c Check) []string {
 		return w.checkLinkname(c)
 	case KindAsmOffset:
 		return w.checkAsmOffset(c)
+	case KindAsmSym:
+		return w.checkAsmSym(c)
 	}
 	return []string{"unknown kind " + c.Kind}
 }
@@ -622,8 +761,42 @@ func (w *world) checkAsmOffset(c Check) []string {
 	if !ok {
 		return []string{fmt.Sprintf("%s.%s has no field %s", pkg, rest[0], rest[1])}
 	}
+	var out []string
 	if off != value {
-		return []string{fmt.Sprintf("%s is %d in the assembly of gVisor and %s.%s.%s is at %d", c.Name, value, pkg, rest[0], rest[1], off)}
+		out = append(out, fmt.Sprintf("%s is %d in the assembly of gVisor and %s.%s.%s is at %d", c.Name, value, pkg, rest[0], rest[1], off))
+	}
+	if c.Size != 0 {
+		var all []flatField
+		w.flatten(st, 0, "", &all)
+		for _, f := range all {
+			if f.name == rest[1] && f.size != c.Size {
+				out = append(out, fmt.Sprintf("%s.%s.%s is %d bytes, the assembly of gVisor treats it as %d", pkg, rest[0], rest[1], f.size, c.Size))
+			}
+		}
+	}
+	return out
+}
+
+// checkAsmSym checks that a symbol an assembly file of gVisor reaches by
+// name exists in the package it names, and has the type the list says.
+func (w *world) checkAsmSym(c Check) []string {
+	pkg, sym, _ := strings.Cut(c.Name, "·")
+	if want := pkg + "." + sym; c.Target != want {
+		return []string{fmt.Sprintf("%s: the list says target %s, the symbol is %s", c.Name, c.Target, want)}
+	}
+	p, err := w.load(pkg)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	obj := p.Scope().Lookup(sym)
+	if obj == nil {
+		return []string{fmt.Sprintf("%s has no %s that assembly could reach", pkg, sym)}
+	}
+	if c.Type != "" {
+		got := types.TypeString(obj.Type(), func(p *types.Package) string { return p.Name() })
+		if got != c.Type {
+			return []string{fmt.Sprintf("%s is a %s, the list says %s", c.Target, got, c.Type)}
+		}
 	}
 	return nil
 }
@@ -632,7 +805,8 @@ func gateAlways() bool { return os.Getenv("WARREN_GATE_ALWAYS") != "" }
 
 // ---- the gate ----
 
-// TestGate is gate item 2 of the design: for GOARCH amd64 and arm64, every
+// TestGate is gate item 2 of the design: for every platform of the plugin and
+// the race build, with GOARCH amd64 and arm64, every
 // check discovery finds is on the list, every check on the list is found, and
 // every check holds against GOROOT's sources.
 func TestGate(t *testing.T) {
@@ -646,19 +820,20 @@ func TestGate(t *testing.T) {
 	if build.Default.GOROOT == "" {
 		t.Log("GOROOT unset in go/build")
 	}
-	for _, arch := range []string{"amd64", "arm64"} {
-		t.Run(arch, func(t *testing.T) {
-			w := newWorld(t, arch)
+	for _, tg := range targets {
+		arch := tg.arch
+		t.Run(tg.String(), func(t *testing.T) {
+			w := newWorld(t, tg)
 			found, problems := w.discover()
 			for _, p := range problems {
 				t.Error(p)
 			}
-			for _, p := range compare(found, Expected, arch) {
+			for _, p := range compare(found, Expected, arch, tg.goos) {
 				t.Error(p)
 			}
 			n := 0
 			for _, c := range Expected {
-				if c.Arch != "" && c.Arch != arch {
+				if (c.Arch != "" && c.Arch != arch) || (c.OS != "" && c.OS != tg.goos) {
 					continue
 				}
 				n++
@@ -675,7 +850,7 @@ func TestGate(t *testing.T) {
 // that runs the gate (the release Go in CI).
 func TestGVisorGoLine(t *testing.T) {
 	w := &world{t: t}
-	w.pkgs = listDeps(t, "amd64")
+	w.pkgs = listDeps(t, targets[0])
 	for _, p := range w.pkgs {
 		if p.isGVisor() {
 			if goLE(p.Module.GoVersion, strings.TrimPrefix(runtime.Version(), "go")) {

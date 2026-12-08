@@ -16,7 +16,7 @@ func TestChecksCanFail(t *testing.T) {
 	if testing.Short() && !gateAlways() {
 		t.Skip("see TestGate")
 	}
-	w := newWorld(t, "amd64")
+	w := newWorld(t, targets[0])
 	byName := map[string]Check{}
 	for _, c := range Expected {
 		byName[c.Name] = c
@@ -59,6 +59,21 @@ func TestChecksCanFail(t *testing.T) {
 	c.Target = "runtime.schedt.goidgen"
 	expectFail("asm offset", c, "NMSPINNING_OFFSET is")
 
+	c = byName["NMSPINNING_OFFSET"]
+	c.Size = 8
+	expectFail("asm field size", c, "bytes")
+
+	c = byName["runtime·sched"]
+	c.Type = "runtime.mheap"
+	expectFail("asm symbol type", c, "the list says")
+	c = byName["runtime·sched"]
+	c.Name, c.Target = "runtime·noSuchSymbol", "runtime.noSuchSymbol"
+	expectFail("asm symbol missing", c, "no noSuchSymbol")
+
+	c = byName["fastrandn"]
+	c.Sig = "func(n uint64) uint64"
+	expectFail("wireguard-go linkname", c, "the list has")
+
 	// And the pairing rule.
 	c = byName["WaitReasonSelect"]
 	c.Target = "runtime.waitReasonSemacquire"
@@ -95,7 +110,7 @@ func TestCompare(t *testing.T) {
 		{"a moved target", []Check{{Kind: KindConst, Pkg: "p", Name: "A", Target: "runtime.b"}, {Kind: KindAsmOffset, Arch: "amd64", Pkg: "p", Name: "X_OFFSET"}}, "amd64", "targets", false},
 	}
 	for _, c := range cases {
-		got := strings.Join(compare(c.found, list, c.arch), "\n")
+		got := strings.Join(compare(c.found, list, c.arch, "linux"), "\n")
 		if c.wantOK && got != "" || !c.wantOK && !strings.Contains(got, c.wants) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.wants)
 		}
@@ -142,5 +157,44 @@ func TestGoLE(t *testing.T) {
 		if goLE(c.a, c.b) != c.le {
 			t.Errorf("goLE(%s, %s) = %v", c.a, c.b, !c.le)
 		}
+	}
+}
+
+func TestAsmReaders(t *testing.T) {
+	src := `#include "textflag.h"
+#define NMSPINNING_OFFSET 116
+// ADDQ $77, AX is a comment
+/* LEAQ runtime·hidden(SB), AX */
+TEXT ·addrOfSpinning(SB),NOSPLIT|NOFRAME,$0-8
+	LEAQ runtime·sched(SB), AX
+	ADDQ $NMSPINNING_OFFSET, AX
+	MOVQ AX, ret+0(FP)
+	CALL ·own(SB)
+	RET
+`
+	if got := strings.Join(asmForeignRefs(src), ","); got != "runtime·sched" {
+		t.Errorf("foreign refs %q", got)
+	}
+	if got := asmRawNumbers(src); len(got) != 0 {
+		t.Errorf("a define and a frame offset are not raw numbers: %q", got)
+	}
+	for _, bad := range []string{"\tADDQ $120, AX\n", "\tMOVQ 8(AX), BX\n", "\tADDQ $0x78, AX\n"} {
+		if got := asmRawNumbers(bad); len(got) != 1 {
+			t.Errorf("%q: raw numbers %q", bad, got)
+		}
+	}
+}
+
+func TestCompareByOS(t *testing.T) {
+	list := []Check{{Kind: KindLinkname, OS: "windows", Pkg: "p", Name: "f", Target: "runtime.f"}}
+	found := []Check{{Kind: KindLinkname, Pkg: "p", Name: "f", Target: "runtime.f"}}
+	if got := compare(found, list, "amd64", "windows"); len(got) != 0 {
+		t.Errorf("windows: %q", got)
+	}
+	if got := compare(nil, list, "amd64", "linux"); len(got) != 0 {
+		t.Errorf("a windows-only check is not expected on linux: %q", got)
+	}
+	if got := compare(found, list, "amd64", "linux"); len(got) == 0 {
+		t.Error("a windows-only check found on linux went unnoticed")
 	}
 }
