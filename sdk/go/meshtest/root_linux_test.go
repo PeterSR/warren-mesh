@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
@@ -104,13 +105,29 @@ func sleeperWith(t *testing.T, root string, env ...string) <-chan struct{} {
 	return gone
 }
 
-func me(t *testing.T) owner {
+// hold takes the lock on root's owner file as a live test would, and returns
+// the function that releases it.
+func hold(t *testing.T, root string) (release func()) {
 	t.Helper()
-	o, err := currentOwner()
+	f, err := fsutil.TryLockFile(filepath.Join(root, ownerFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return o
+	var once sync.Once
+	rel := func() { once.Do(func() { f.Close() }) }
+	t.Cleanup(rel)
+	return rel
+}
+
+// ago sets the modification time of the paths back by d.
+func ago(t *testing.T, d time.Duration, paths ...string) {
+	t.Helper()
+	old := time.Now().Add(-d) // testwait:ok a file time in the past, not a wait
+	for _, p := range paths {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func gone(ch <-chan struct{}) bool {
@@ -122,80 +139,118 @@ func gone(ch <-chan struct{}) bool {
 	}
 }
 
-// A root whose owner is dead is swept: its processes die and it is removed. A
-// root of a live owner is left alone, and so is one whose owner's process id
-// is alive but is another process (a reused id).
+// A root whose owner is gone (its lock is free) is swept: its processes die and
+// it is removed. A root whose owner holds the lock is left alone, however old.
 func TestSweepRemovesRootsOfDeadOwners(t *testing.T) {
 	parent := newParent(t)
-	self := me(t)
-	dead := makeRoot(t, parent, "dead", owner{pid: 999999999, start: "1", pidNS: self.pidNS, bootID: self.bootID}.String())
-	reused := makeRoot(t, parent, "reused", owner{pid: self.pid, start: self.start + "0", pidNS: self.pidNS, bootID: self.bootID}.String())
-	live := makeRoot(t, parent, "live", self.String())
-	deadGone, reusedGone, liveGone := sleeper(t, dead), sleeper(t, reused), sleeper(t, live)
+	dead := makeRoot(t, parent, "dead", "pid 999999999\n")
+	live := makeRoot(t, parent, "live", "pid 1\n")
+	hold(t, live)
+	ago(t, 72*time.Hour, live, filepath.Join(live, ownerFile))
+	deadGone, liveGone := sleeper(t, dead), sleeper(t, live)
 
 	sweep(parent)
 
 	testwait.Closed(t, deadGone, "the process of the dead root to be killed")
-	testwait.Closed(t, reusedGone, "the process of the reused id root to be killed")
-	for _, r := range []string{dead, reused} {
-		if _, err := os.Stat(r); err == nil {
-			t.Errorf("%s was not removed", r)
-		}
+	if _, err := os.Stat(dead); err == nil {
+		t.Errorf("%s was not removed", dead)
 	}
 	if _, err := os.Stat(live); err != nil {
-		t.Errorf("the root of a live owner was removed: %v", err)
+		t.Errorf("the root of a live owner, three days old, was removed: %v", err)
 	}
 	if gone(liveGone) {
 		t.Error("the process of a live owner's root was killed")
 	}
 }
 
-// A root made by a test of another PID namespace or another boot is not ours to
-// judge: its owner looks dead from here and the root stays, processes and all.
-func TestSweepLeavesOtherWorldsAlone(t *testing.T) {
+// The lock is the whole judgement: a root is kept while it is held, and swept
+// once it is released, with no age to wait for.
+func TestSweepFollowsTheLock(t *testing.T) {
 	parent := newParent(t)
-	self := me(t)
-	otherNS := makeRoot(t, parent, "ns", owner{pid: 999999999, start: "1", pidNS: "pid:[1]", bootID: self.bootID}.String())
-	otherBoot := makeRoot(t, parent, "boot", owner{pid: 999999999, start: "1", pidNS: self.pidNS, bootID: "another-boot"}.String())
-	nsGone, bootGone := sleeper(t, otherNS), sleeper(t, otherBoot)
+	root := makeRoot(t, parent, "r", "pid 1\n")
+	release := hold(t, root)
 	sweep(parent)
-	for _, r := range []string{otherNS, otherBoot} {
-		if _, err := os.Stat(r); err != nil {
-			t.Errorf("%s was removed: %v", r, err)
-		}
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("a held root was swept: %v", err)
 	}
-	if gone(nsGone) || gone(bootGone) {
-		t.Error("a process of another world was killed")
-	}
-
-	// Once such a root is a day old nobody will judge it: it is removed, still
-	// without a kill (this host cannot see what runs there).
-	old := time.Now().Add(-25 * time.Hour) // testwait:ok a file time in the past, not a wait
-	for _, r := range []string{otherNS, otherBoot} {
-		if err := os.Chtimes(r, old, old); err != nil {
-			t.Fatal(err)
-		}
-	}
-	young := makeRoot(t, parent, "young", owner{pid: 999999999, start: "1", pidNS: "pid:[2]", bootID: self.bootID}.String())
+	release()
 	sweep(parent)
-	for _, r := range []string{otherNS, otherBoot} {
-		if _, err := os.Stat(r); err == nil {
-			t.Errorf("%s, a day old, was not removed", r)
-		}
-	}
-	if _, err := os.Stat(young); err != nil {
-		t.Errorf("a young root of another world was removed: %v", err)
-	}
-	if gone(nsGone) || gone(bootGone) {
-		t.Error("a process of another world was killed when its root was removed")
+	if _, err := os.Stat(root); err == nil {
+		t.Fatal("a released root was kept")
 	}
 }
 
-// A root with no owner file, an empty one or a garbled one is one being made:
-// it stays until it is an hour old.
+// The lock holder script of TestSweepKeepsARootOfAnotherPIDNamespace.
+const holdEnv = "MESHTEST_HOLD"
+
+// TestLockHolderHelper takes the lock on the owner file named by the
+// environment, says so, and holds it until its standard input closes.
+func TestLockHolderHelper(t *testing.T) {
+	path := os.Getenv(holdEnv)
+	if path == "" {
+		return
+	}
+	f, err := fsutil.TryLockFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fmt.Println("ready")
+	io.Copy(io.Discard, os.Stdin)
+}
+
+// A live test in another PID namespace is never taken for dead: its lock
+// is held, whatever its pid looks like from here and however old its root is.
+func TestSweepKeepsARootOfAnotherPIDNamespace(t *testing.T) {
+	if _, err := exec.LookPath("unshare"); err != nil {
+		t.Skip("unshare is not installed")
+	}
+	parent := newParent(t)
+	root := makeRoot(t, parent, "ns", "pid 1\npidns pid:[1]\n")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("unshare", "--user", "--map-current-user", "--pid", "--fork", "--mount-proc", self, "-test.run=^TestLockHolderHelper$")
+	cmd.Env = append(os.Environ(), holdEnv+"="+filepath.Join(root, ownerFile))
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errs strings.Builder
+	cmd.Stderr = &errs
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start a process in a new PID namespace: %v", err)
+	}
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	t.Cleanup(func() { in.Close(); cmd.Process.Kill(); <-done })
+	buf := make([]byte, len("ready\n"))
+	if _, err := io.ReadFull(out, buf); err != nil || string(buf) != "ready\n" {
+		t.Skipf("cannot hold a lock in a new PID namespace: %v %q %s", err, buf, errs.String())
+	}
+	ago(t, 72*time.Hour, root, filepath.Join(root, ownerFile))
+	sweep(parent)
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("the root of a live test in another PID namespace was removed: %v", err)
+	}
+	in.Close()
+	testwait.Closed(t, done, "the holder to end")
+	sweep(parent)
+	if _, err := os.Stat(root); err == nil {
+		t.Fatal("the root was kept after its holder ended")
+	}
+}
+
+// A root with no owner file, or an empty one, is one being made: it stays
+// until it is an hour old. One with any text and a free lock is a dead owner's.
 func TestSweepWaitsForRootsBeingMade(t *testing.T) {
 	parent := newParent(t)
-	for name, content := range map[string]*string{"none": nil, "empty": new(string), "garbled": ptr("pid 1\n"), "short": ptr("1 2\n")} {
+	for name, content := range map[string]*string{"none": nil, "empty": new(string)} {
 		root := filepath.Join(parent, name)
 		if err := os.Mkdir(root, 0o700); err != nil {
 			t.Fatal(err)
@@ -207,34 +262,26 @@ func TestSweepWaitsForRootsBeingMade(t *testing.T) {
 		}
 	}
 	sweep(parent)
-	for _, name := range []string{"none", "empty", "garbled", "short"} {
+	for _, name := range []string{"none", "empty"} {
 		if _, err := os.Stat(filepath.Join(parent, name)); err != nil {
 			t.Errorf("%s: a fresh root was swept: %v", name, err)
 		}
 	}
-	old := time.Now().Add(-2 * time.Hour) // testwait:ok a file time in the past, not a wait
-	for _, name := range []string{"none", "empty", "garbled", "short"} {
-		if err := os.Chtimes(filepath.Join(parent, name), old, old); err != nil {
-			t.Fatal(err)
-		}
-	}
+	ago(t, 2*time.Hour, filepath.Join(parent, "none"), filepath.Join(parent, "empty"))
 	sweep(parent)
-	for _, name := range []string{"none", "empty", "garbled", "short"} {
+	for _, name := range []string{"none", "empty"} {
 		if _, err := os.Stat(filepath.Join(parent, name)); err == nil {
 			t.Errorf("%s: an old root with no owner was kept", name)
 		}
 	}
 }
 
-func ptr(s string) *string { return &s }
-
 // The sweep trusts only directories that are this user's and private: a root
 // or a parent that others can write to is left alone, and so is a parent with no
 // marker.
 func TestSweepTrustsOnlyPrivateMarkedDirectories(t *testing.T) {
 	parent := newParent(t)
-	self := me(t)
-	deadOwner := owner{pid: 999999999, start: "1", pidNS: self.pidNS, bootID: self.bootID}.String()
+	deadOwner := "pid 999999999\n"
 	open := makeRoot(t, parent, "open", deadOwner)
 	if err := os.Chmod(open, 0o770); err != nil {
 		t.Fatal(err)
@@ -267,21 +314,22 @@ func TestSweepTrustsOnlyPrivateMarkedDirectories(t *testing.T) {
 	}
 }
 
-// A root that was just made is not swept: its owner file is whole from the first
-// moment it can be seen, and names the live test.
+// A root that was just made is not swept: its owner file is whole and locked
+// from the first moment it can be seen, and names the live test. Once the lock
+// is let go the root is a dead owner's.
 func TestNewRootSurvivesASweep(t *testing.T) {
 	parent := newParent(t)
-	root, err := createRoot(parent)
+	root, lock, err := createRoot(parent)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer lock.Close()
 	raw, err := os.ReadFile(filepath.Join(root, ownerFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, ok := parseOwner(string(raw))
-	if !ok || o != me(t) {
-		t.Fatalf("owner file %q is not this process's (%+v)", raw, me(t))
+	if want := fmt.Sprintf("pid %d\n", os.Getpid()); !strings.HasPrefix(string(raw), want) {
+		t.Fatalf("owner file %q does not begin %q", raw, want)
 	}
 	// The owner file was published by rename: only the whole file is there, and
 	// no temporary one is left.
@@ -292,6 +340,11 @@ func TestNewRootSurvivesASweep(t *testing.T) {
 	sweep(parent)
 	if _, err := os.Stat(root); err != nil {
 		t.Fatalf("a live root was swept: %v", err)
+	}
+	lock.Close()
+	sweep(parent)
+	if _, err := os.Stat(root); err == nil {
+		t.Fatal("a root whose owner let go was kept")
 	}
 }
 
@@ -320,7 +373,7 @@ func TestConcurrentCreateAndSweep(t *testing.T) {
 		go func() {
 			defer makers.Done()
 			for j := 0; j < rounds; j++ {
-				root, err := createRoot(parent)
+				root, lock, err := createRoot(parent)
 				if err != nil {
 					lost <- err.Error()
 					return
@@ -329,6 +382,7 @@ func TestConcurrentCreateAndSweep(t *testing.T) {
 					lost <- "lost " + root
 				}
 				os.RemoveAll(root)
+				lock.Close()
 			}
 		}()
 	}
@@ -392,22 +446,6 @@ func TestKillUnderFindsProcessesByTheirNodeEnvironment(t *testing.T) {
 	}
 }
 
-func TestOwnerParsing(t *testing.T) {
-	o := me(t)
-	back, ok := parseOwner(o.String())
-	if !ok || back != o || !o.alive() {
-		t.Fatalf("round trip: %+v %v alive=%v", back, ok, o.alive())
-	}
-	if (owner{pid: o.pid, start: "1"}).alive() || (owner{pid: 999999999, start: "1"}).alive() {
-		t.Error("a process that is not the owner is alive")
-	}
-	for _, bad := range []string{"", "x y z w", "1 2 3", "0 1 2 3", "1 2 3 4 5", "-1 1 2 3"} {
-		if _, ok := parseOwner(bad); ok {
-			t.Errorf("parseOwner(%q) accepted", bad)
-		}
-	}
-}
-
 // The socket budget counts the mesh name: a name that fits is accepted, one
 // byte more is not, and the longest name of Warren's (16 bytes) fits under
 // /tmp's parent.
@@ -448,10 +486,10 @@ func TestNewRootSaysWhyAParentWasNotUsed(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(unmarked, "something"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newRootIn([]string{unmarked}, "m"); err == nil {
+	_, _, err = newRootIn([]string{unmarked}, "m")
+	if err == nil {
 		t.Fatal("an unmarked parent that holds something was used")
 	}
-	_, err = newRootIn([]string{unmarked}, "m")
 	for _, want := range []string{unmarked, markerFile, "set TMPDIR"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error lacks %q: %v", want, err)
@@ -464,13 +502,14 @@ func TestNewRootSaysWhyAParentWasNotUsed(t *testing.T) {
 	// Each candidate gets its line: one that is too long for the mesh name, one
 	// that is not usable. A third that works is used.
 	long := filepath.Join(base, strings.Repeat("d", 60), "mt1000")
-	_, err = newRootIn([]string{long, unmarked}, "m")
+	_, _, err = newRootIn([]string{long, unmarked}, "m")
 	if err == nil || !strings.Contains(err.Error(), "socket path limit") || !strings.Contains(err.Error(), markerFile) || !strings.Contains(err.Error(), long) {
 		t.Fatalf("both reasons expected: %v", err)
 	}
 	good := filepath.Join(base, "good")
-	root, err := newRootIn([]string{long, unmarked, good}, "m")
+	root, lock, err := newRootIn([]string{long, unmarked, good}, "m")
 	if err != nil || filepath.Dir(root) != good {
 		t.Fatalf("root %q, err %v", root, err)
 	}
+	lock.Close()
 }

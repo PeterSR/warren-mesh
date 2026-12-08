@@ -285,6 +285,26 @@ func TestReplacesOnlyAnExactEarlierOutput(t *testing.T) {
 	if err := tl.run([]string{"-o", dir}); err == nil {
 		t.Fatal("a directory with a foreign subdirectory was replaced")
 	}
+	// A directory that has the name of a listed binary is no binary either.
+	os.Remove(filepath.Join(dir, "warren"+"-sub"))
+	raw, err := os.ReadFile(filepath.Join(dir, stampFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st stamp
+	if err := json.Unmarshal(raw, &st); err != nil || len(st.Binaries) == 0 {
+		t.Fatalf("stamp: %v %+v", err, st)
+	}
+	listed := filepath.Join(dir, st.Binaries[0])
+	if err := os.Remove(listed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(listed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := tl.run([]string{"-o", dir}); err == nil {
+		t.Fatal("a directory in place of a listed binary was replaced")
+	}
 }
 
 // swap puts the new output in place: the old one is moved aside first (so that

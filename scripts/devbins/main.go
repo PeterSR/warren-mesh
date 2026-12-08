@@ -5,20 +5,20 @@
 //
 //	go run ./scripts/devbins -o /path/to/bin
 //
-// The binaries are built with the Go Warren releases with
-// (modules.ReleaseGo): devbins sets GOTOOLCHAIN for its builds, and refuses
-// before building anything if a binary that needs that Go would not get it.
-// They are built with cgo off, as the release builds are, and each built binary's
-// build information is checked afterwards: its Go must be the release Go, and
-// its vcs revision, when the build recorded one (a git worktree's does not,
-// because Go stamps no vcs information when .git is a file, so the check does
-// nothing there; the stamp still records the commit), the checkout's. The directory is built
-// beside the target and renamed into place, so a failed run leaves no partial
-// set (an interrupted run can leave its hidden work directory, and the next run
-// removes those that are an hour old). devbins.json in it lists what was built
-// and from which commit, which meshtest.Bins checks, and a later run replaces the
-// directory only if it holds exactly the files that list names. A binary added to
-// the registry as Released is built without a change here.
+// The binaries are built with the Go Warren releases with (modules.ReleaseGo):
+// devbins sets GOTOOLCHAIN for its builds, and refuses before building
+// anything if a binary that needs that Go would not get it. They are built with
+// cgo off, as the release builds are, and each built binary's build information
+// is checked afterwards: its Go must be the release Go, and its vcs revision,
+// when the build recorded one, the checkout's. A git worktree's build records
+// none, because Go stamps no vcs information when .git is a file, so the check
+// does nothing there (the stamp still records the commit). The directory is
+// built beside the target and renamed into place, so a failed run leaves no
+// partial set (an interrupted run can leave its hidden work directory, and the
+// next run removes those that are an hour old). devbins.json in it lists what
+// was built and from which commit, which meshtest.Bins checks, and a later run
+// replaces the directory only if it holds exactly the files that list names. A
+// binary added to the registry as Released is built without a change here.
 package main
 
 import (

@@ -170,6 +170,11 @@ func TestNodeCommandUsesTheNodesPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(decoy, "warren"), []byte("#!/bin/sh\necho the-hosts-warren\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A program only the test's PATH has: the node's PATH that New builds keeps
+	// the test's PATH behind the artifacts.
+	if err := os.WriteFile(filepath.Join(decoy, "hostonly"), []byte("#!/bin/sh\necho hostonly ran\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", decoy+string(os.PathListSeparator)+os.Getenv("PATH"))
 	extra := filepath.Join(t.TempDir(), "myprog")
 	if err := os.WriteFile(extra, []byte("#!/bin/sh\necho myprog ran\n"), 0o755); err != nil {
@@ -179,6 +184,18 @@ func TestNodeCommandUsesTheNodesPath(t *testing.T) {
 	n := m.Nodes()[0]
 	if out, err := n.Run(nil, "myprog"); err != nil || strings.TrimSpace(out) != "myprog ran" {
 		t.Errorf("myprog: %q %v", out, err)
+	}
+	if out, err := n.Run(nil, "hostonly"); err != nil || strings.TrimSpace(out) != "hostonly ran" {
+		t.Errorf("a name only on the test's PATH: %q %v", out, err)
+	}
+	// A name that appears on the test's PATH after New is not on the node's.
+	late := t.TempDir()
+	if err := os.WriteFile(filepath.Join(late, "latecomer"), []byte("#!/bin/sh\necho late\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", late+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := n.Run(nil, "latecomer"); err == nil {
+		t.Errorf("a name added to the test's PATH after New ran on the node: %q", out)
 	}
 	raw, err := os.ReadFile(filepath.Join(bins, meshtest.StampFile))
 	if err != nil {

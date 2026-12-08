@@ -113,7 +113,7 @@ func New(t testing.TB, opts Options) *Mesh {
 	if opts.Mesh == "" {
 		opts.Mesh = "m"
 	}
-	root := newRoot(t, opts.Mesh)
+	root, lock := newRoot(t, opts.Mesh)
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Mesh{name: opts.Mesh, root: root, artifacts: filepath.Join(root, "bin"), ctx: ctx}
 	t.Cleanup(func() {
@@ -123,6 +123,7 @@ func New(t testing.TB, opts Options) *Mesh {
 		cancel()
 		m.stop()
 		removeRoot(root)
+		lock.Close() // the root is gone, and the owner with it
 	})
 	if err := m.assemble(dir, opts.Extra); err != nil {
 		t.Fatalf("meshtest: %v", err)

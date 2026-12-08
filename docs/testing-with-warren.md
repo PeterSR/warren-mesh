@@ -54,6 +54,10 @@ func TestRelayOnTwoNodes(t *testing.T) {
 	// binary beside Warren's, on every node's PATH.
 	m := meshtest.New(t, meshtest.Options{Nodes: 2, Extra: []string{myBinary}})
 
+	// A bound on the commands that run for a while, so a hang ends the test.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
 	for _, n := range m.Nodes() {
 		// Each node on this one host needs its own XDG_RUNTIME_DIR if your
 		// program uses it, and the directory must exist.
@@ -64,11 +68,13 @@ func TestRelayOnTwoNodes(t *testing.T) {
 		// A bare name is looked up in the node's PATH, artifacts first, so this
 		// is the copy of your binary that Extra put there. Only its standard
 		// output is the manifest, so use Command and Output, not Run.
-		cmd := n.Command(context.Background(), filepath.Base(myBinary), "warren-service")
+		cmd := n.Command(ctx, filepath.Base(myBinary), "warren-service")
 		cmd.Env = append(cmd.Env, "XDG_RUNTIME_DIR="+xdg)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
 		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("%v\n%s", err, out)
+			t.Fatalf("%v\n%s", err, stderr.Bytes())
 		}
 		if err := n.Apply(string(out)); err != nil {
 			t.Fatal(err)
@@ -113,14 +119,14 @@ conditions `sdk/go/testkit/testwait` is the helper.
 When the test ends the supervisors are stopped, every process that runs from
 under the scratch directory is killed (by its executable, or, for a Program
 that is a script, by the node directories in its environment), and the
-directory is removed. A test binary that
-is killed or that panics on its timeout cannot run cleanups, so each scratch
-root records its owner (the test's process id and start time) and the next
-`New` by the same user sweeps the roots whose owner is gone: it kills the
-processes that run from under them and removes them. It judges only roots made
-in its own PID namespace and since the last boot, so a test in a container that
-shares the temporary directory is never taken for dead; such roots are removed,
-without a kill, once they are a day old. When no directory can hold a root, the
+directory is removed. A test binary that is killed or that panics on its timeout cannot run
+cleanups, so each scratch root has an owner file that the test holds locked for
+as long as the mesh lives, and the next `New` by the same user sweeps the roots
+whose lock it can take: it kills the processes that run from under them and
+removes them. The lock is the kernel's and ends with the process, so a test in
+a container or another PID namespace that shares the temporary directory is
+never taken for dead, however long it runs. This needs a temporary directory on
+a file system with working locks (not one shared between machines). When no directory can hold a root, the
 error lists why each candidate was refused. Roots are under
 `$TMPDIR/mt<uid>`, or `/tmp/mt<uid>` when the name does not fit there.
 
