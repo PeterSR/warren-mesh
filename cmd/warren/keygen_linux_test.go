@@ -17,7 +17,7 @@ func cli(t *testing.T, args ...string) (string, error) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe, args...)
-	cmd.Env = append(os.Environ(), "WARREN_TEST_CLI=1")
+	cmd.Env = scratchEnv(t.TempDir(), "WARREN_TEST_CLI=1")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err = cmd.Run()

@@ -3,27 +3,27 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"os/signal"
-	"strconv"
-	"syscall"
-
-	"bytes"
-	"github.com/warren-mesh/warren-mesh/internal/daemon"
-	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
+	"github.com/warren-mesh/warren-mesh/internal/daemon"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
 // fakeNode is a control socket that answers from a table of objects and
@@ -37,6 +37,7 @@ type fakeNode struct {
 	extra   map[string]string // other paths, to their answers
 	lists   int               // listings answered
 	stable  int               // when not 0, listings after this many have another digest
+	answer  string            // when set, what an apply answers
 }
 
 func newFakeNode(t *testing.T) (*client, *fakeNode) {
@@ -99,6 +100,10 @@ func (f *fakeNode) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.applied = append(f.applied, string(body))
+		if f.answer != "" {
+			_, _ = io.WriteString(w, f.answer)
+			return
+		}
 		_, _ = io.WriteString(w, `{"changes":[{"kind":"Program","name":"web","outcome":"committed","generation":5}]}`)
 	default:
 		if raw, ok := f.extra[r.URL.Path]; ok {
@@ -260,6 +265,30 @@ func TestEdit(t *testing.T) {
 		f.stable = 0
 		f.mu.Unlock()
 	})
+	t.Run("a stale-base answer ends the edit and keeps the text", func(t *testing.T) {
+		f.applied, f.answer = nil, `{"changes":[{"kind":"Program","name":"web","outcome":"stale-base","reason":"newer copy"}]}`
+		defer func() { f.answer = "" }()
+		count := filepath.Join(t.TempDir(), "count")
+		tmp := editEnv(t, `echo x >> `+count+`; sed -i 's#/bin/web#/bin/stale#' "$1"`)
+		err := runEdit(c, io.Discard, "program", "web", "")
+		if err == nil || !strings.Contains(err.Error(), "changed while it was open") || !strings.Contains(err.Error(), "stale-base") {
+			t.Errorf("err %v", err)
+		}
+		if n, _ := os.ReadFile(count); string(n) != "x\n" {
+			t.Errorf("the editor opened %d times", strings.Count(string(n), "x"))
+		}
+		if got := keptText(t, tmp); !strings.Contains(got, "/bin/stale") {
+			t.Errorf("kept %q", got)
+		}
+	})
+	t.Run("a rolled back change names its guard", func(t *testing.T) {
+		f.applied, f.answer = nil, `{"changes":[{"kind":"Program","name":"web","outcome":"committed","generation":6,"guard":"rolled-back"}]}`
+		defer func() { f.answer = "" }()
+		editEnv(t, `sed -i 's#/bin/web#/bin/g#' "$1"`)
+		if err := runEdit(c, io.Discard, "program", "web", ""); err == nil || !strings.Contains(err.Error(), "guard rolled-back") {
+			t.Errorf("err %v", err)
+		}
+	})
 	t.Run("a failing editor keeps changed text and nothing else", func(t *testing.T) {
 		tmp := editEnv(t, `sed -i 's#/bin/web#/bin/y#' "$1"; exit 3`)
 		if err := runEdit(c, io.Discard, "program", "web", ""); err == nil || !strings.Contains(err.Error(), "editor failed") {
@@ -368,7 +397,7 @@ func TestEditSignals(t *testing.T) {
 			t.Skip("needs /proc")
 		}
 		ign := filepath.Join(t.TempDir(), "ign")
-		editEnv(t, `grep '^SigIgn' /proc/self/status | cut -f2 > `+ign+`; kill -INT $WARREN_TEST_PID; sleep 0.2`)
+		editEnv(t, `grep '^SigIgn' /proc/self/status | cut -f2 > `+ign+`; kill -INT $WARREN_TEST_PID`)
 		var out bytes.Buffer
 		if err := runEdit(c, &out, "program", "web", ""); err != nil {
 			t.Fatalf("a SIGINT while the editor ran ended the edit: %v", err)
@@ -569,6 +598,9 @@ func TestAPIResources(t *testing.T) {
 				t.Errorf("%q names %s and %s", w, prev, r.Name)
 			}
 			seen[w] = r.Name
+			if got, err := lookup(w); err != nil || got.Name != r.Name {
+				t.Errorf("%q does not resolve to %s: %v %v", w, r.Name, got.Name, err)
+			}
 		}
 	}
 	for _, k := range object.Kinds() {
@@ -650,5 +682,145 @@ func TestDescribeCleansObjectText(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "RELATED") {
 		t.Errorf("no related section: %q", out.String())
+	}
+}
+
+// The round trip guard fires on an object the manifest reader would change
+// when it reads the text back: a Service stored without spec.program is
+// given one by expand. The editor never opens and nothing is applied.
+func TestEditRoundTripGuardFires(t *testing.T) {
+	c, f := newFakeNode(t)
+	f.objects["Service"] = []string{`{"apiVersion":"warren.dev/v1","kind":"Service","metadata":{"name":"front"},"spec":{"port":80}}`}
+	opened := filepath.Join(t.TempDir(), "opened")
+	tmp := editEnv(t, `touch `+opened)
+	err := runEdit(c, io.Discard, "service", "front", "")
+	if err == nil || !strings.Contains(err.Error(), "round trip") {
+		t.Errorf("err %v", err)
+	}
+	if _, serr := os.Stat(opened); serr == nil {
+		t.Error("the editor was opened on text that does not round trip")
+	}
+	if len(f.applied) != 0 {
+		t.Errorf("applied %v", f.applied)
+	}
+	assertNoTemp(t, tmp)
+}
+
+// Every verb that takes an object takes it as kind name and as kind/name,
+// and describe and edit refuse a malformed pair before any call.
+func TestVerbsTakeBothSpellings(t *testing.T) {
+	for _, v := range []verb{verbGet, verbDescribe, verbEdit, verbDelete} {
+		a, an, aerr := resourceArgs([]string{"program", "web"}, v)
+		b, bn, berr := resourceArgs([]string{"program/web"}, v)
+		if aerr != nil || berr != nil || a.Name != "Program" || b.Name != "Program" || an != "web" || bn != "web" {
+			t.Errorf("%s: %v %q %v | %v %q %v", v, a.Name, an, aerr, b.Name, bn, berr)
+		}
+		for _, bad := range [][]string{{"program/"}, {"program/web", "extra"}, {"program", "web", "extra"}} {
+			if _, _, err := resourceArgs(bad, v); err == nil {
+				t.Errorf("%s %v was taken", v, bad)
+			}
+		}
+	}
+}
+
+// The command, not only the table: describe and edit take kind/name and
+// check their words before they call anything.
+func TestDescribeAndEditWords(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "warren")
+	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("cannot build the command: %v\n%s", err, out)
+	}
+	work := t.TempDir()
+	rt, st := filepath.Join(work, "r"), filepath.Join(work, "s")
+	for _, d := range []string{rt, filepath.Join(rt, "default"), st, filepath.Join(st, "default")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) (string, int) {
+		cmd := exec.Command(exe, args...)
+		cmd.Env = scratchEnv(work, "WARREN_RUNTIME_DIR="+rt, "WARREN_STATE_DIR="+st, "WARREN_MESH=default")
+		out, err := cmd.CombinedOutput()
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		}
+		return string(out), code
+	}
+	// With no node to call, a refusal that comes from the words is the only
+	// thing that can be told from a failed call.
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"describe", "program"}, "needs a kind and a name"},
+		{[]string{"describe", "program/"}, "needs a name"},
+		{[]string{"describe", "program/web", "extra"}, "nothing after"},
+		{[]string{"describe", "bogus/x"}, "unknown kind"},
+		{[]string{"edit", "secret/x"}, "does not support edit"},
+		{[]string{"edit", "program"}, "needs a kind and a name"},
+		{[]string{"describe", "program", "web", "--node", "*"}, "not \"*\""},
+		{[]string{"edit", "program", "web", "--node", "*"}, "not \"*\""},
+		{[]string{"stop", "web", "extra"}, "takes one name"},
+		{[]string{"node", "run", "extra"}, "unknown command"},
+	} {
+		out, code := run(tc.args...)
+		if code == 0 || !strings.Contains(out, tc.want) {
+			t.Errorf("%v: exit %d, %q (want %q)", tc.args, code, out, tc.want)
+		}
+	}
+	// A kind/name word gets as far as the node: the failure is the missing
+	// socket, not the word.
+	for _, args := range [][]string{{"describe", "program/web"}, {"describe", "program", "web"}} {
+		out, code := run(args...)
+		if code != 1 || strings.Contains(out, "needs a kind") || strings.Contains(out, "unknown") {
+			t.Errorf("%v: exit %d, %q", args, code, out)
+		}
+	}
+}
+
+func TestDescribeViewItemKeys(t *testing.T) {
+	c, f := newFakeNode(t)
+	r := resource{Name: "fakes", Singular: "fake", Plural: "fakes", Verbs: []verb{verbGet, verbDescribe},
+		Endpoint: "/v1/control/fakes", ListKey: "items", NameKey: "name", View: "fakes"}
+	f.extra = map[string]string{"/v1/control/fakes": `{"items":[{"name":"a","":"empty","\u00e9x":"accent","b\u001b[31mad":"esc"}]}`}
+	var out bytes.Buffer
+	if err := describeViewItem(c, &out, r, "a"); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"\u00c9x", "accent", "Name"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "empty") || strings.ContainsRune(got, 0x1b) || strings.Contains(got, "\u00e9x:") {
+		t.Errorf("an empty key shows, an escape got through, or the first rune was cut:\n%q", got)
+	}
+}
+
+func TestDescribeMisses(t *testing.T) {
+	c, _ := newFakeNode(t)
+	err := runDescribe(c, io.Discard, "node", "laptop", "")
+	if err == nil || !strings.Contains(err.Error(), `named "node"`) || !strings.Contains(err.Error(), "--node laptop") {
+		t.Errorf("describe node laptop: %v", err)
+	}
+}
+
+func TestLogsPathCheck(t *testing.T) {
+	both := object.Runnable{LogsRemote: "/r", LogsLocal: "/l"}
+	local := object.Runnable{LogsLocal: "/l"}
+	remote := object.Runnable{LogsRemote: "/r"}
+	for _, tc := range []struct {
+		r    object.Runnable
+		node string
+		ok   bool
+	}{{both, "", true}, {both, "x", true}, {local, "", true}, {local, "x", false}, {remote, "", false}, {remote, "x", true}} {
+		if err := logsReachable(tc.r, tc.node); (err == nil) != tc.ok {
+			t.Errorf("%+v node %q: %v", tc.r, tc.node, err)
+		}
 	}
 }

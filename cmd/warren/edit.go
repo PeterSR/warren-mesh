@@ -300,9 +300,17 @@ func applyEdited(ctx context.Context, c *client, w io.Writer, kind, name, node, 
 			continue
 		}
 		line := changeLine(ch.Kind, ch.Name, ch.Outcome, ch.Reason, ch.Generation)
+		if ch.Guard != "" {
+			line += " guard " + ch.Guard
+		}
 		switch ch.Outcome {
-		case "stale-base", "not-accepted", "unknown-field", "uid-mismatch", "expired", "guard-unavailable":
+		case "not-accepted", "unknown-field", "uid-mismatch", "expired", "guard-unavailable":
 			return refusal{errors.New(line)}
+		case "stale-base":
+			// The node's copy is newer than the one opened: another edit of
+			// the same base would come back the same, so the edit ends and
+			// the text is kept.
+			return fmt.Errorf("%s changed while it was open (%s): nothing applied, edit it again", kind+"/"+name, line)
 		}
 		return fmt.Errorf("not made: %s", line)
 	}

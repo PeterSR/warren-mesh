@@ -17,7 +17,7 @@ type spelling struct {
 }
 
 var spellings = []spelling{
-	{path: "node run", canon: "run"},
+	{path: "node run", canon: "run", noArgs: true},
 	{path: "node install", canon: "install"},
 	{path: "node burrow", canon: "burrow"},
 	{path: "node db rollback", canon: "db rollback"},

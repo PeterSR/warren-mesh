@@ -688,8 +688,8 @@ func main() {
 			}
 			q.Set(logsOf.Field, name)
 		}
-		if (*node != "" && logsOf.LogsRemote == "") || (*node == "" && logsOf.LogsLocal == "") {
-			die(errors.New("this has no logs here"))
+		if err := logsReachable(logsOf, *node); err != nil {
+			die(err)
 		}
 		if *follow {
 			q.Set("follow", "true")
@@ -903,18 +903,20 @@ func main() {
 		}
 		ctl.show("get", viewArgs{pos: pos, nodes: ctl.memberNames}, "GET", "/v1/control/objects?"+q.Encode(), nil)
 	case "describe", "edit":
-		if len(pos) != 2 {
+		r, name, rerr := resourceArgs(pos, verb(cmd))
+		if rerr != nil {
+			die(rerr)
+		}
+		if r.Name == "" || name == "" {
 			die(fmt.Errorf("%s needs a kind and a name: warren %s <kind> <name>", cmd, cmd))
 		}
-		if cmd == "edit" {
-			if err := checkTargetNode(cmd, *node); err != nil {
-				die(err)
-			}
+		if err := checkTargetNode(cmd, *node); err != nil {
+			die(err)
 		}
 		if cmd == "describe" {
-			err = runDescribe(ctl, termOut(), pos[0], pos[1], *node)
+			err = runDescribe(ctl, termOut(), r.Name, name, *node)
 		} else {
-			err = runEdit(ctl, termOut(), pos[0], pos[1], *node)
+			err = runEdit(ctl, termOut(), r.Name, name, *node)
 		}
 		if err != nil {
 			die(err)
@@ -991,8 +993,11 @@ func main() {
 		}
 		ctl.render("secret reveal", viewArgs{}, revealJSON(res.Name, res.From, res.Epoch, res.Data))
 	case "stop", "start":
-		if len(pos) != 1 {
+		if len(pos) == 0 {
 			die(fmt.Errorf("%s needs what to %s", cmd, cmd))
+		}
+		if len(pos) > 1 {
+			die(fmt.Errorf("%s takes one name", cmd))
 		}
 		r, name, err := resolveRunnable(ctl, pos[0], *node, verb(cmd))
 		if err != nil {

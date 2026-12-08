@@ -129,7 +129,7 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 		calls = nil
 		mu.Unlock()
 		cmd := exec.Command(exe, args...)
-		cmd.Env = append(os.Environ(), "WARREN_RUNTIME_DIR="+runtimeBase, "WARREN_STATE_DIR="+stateBase, "WARREN_MESH=default")
+		cmd.Env = scratchEnv(work, "WARREN_RUNTIME_DIR="+runtimeBase, "WARREN_STATE_DIR="+stateBase, "WARREN_MESH=default")
 		var so, se bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &so, &se
 		err := cmd.Run()
@@ -287,7 +287,9 @@ func TestNoHeadersFalseIsNotGiven(t *testing.T) {
 		t.Fatalf("cannot build the command: %v\n%s", err, out)
 	}
 	run := func(flag string) (string, error) {
-		out, err := exec.Command(exe, "preset", "keys", flag).CombinedOutput()
+		cmd := exec.Command(exe, "preset", "keys", flag)
+		cmd.Env = scratchEnv(t.TempDir())
+		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
 	if out, err := run("--no-headers=false"); err != nil || strings.Contains(out, "not available") {

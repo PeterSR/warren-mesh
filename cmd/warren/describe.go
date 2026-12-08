@@ -12,6 +12,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/hlc"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/internal/termsafe"
 )
 
 // runDescribe writes a human summary of one object: who signed it, what the
@@ -34,6 +35,9 @@ func runDescribe(c *client, w io.Writer, word, name, node string) error {
 		return err
 	}
 	if len(res.Objects) == 0 {
+		if kind == object.KindNode && name != "node" {
+			return fmt.Errorf("no Node named %q: Node objects are all named \"node\"; use describe node node --node %s", name, name)
+		}
 		return fmt.Errorf("no %s named %q", kind, name)
 	}
 	if len(res.Objects) > 1 {
@@ -100,7 +104,13 @@ func runDescribe(c *client, w io.Writer, word, name, node string) error {
 		if len(sec.raw) == 0 {
 			continue
 		}
-		if y, err := objectYAML(sec.raw, false); err == nil && strings.TrimSpace(string(y)) != "{}" {
+		y, err := objectYAML(sec.raw, false)
+		if err != nil {
+			d.section(sec.title)
+			d.line("  <not shown: " + sec.title + " does not render as YAML; use get -o json>")
+			continue
+		}
+		if strings.TrimSpace(string(y)) != "{}" {
 			d.section(sec.title)
 			for _, l := range strings.Split(strings.TrimRight(string(y), "\n"), "\n") {
 				d.line("  " + l)
@@ -220,7 +230,12 @@ func describeViewItem(c *client, w io.Writer, r resource, name string) error {
 		slices.Sort(keys)
 		d := &doc{}
 		for _, k := range keys {
-			d.kv(strings.ToUpper(k[:1])+k[1:], viewValue(it[k]))
+			label := termsafe.Line(k)
+			if label == "" {
+				continue
+			}
+			rs := []rune(label)
+			d.kv(strings.ToUpper(string(rs[0]))+string(rs[1:]), viewValue(it[k]))
 		}
 		d.flush()
 		_, err := io.WriteString(w, d.buf.String())

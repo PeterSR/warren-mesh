@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -73,4 +74,13 @@ func firstRunnable() object.Runnable {
 		return *rs[0].Runnable
 	}
 	return object.Runnable{}
+}
+
+// logsReachable is whether a runnable's logs can be read from here (no node
+// given) or from another node.
+func logsReachable(r object.Runnable, node string) error {
+	if (node != "" && r.LogsRemote == "") || (node == "" && r.LogsLocal == "") {
+		return errors.New("this has no logs here")
+	}
+	return nil
 }

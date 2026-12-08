@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -66,7 +65,7 @@ func TestMeshFlagBeforeCommand(t *testing.T) {
 	empty := t.TempDir()
 	run := func(args ...string) string {
 		cmd := exec.Command(exe, args...)
-		cmd.Env = append(os.Environ(), "WARREN_RUNTIME_DIR="+empty, "WARREN_STATE_DIR="+empty, "WARREN_MESH=")
+		cmd.Env = scratchEnv(empty, "WARREN_RUNTIME_DIR="+empty, "WARREN_STATE_DIR="+empty, "WARREN_MESH=")
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
 		_ = cmd.Run()

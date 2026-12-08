@@ -23,7 +23,7 @@ func TestHelpWithoutAMesh(t *testing.T) {
 	empty := t.TempDir()
 	for _, arg := range []string{"--help", "-h", "help"} {
 		cmd := exec.Command(exe, arg)
-		cmd.Env = append(os.Environ(), "WARREN_RUNTIME_DIR="+empty, "WARREN_STATE_DIR="+empty, "WARREN_MESH=")
+		cmd.Env = scratchEnv(empty, "WARREN_RUNTIME_DIR="+empty, "WARREN_STATE_DIR="+empty, "WARREN_MESH=")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {
@@ -33,4 +33,23 @@ func TestHelpWithoutAMesh(t *testing.T) {
 			t.Errorf("%s: stdout %.60q, stderr %q", arg, stdout.String(), stderr.String())
 		}
 	}
+}
+
+// scratchEnv is the environment for a test that runs the built command: the
+// Warren directories and every place the command would look for a real
+// install (HOME and the XDG directories) are under dir, so nothing a test
+// runs, `node run` and `mesh` commands included, can touch the machine's own
+// node.
+func scratchEnv(dir string, warren ...string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "XDG_") || strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "WARREN_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "HOME="+dir,
+		"XDG_STATE_HOME="+filepath.Join(dir, "xs"), "XDG_RUNTIME_DIR="+filepath.Join(dir, "xr"),
+		"XDG_CONFIG_HOME="+filepath.Join(dir, "xc"), "XDG_DATA_HOME="+filepath.Join(dir, "xd"))
+	return append(env, warren...)
 }
