@@ -15,7 +15,7 @@ const ownDir = "sdk/go/lib/own"
 
 // connScope are the directories whose production code owns connections the
 // way sdk/go/lib/own says: the core, the SDK, and the main binary. The plugins
-// under cmd/ cannot import internal/ and are out of scope.
+// stay out of scope; this split does not change that.
 var connScope = []string{"internal", "sdk/go", "cmd/warren"}
 
 // connExempt are the directories that implement what the rules protect: own

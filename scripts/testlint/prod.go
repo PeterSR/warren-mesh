@@ -124,9 +124,10 @@ func checkProdFile(path, rel string) ([]finding, error) {
 	imports := importPaths(f)
 	consts := stringConsts(f)
 	// inCore is Warren's own code, which reads sockets a plugin or a client
-	// can attach descriptors to. The plugin commands cannot import fsutil, so
-	// they annotate the call and say how the connection is guarded.
-	inCore := strings.HasPrefix(rel, "internal/") || strings.HasPrefix(rel, "sdk/go/") || strings.HasPrefix(rel, "cmd/")
+	// can attach descriptors to. The plugins can import sdk/go/lib/fsutil
+	// like any other module, and may also annotate a call and say how the
+	// connection is guarded.
+	inCore := strings.HasPrefix(rel, "internal/") || strings.HasPrefix(rel, "sdk/go/") || strings.HasPrefix(rel, "cmd/") || strings.HasPrefix(rel, "plugins/")
 	// unixDial reports whether call dials a network that is literally unix:
 	// net.Dial and net.DialTimeout, a Dialer's Dial (network first) or its
 	// DialContext (network second), or is net.DialUnix, which is always one.

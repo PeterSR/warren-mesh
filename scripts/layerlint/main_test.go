@@ -10,12 +10,10 @@ import (
 // of the repository touches: core/ for the internal packages, api for the
 // SDK, bin/ for the programs, bin/main for the CLI.
 var testShape = Shape{
-	Internal: "core/",
-	IsSDK:    func(p string) bool { return p == "api" || strings.HasPrefix(p, "api/") },
+	IsSDK: func(p string) bool { return p == "api" || strings.HasPrefix(p, "api/") },
 	IsPlugin: func(p string) bool {
 		return strings.HasPrefix(p, "bin/") && p != "bin/main" && !strings.HasPrefix(p, "bin/main/")
 	},
-	PluginTestMayUse: []string{"core/tw", "core/wt"},
 }
 
 var testLayers = Layers{
@@ -61,21 +59,18 @@ func TestCheck(t *testing.T) {
 		{"subtree placement", []Package{{Path: "bin/p-y/sub/deep"}}, nil, ""},
 		{"daemon only by cmd", []Package{{Path: "core/eng1", Imports: []string{"core/comp1"}}}, nil, "engine imports higher composition"},
 		{"cmd may import composition", []Package{{Path: "bin/main", Imports: []string{"core/comp1"}}}, nil, ""},
-		{"plugin imports no internal", []Package{{Path: "bin/p-y", Imports: []string{"core/lib1"}}}, nil, "plugin imports nothing from core/"},
-		{"plugin test may use testwait", []Package{{Path: "bin/p-y", Tests: []string{"core/tw"}}}, nil, ""},
-		{"plugin test may use warrentest", []Package{{Path: "bin/p-y", Tests: []string{"core/wt"}}}, nil, ""},
-		{"plugin may not use warrentest outside tests", []Package{{Path: "bin/p-y", Imports: []string{"core/wt"}}}, nil, "plugin imports nothing"},
-		{"warrentest root may use lib and its set", []Package{{Path: "core/wt", Imports: []string{"core/lib1", "core/tw"}}}, nil, ""},
-		{"warrentest root may not use a framework package", []Package{{Path: "core/wt", Imports: []string{"core/fw1"}}}, nil, "may be imported by plugins' tests"},
-		{"warrentest root may not use Warren nouns", []Package{{Path: "core/wt", Imports: []string{"core/voc1"}}}, nil, "not core/voc1"},
-		{"warrentest root tests may use anything", []Package{{Path: "core/wt", Tests: []string{"core/eng1"}}}, nil, ""},
-		{"warrentest subpackages are free", []Package{{Path: "core/wt/sub", Imports: []string{"core/voc1"}}}, nil, ""},
-		{"plugin test may not use other internal", []Package{{Path: "bin/p-y", Tests: []string{"core/lib1"}}}, nil, "plugin imports nothing"},
-		{"SDK may use core lib and framework", []Package{{Path: "api/eng1", Imports: []string{"core/lib1", "core/fw1"}}}, nil, ""},
-		{"SDK may not use core vocabulary", []Package{{Path: "api/voc1", Imports: []string{"core/voc1"}}}, nil, "the SDK imports core/ vocabulary"},
-		{"baseline allows an existing violation", []Package{{Path: "api/voc1", Imports: []string{"core/voc1"}}}, []string{"api/voc1 -> core/voc1"}, ""},
-		{"baseline entry that is gone fails", []Package{{Path: "api/voc1"}}, []string{"api/voc1 -> core/voc1"}, "in baseline.txt but no longer occurs"},
-		{"baseline does not cover a new violation", []Package{{Path: "api/voc1", Imports: []string{"core/voc1", "core/eng1"}}}, []string{"api/voc1 -> core/voc1"}, "api/voc1 -> core/eng1"},
+		{"plugin imports no internal", []Package{{Path: "bin/p-y", Imports: []string{"core/lib1"}}}, nil, "a plugin imports from the repository only the SDK"},
+		{"plugin may not use warrentest outside tests", []Package{{Path: "bin/p-y", Imports: []string{"core/wt"}}}, nil, "a plugin imports from the repository only the SDK"},
+		{"plugin test may not use other internal", []Package{{Path: "bin/p-y", Tests: []string{"core/lib1"}}}, nil, "a plugin imports from the repository only the SDK"},
+		{"SDK may not use core lib", []Package{{Path: "api/eng1", Imports: []string{"core/lib1"}}}, nil, "the SDK imports nothing of the repository outside the SDK"},
+		{"SDK may not use core vocabulary", []Package{{Path: "api/voc1", Imports: []string{"core/voc1"}}}, nil, "the SDK imports nothing of the repository outside the SDK"},
+		{"baseline allows an existing violation", []Package{{Path: "core/voc1", Imports: []string{"core/eng1"}}}, []string{"core/voc1 -> core/eng1"}, ""},
+		{"baseline entry that is gone fails", []Package{{Path: "core/voc1"}}, []string{"core/voc1 -> core/eng1"}, "in baseline.txt but no longer occurs"},
+		{"baseline does not cover a new violation", []Package{{Path: "core/voc1", Imports: []string{"core/eng1", "core/comp1"}}}, []string{"core/voc1 -> core/eng1"}, "core/voc1 -> core/comp1"},
+		{"plugin may use the SDK", []Package{{Path: "bin/p-y", Imports: []string{"api/voc1"}, Tests: []string{"api/eng1"}}}, nil, ""},
+		{"plugin may use its own packages", []Package{{Path: "bin/p-y", Imports: []string{"bin/p-y/internal/fake"}}}, nil, ""},
+		{"plugin may not use another plugin", []Package{{Path: "bin/p-y", Imports: []string{"bin/p-x/internal/fake"}}}, nil, "a plugin imports from the repository only the SDK"},
+		{"SDK baseline line is refused", []Package{{Path: "api/voc1", Imports: []string{"core/voc1"}}}, []string{"api/voc1 -> core/voc1"}, "the SDK imports nothing of the repository outside the SDK"},
 		{"test-only from non-test fails", []Package{{Path: "core/eng1", Imports: []string{"core/e2e"}}}, nil, "test-only"},
 		{"test-only from a test is fine", []Package{{Path: "core/eng1", Tests: []string{"core/e2e"}}}, nil, ""},
 		{"test-only may import anything", []Package{{Path: "core/e2e", Imports: []string{"core/comp1"}}}, nil, ""},

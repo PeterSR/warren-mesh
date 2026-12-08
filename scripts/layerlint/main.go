@@ -10,12 +10,10 @@
 // harnesses, fakes, end to end tests) may import anything but may be
 // imported only from test files and other test-only packages. Test files
 // may import across layers, except that lib and framework packages' tests
-// stay within lib and framework. The public SDK
-// (sdk/go/...) may use internal lib and framework packages, and nothing else
-// from internal/ unless the baseline says so. A first-party plugin (cmd/
-// other than cmd/warren) imports nothing from internal/, except that its
-// tests may use the packages of pluginTestMayUse. Those packages import only
-// the standard library, lib packages and each other.
+// stay within lib and framework. The public SDK (sdk/go/...) imports
+// nothing of the repository outside the SDK, and that rule has no baseline.
+// A first-party plugin (cmd/warren-*, plugins/...) imports from the
+// repository only the SDK and its own packages.
 //
 // A package that layers.txt does not place fails: a new package has to be
 // put in a layer. baseline.txt freezes violations that already existed. It
@@ -58,23 +56,26 @@ var rank = map[string]int{Lib: 0, Framework: 1, Vocabulary: 2, Engine: 3, Compos
 // Shape holds the path shapes the rules key on. The repository's is
 // repoShape; the unit tests use a synthetic one.
 type Shape struct {
-	Internal string            // prefix of the core's internal packages, with a trailing slash
 	IsSDK    func(string) bool // the public SDK
 	IsPlugin func(string) bool // a first-party plugin
-	// PluginTestMayUse is the set of internal packages a plugin's tests may
-	// import. Its members import (outside their test files) only lib
-	// packages and each other, so they cannot quietly start importing
-	// Warren's nouns.
-	PluginTestMayUse []string
 }
 
 var repoShape = Shape{
-	Internal: "internal/",
-	IsSDK:    func(p string) bool { return p == "sdk/go" || strings.HasPrefix(p, "sdk/go/") },
+	IsSDK: func(p string) bool { return p == "sdk/go" || strings.HasPrefix(p, "sdk/go/") },
 	IsPlugin: func(p string) bool {
-		return strings.HasPrefix(p, "cmd/") && p != "cmd/warren" && !strings.HasPrefix(p, "cmd/warren/")
+		return strings.HasPrefix(p, "cmd/warren-") || strings.HasPrefix(p, "plugins/")
 	},
-	PluginTestMayUse: []string{"sdk/go/testkit/testproc", "sdk/go/testkit/testwait", "sdk/go/testkit/warrentest"},
+}
+
+const sdkRule = "the SDK imports nothing of the repository outside the SDK"
+
+// pluginRoot is the first two path elements: a plugin's own tree.
+func pluginRoot(p string) string {
+	parts := strings.SplitN(p, "/", 3)
+	if len(parts) < 2 {
+		return p
+	}
+	return parts[0] + "/" + parts[1]
 }
 
 // Package is the part of go list's answer the checker reads. Paths are
@@ -243,13 +244,15 @@ func Check(shape Shape, layers Layers, baseline map[string]bool, pkgs []Package)
 		}
 	}
 	for _, k := range sorted(found) {
-		if !baseline[k] {
+		if !baseline[k] || found[k] == sdkRule {
 			problems = append(problems, fmt.Sprintf("%s: %s", k, found[k]))
 		}
 	}
 	for _, k := range sorted(baseline) {
-		if _, ok := found[k]; !ok {
+		if why, ok := found[k]; !ok {
 			problems = append(problems, fmt.Sprintf("%s: in baseline.txt but no longer occurs; delete the line", k))
+		} else if why == sdkRule {
+			problems = append(problems, fmt.Sprintf("%s: the SDK rule takes no baseline; delete the line", k))
 		}
 	}
 	return problems
@@ -266,18 +269,15 @@ func sorted[V any](m map[string]V) []string {
 
 // forbidden says why from, in layer, may not import to, or "".
 func forbidden(shape Shape, layers Layers, from, layer, to string, test bool) string {
+	if shape.IsSDK(from) && !shape.IsSDK(to) {
+		return sdkRule
+	}
+	if shape.IsPlugin(from) && !shape.IsSDK(to) && pluginRoot(from) != pluginRoot(to) {
+		return "a plugin imports from the repository only the SDK and its own packages"
+	}
 	toLayer, ok := layers.Of(to)
 	if !ok {
 		return "" // reported as unplaced
-	}
-	if shape.IsPlugin(from) && strings.HasPrefix(to, shape.Internal) {
-		if test && slices.Contains(shape.PluginTestMayUse, to) {
-			return ""
-		}
-		return fmt.Sprintf("a plugin imports nothing from %s; use the SDK", shape.Internal)
-	}
-	if !test && slices.Contains(shape.PluginTestMayUse, from) && toLayer != Lib && !slices.Contains(shape.PluginTestMayUse, to) {
-		return fmt.Sprintf("%s may be imported by plugins' tests, so it imports only lib packages and the other members of that set, not %s", from, to)
 	}
 	if layer == TestOnly {
 		return ""
@@ -290,9 +290,6 @@ func forbidden(shape Shape, layers Layers, from, layer, to string, test bool) st
 	}
 	if test && layer != Lib && layer != Framework {
 		return "" // a test may reach across layers (conformance tests, end to end checks)
-	}
-	if shape.IsSDK(from) && strings.HasPrefix(to, shape.Internal) && rank[toLayer] > rank[Framework] {
-		return fmt.Sprintf("the SDK imports %s %s package %s; only lib and framework may be used", shape.Internal, toLayer, to)
 	}
 	switch {
 	case layer == Lib && toLayer != Lib:

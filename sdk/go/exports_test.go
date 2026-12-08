@@ -25,8 +25,14 @@ const module = "github.com/warren-mesh/warren-mesh/"
 func TestSDKExportsNoInternalTypes(t *testing.T) {
 	fset := token.NewFileSet()
 	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if err != nil {
 			return err
+		}
+		if d.IsDir() && (path == "lib" || path == "testkit" || path == "internal") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
 		}
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
@@ -35,7 +41,7 @@ func TestSDKExportsNoInternalTypes(t *testing.T) {
 		internal := map[string]bool{}
 		for _, imp := range f.Imports {
 			p, _ := strconv.Unquote(imp.Path.Value)
-			if !strings.HasPrefix(p, module+"internal/") {
+			if !strings.HasPrefix(p, module+"sdk/go/lib/") && !strings.HasPrefix(p, module+"sdk/go/testkit/") && !strings.HasPrefix(p, module+"sdk/go/internal/") {
 				continue
 			}
 			name := p[strings.LastIndex(p, "/")+1:]
