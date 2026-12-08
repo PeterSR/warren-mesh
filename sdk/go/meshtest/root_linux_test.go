@@ -231,6 +231,11 @@ func TestSweepKeepsARootOfAnotherPIDNamespace(t *testing.T) {
 	t.Cleanup(func() { in.Close(); cmd.Process.Kill(); <-done })
 	buf := make([]byte, len("ready\n"))
 	if _, err := io.ReadFull(out, buf); err != nil || string(buf) != "ready\n" {
+		// Wait for the process before reading its error output, which its copier
+		// goroutine writes until then.
+		in.Close()
+		cmd.Process.Kill()
+		<-done
 		t.Skipf("cannot hold a lock in a new PID namespace: %v %q %s", err, buf, errs.String())
 	}
 	ago(t, 72*time.Hour, root, filepath.Join(root, ownerFile))
