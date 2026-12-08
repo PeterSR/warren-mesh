@@ -3,6 +3,7 @@ package wgbind
 import (
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -253,15 +254,20 @@ type received struct {
 
 // TestReceiveFilter sends datagrams with every kind of first byte to the
 // bind's port and expects only WireGuard's types through, in order and read
-// as the device reads them, with the others counted. A zero-length datagram
-// is left out: wireguard-go's inner bind may lose the datagram after it (see
-// the build log).
+// as the device reads them, with the others counted. Zero-length datagrams
+// are among them, with one directly before a WireGuard-type packet at an
+// even position, so a missing kernel filter loses a packet the ordering check
+// sees: on Linux the kernel filter drops them before the inner bind reads
+// (UP-1), elsewhere the first byte filter does, so they are counted there
+// only.
 func TestReceiveFilter(t *testing.T) {
+	requireHookKeepsData(t)
 	b := New()
 	fns, port, err := b.Open(0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { b.Close() })
 	got := make(chan received, 16)
 	done := make(chan struct{}, len(fns))
 	c, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(port)})
@@ -270,7 +276,7 @@ func TestReceiveFilter(t *testing.T) {
 	}
 	defer c.Close()
 	from := c.LocalAddr().(*net.UDPAddr).AddrPort()
-	for _, p := range [][]byte{{0, 9}, {5, 9}, {255}, {1, 1}, {2, 2}, {9, 9}, {3, 3}, {4, 4}} {
+	for _, p := range [][]byte{{}, {1, 1}, {0, 9}, {5, 9}, {255}, {2, 2}, {}, {3, 3}, {9, 9}, {}, {4, 4}} {
 		if _, err := c.Write(p); err != nil {
 			t.Fatal(err)
 		}
@@ -307,22 +313,34 @@ func TestReceiveFilter(t *testing.T) {
 			}
 		}()
 	}
-	for _, want := range []byte{1, 2, 3, 4} {
-		r, ok := testwait.Recv(t, got, "a WireGuard packet through the filter")
+	// Read up to the type 4 packet, the last on the wire (its empty datagram
+	// sits before it), and compare the whole sequence: a lost packet fails at
+	// once instead of waiting for a fourth that never comes.
+	var order []byte
+	for {
+		r, ok := testwait.Recv(t, got, "the type 4 WireGuard packet through the filter")
 		if !ok {
 			break
 		}
-		if r.first != want {
-			t.Errorf("got type %d, want %d", r.first, want)
-		}
+		order = append(order, r.first)
 		if r.from.Port() != from.Port() {
 			t.Errorf("source %v, want %v", r.from, from)
 		}
+		if r.first == 4 {
+			break
+		}
+	}
+	if !slices.Equal(order, []byte{1, 2, 3, 4}) {
+		t.Fatalf("WireGuard types through the filter: %v, want [1 2 3 4]", order)
 	}
 	// The last kept packet follows every dropped one on the wire, so the
 	// count is final once the fourth has arrived.
-	if d := b.Dropped(); d != 4 {
-		t.Errorf("dropped %d, want 4", d)
+	wantDropped := uint64(4)
+	if runtime.GOOS != "linux" {
+		wantDropped += 3 // the empty datagrams reach the first byte filter
+	}
+	if d := b.Dropped(); d != wantDropped {
+		t.Errorf("dropped %d, want %d", d, wantDropped)
 	}
 	if err := b.Close(); err != nil {
 		t.Fatal(err)

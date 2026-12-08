@@ -79,7 +79,10 @@ func (b *Bind) Send(bufs [][]byte, ep conn.Endpoint) error {
 }
 
 // Open opens the inner bind and wraps its receive functions with the first
-// byte filter.
+// byte filter. On Linux the inner bind's sockets already carry the empty
+// datagram filter when they are bound (guard_linux.go), so there is no window
+// in which an empty datagram can be queued; if the filter cannot be attached
+// the listen fails and so does Open.
 func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	fns, actual, err := b.StdNetBind.Open(port)
 	if err != nil {
