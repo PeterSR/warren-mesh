@@ -20,8 +20,9 @@ import (
 // the layer, with a writer blocked on a peer that does not read, must still end
 // at once: the Interrupt resets the socket and does not lean on the deadline.
 // The three cases are ordered by construction, not by timing: the gate tells the
-// test that CloseWrite is inside the layer, and the writer is known to be
-// blocked when the bytes it got through stop growing.
+// test that CloseWrite is inside the layer, and the writer is known to hold the
+// layer once its first write reached the socket, and to be blocked when the
+// bytes it got through then stop growing.
 
 // gate is the view above the TLS layer: it says when CloseWrite got to the layer.
 type gate struct {
@@ -37,10 +38,22 @@ func (g *gate) CloseWrite() error {
 // counted counts what the layer wrote to the socket under it.
 type counted struct {
 	net.Conn
-	n atomic.Int64
+	n     atomic.Int64
+	first atomic.Pointer[chan struct{}] // closed by the first Write after armed
+}
+
+// armed returns a channel that is closed when the next Write starts: the
+// writer is then in the layer, holding its lock.
+func (c *counted) armed() <-chan struct{} {
+	ch := make(chan struct{})
+	c.first.Store(&ch)
+	return ch
 }
 
 func (c *counted) Write(p []byte) (int, error) {
+	if ch := c.first.Swap(nil); ch != nil {
+		close(*ch)
+	}
 	n, err := c.Conn.Write(p)
 	c.n.Add(int64(n))
 	return n, err
@@ -91,24 +104,53 @@ func TestInterruptBeforeATLSCloseWriteRefusesIt(t *testing.T) {
 }
 
 func TestInterruptInsideATLSCloseWriteEndsItAtOnce(t *testing.T) {
+	interruptInsideATLSCloseWrite(t, 0, 0)
+}
+
+// The writer goroutine starts late, as on a loaded one-CPU host where the
+// scheduler runs the test body first. The handshake's bytes are already on the
+// socket and no longer grow, which once passed for a blocked writer; the test
+// must still wait for the writer itself to get to the layer.
+func TestInterruptInsideATLSCloseWriteEndsItAtOnceWhenTheWriterStartsLate(t *testing.T) {
+	interruptInsideATLSCloseWrite(t, 200*time.Millisecond, 200*time.Millisecond)
+}
+
+// interruptInsideATLSCloseWrite runs the scenario. startLate and interruptLate
+// are stall hooks that widen two windows to the same size on every run: the
+// writer goroutine waits startLate before its first write (the test body runs
+// ahead of it), and the Interrupt waits interruptLate after CloseWrite got to
+// the layer (CloseWrite would run to its end first if nothing held it there).
+func interruptInsideATLSCloseWrite(t *testing.T, startLate, interruptLate time.Duration) {
 	c, _, raw, g, under := tlsPair(t)
 	type wres struct {
 		n   int
 		err error
 	}
 	writer := make(chan wres, 1)
-	go func() { n, err := c.Write(make([]byte, 8<<20)); writer <- wres{n, err} }()
-	// The writer is blocked when what it got through stops growing.
+	// The layer's lock is the writer's from its first write to the socket until
+	// the whole write ends, so a CloseWrite started after that point waits
+	// inside the layer until the Interrupt. Before it, nothing orders the two:
+	// the handshake's own bytes are on the socket already, so a count that stops
+	// growing says nothing about a writer that has not begun.
+	writing := under.armed()
+	go func() {
+		time.Sleep(startLate) // testwait:ok the stall hook that starts the writer late
+		n, err := c.Write(make([]byte, 8<<20))
+		writer <- wres{n, err}
+	}()
+	testwait.Closed(t, writing, "the writer to get to the socket")
+	// With the layer's lock held, it is blocked when what it got through stops growing.
 	last := int64(-1)
 	testwait.For(t, "the writer to block on the peer that does not read", func() bool {
 		n := under.n.Load()
-		stuck := n > 0 && n == last
+		stuck := n == last
 		last = n
 		return stuck
 	})
 	cw := make(chan error, 1)
 	go func() { cw <- c.CloseWrite() }()
 	testwait.Closed(t, g.entered, "CloseWrite to get to the TLS layer")
+	time.Sleep(interruptLate) // testwait:ok the stall hook that delays the Interrupt
 	start := time.Now()
 	c.Interrupt()
 	err, _ := testwait.Recv(t, cw, "CloseWrite to end")
