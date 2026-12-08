@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -79,10 +80,12 @@ func entries(t *testing.T, dir string) []string {
 // The script leaves no temp directory behind, also when it ends by
 // exec'ing warren node install, which skips its EXIT trap.
 func TestInstallCleansUp(t *testing.T) {
-	for name, args := range map[string][]string{"no arguments": nil, "warren node install": {"--node", "laptop"}} {
+	for name, args := range map[string][]string{"no arguments": nil, "with arguments": {"--node", "laptop"}} {
 		t.Run(name, func(t *testing.T) {
 			tmp, ran := install(t, args...)
-			if want := strings.TrimSpace("node install " + strings.Join(args, " ")); args != nil && ran != want {
+			// The command the script runs is read from the script; the
+			// command line's own test checks that it exists.
+			if want := strings.TrimSpace(scriptCommand(t) + " " + strings.Join(args, " ")); args != nil && ran != want {
 				t.Fatalf("warren ran with %q, want %q", ran, want)
 			}
 			if left := entries(t, tmp); len(left) != 0 {
@@ -90,4 +93,19 @@ func TestInstallCleansUp(t *testing.T) {
 			}
 		})
 	}
+}
+
+// scriptCommand is the words the script passes to warren before the user's
+// arguments, read from its exec line.
+func scriptCommand(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "site", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`exec "\$bin_dir/warren" (.*) "\$@"`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("install.sh has no exec line for warren")
+	}
+	return string(m[1])
 }

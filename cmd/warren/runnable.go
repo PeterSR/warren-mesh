@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -44,7 +45,7 @@ func resolveRunnable(c *client, arg, node string, v verb) (object.Runnable, stri
 	}
 	var found []resource
 	for _, r := range rs {
-		res, err := fetchObjects(c, r.Name, arg, node)
+		res, err := fetchObjects(context.Background(), c, r.Name, arg, node)
 		if err != nil {
 			return object.Runnable{}, "", err
 		}

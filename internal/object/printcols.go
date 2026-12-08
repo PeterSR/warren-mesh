@@ -91,29 +91,12 @@ func PrintOf(kind string) (KindPrint, bool) {
 }
 
 // KindWord is how a kind is written lower case on a command line and in
-// `-o name`: its singular, which ResolveKind takes back.
+// `-o name`: its singular, which the CLI's lookup takes back.
 func KindWord(kind string) string {
 	if p, ok := printing[kind]; ok {
 		return p.Singular
 	}
 	return strings.ToLower(kind)
-}
-
-// ResolveKind finds the kind a command line word names: the kind itself,
-// its plural, its singular or a short name, in any case.
-func ResolveKind(word string) (string, bool) {
-	w := strings.ToLower(word)
-	for kind, p := range printing {
-		if w == strings.ToLower(kind) || w == p.Plural || w == p.Singular {
-			return kind, true
-		}
-		for _, s := range p.Short {
-			if w == s {
-				return kind, true
-			}
-		}
-	}
-	return "", false
 }
 
 // Runnable says that a kind has something running behind it that an operator

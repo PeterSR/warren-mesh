@@ -23,10 +23,13 @@ func runDescribe(c *client, w io.Writer, word, name, node string) error {
 		return err
 	}
 	if r.isView() {
+		if node != "" {
+			return fmt.Errorf("%s is what this node sees: --node does not apply", r.Name)
+		}
 		return describeViewItem(c, w, r, name)
 	}
 	kind := r.Name
-	res, err := fetchObjects(c, kind, name, node)
+	res, err := fetchObjects(context.Background(), c, kind, name, node)
 	if err != nil {
 		return err
 	}
@@ -68,6 +71,15 @@ func runDescribe(c *client, w io.Writer, word, name, node string) error {
 		}
 	}
 	d.kv("Flags", strings.Join(flags, ","))
+	var meta struct {
+		Metadata struct {
+			Labels      map[string]string `json:"labels"`
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	_ = json.Unmarshal(o.Object, &meta)
+	d.kv("Labels", labelText(meta.Metadata.Labels))
+	d.kv("Annotations", labelText(userAnnotations(meta.Metadata.Annotations)))
 	p, _ := object.PrintOf(kind)
 	for _, col := range p.Columns {
 		d.kv(strings.ToUpper(col.Header[:1])+strings.ToLower(col.Header[1:]), columnValue(obj, col))
@@ -160,7 +172,7 @@ func describeRelated(c *client, d *doc, kind, name, node string) {
 			Metadata struct{ Name string }
 			Spec     map[string]any `json:"spec"`
 		}
-		if json.Unmarshal(o.Object, &x) != nil || x.Spec[field] != name {
+		if json.Unmarshal(o.Object, &x) != nil || !(x.Spec[field] == name || listHas(x.Spec["programs"], name, kind == object.KindProgram)) {
 			continue
 		}
 		rel = append(rel, x.Kind+"/"+x.Metadata.Name)
@@ -187,10 +199,20 @@ func describeViewItem(c *client, w io.Writer, r resource, name string) error {
 	if err := json.Unmarshal(raw[r.ListKey], &items); err != nil {
 		return err
 	}
+	if name == "" {
+		return fmt.Errorf("describe %s needs a name", r.Singular)
+	}
+	var found []map[string]any
 	for _, it := range items {
-		if it[r.NameKey] != name && it["key"] != name {
-			continue
+		if it[r.NameKey] == name || (r.KeyKey != "" && it[r.KeyKey] == name) {
+			found = append(found, it)
 		}
+	}
+	if len(found) > 1 {
+		return fmt.Errorf("%q names %d %ss: give the key", name, len(found), r.Singular)
+	}
+	if len(found) == 1 {
+		it := found[0]
 		keys := make([]string, 0, len(it))
 		for k := range it {
 			keys = append(keys, k)
@@ -228,4 +250,19 @@ func viewValue(v any) string {
 		return strings.Join(out, ",")
 	}
 	return fmt.Sprint(v)
+}
+
+// listHas reports whether a decoded list holds name, when asked to look (a
+// Secret or a StoreAccess names its programs in a list).
+func listHas(v any, name string, look bool) bool {
+	l, ok := v.([]any)
+	if !look || !ok {
+		return false
+	}
+	for _, e := range l {
+		if e == name {
+			return true
+		}
+	}
+	return false
 }

@@ -52,7 +52,7 @@ func TestBootstrapMatchesOpenAPI(t *testing.T) {
 	openapitest.CheckBodies(t, doc, map[string]openapitest.BodyCheck{
 		"POST /v1/bootstrap/probe": {New: func() any { return &Probe{} }, Lenient: true, Do: openapitest.Post(handler, http.MethodPost, ProbePath)},
 	})
-	run := Run{Target: "user@server", Command: []string{"warren", "install"}, StdinFile: "invite"}
+	run := Run{Target: "user@server", Command: []string{"warren", "node", "install"}, StdinFile: "invite"}
 	src := map[string]Source{"warren": {Data: []byte("program fixture")}, "invite": {Data: []byte("secret fixture")}}
 	for _, name := range []string{"warren", "invite"} {
 		digest, _ := fsutil.SHA256Reader(bytes.NewReader(src[name].Data))
@@ -138,7 +138,7 @@ func TestRunValidateRejectsControlArgs(t *testing.T) {
 	sum := strings.Repeat("a", 64)
 	run := func(arg string) error {
 		r := Run{Target: "user@host", Files: []File{{Path: "warren", SHA256: sum, Mode: 0700}},
-			Command: []string{"warren", "install", arg}}
+			Command: []string{"warren", "node", "install", arg}}
 		return r.Validate()
 	}
 	if err := run("--mesh=plain-ascii_1./x"); err != nil {

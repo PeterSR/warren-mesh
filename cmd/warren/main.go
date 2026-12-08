@@ -67,7 +67,8 @@ func usage(w io.Writer) {
   mesh endorse <node> <claim>  endorse a label or ServiceName claim
   mesh endorse <node> <claim> revoke
   apply -f <file> [--node n]   apply the objects in a YAML file ("-": stdin)
-  node add <binary> [--node n]      apply the template beside a binary (<binary>.warren.yaml,
+  node add <binary> [--node n]
+                               apply the template beside a binary (<binary>.warren.yaml,
                                without .exe); existing objects someone else wrote are
                                left alone, and this side's keep what the node changed
                                (docs/link-api.md)
@@ -368,6 +369,10 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(termErr(), "warren:", err)
 		os.Exit(2)
+	}
+	if cmd == "group help" {
+		fmt.Fprint(termOut(), groupUsage(args[0]))
+		return
 	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	rt, st := defaults()
@@ -683,8 +688,8 @@ func main() {
 			}
 			q.Set(logsOf.Field, name)
 		}
-		if logsOf.LogsRemote == "" {
-			die(errors.New("this has no logs"))
+		if (*node != "" && logsOf.LogsRemote == "") || (*node == "" && logsOf.LogsLocal == "") {
+			die(errors.New("this has no logs here"))
 		}
 		if *follow {
 			q.Set("follow", "true")
@@ -877,6 +882,9 @@ func main() {
 			die(err)
 		}
 		if res.isView() {
+			if *node != "" {
+				die(fmt.Errorf("%s is what this node sees: --node does not apply", res.Name))
+			}
 			if name != "" {
 				die(fmt.Errorf("get %s takes no name: describe %s <name> shows one", pos[0], pos[0]))
 			}
@@ -898,8 +906,10 @@ func main() {
 		if len(pos) != 2 {
 			die(fmt.Errorf("%s needs a kind and a name: warren %s <kind> <name>", cmd, cmd))
 		}
-		if err := checkTargetNode(cmd, *node); err != nil {
-			die(err)
+		if cmd == "edit" {
+			if err := checkTargetNode(cmd, *node); err != nil {
+				die(err)
+			}
 		}
 		if cmd == "describe" {
 			err = runDescribe(ctl, termOut(), pos[0], pos[1], *node)

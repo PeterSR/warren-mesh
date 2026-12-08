@@ -955,9 +955,6 @@ func TestEveryKindHasPrinting(t *testing.T) {
 				t.Errorf("%q names %s and %s", n, other, k)
 			}
 			seen[n] = k
-			if got, ok := ResolveKind(n); !ok || got != k {
-				t.Errorf("%q resolves to %q, want %s", n, got, k)
-			}
 		}
 		for _, c := range p.Columns {
 			if c.Header == "" || !strings.HasPrefix(c.Path, ".spec.") && !strings.HasPrefix(c.Path, ".body.") {

@@ -48,6 +48,7 @@ type resource struct {
 	Endpoint string
 	ListKey  string
 	NameKey  string
+	KeyKey   string // the key of an item's key, which also names it
 	View     string
 }
 
@@ -61,23 +62,25 @@ func (r resource) kindWord() string { return r.Singular }
 // views are the resources that are not kinds. Tests add their own.
 var viewResources = []resource{
 	{Name: "peers", Singular: "peer", Plural: "peers", Verbs: []verb{verbGet, verbDescribe},
-		Endpoint: "/v1/control/peers", ListKey: "peers", NameKey: "name", View: "peers"},
+		Endpoint: "/v1/control/peers", ListKey: "peers", NameKey: "name", KeyKey: "key", View: "peers"},
 	{Name: "members", Singular: "member", Plural: "members", Verbs: []verb{verbGet, verbDescribe},
-		Endpoint: "/v1/control/members", ListKey: "members", NameKey: "name", View: "members"},
+		Endpoint: "/v1/control/members", ListKey: "members", NameKey: "name", KeyKey: "key", View: "members"},
 }
 
-// extraKinds lets a test make a kind runnable or add one; nil in the command.
+// runnableOf is what runs, by kind; a test replaces it to add a runnable kind.
 var runnableOf = object.RunnableKinds
 
 // kindResource builds the resource of a registry kind.
 func kindResource(kind string) resource {
 	p, _ := object.PrintOf(kind)
-	r := resource{Name: kind, Singular: p.Singular, Plural: p.Plural, Short: p.Short, Verbs: []verb{verbGet, verbDescribe, verbDelete}}
+	r := resource{Name: kind, Singular: p.Singular, Plural: p.Plural, Short: p.Short, Verbs: []verb{verbGet, verbDescribe}}
 	if r.Singular == "" {
 		r.Singular = strings.ToLower(kind)
 	}
+	// A fact is its author's: it is neither applied, edited nor deleted by
+	// an operator (an Endorsement is revoked with mesh endorse).
 	if !object.IsFact(kind) {
-		r.Verbs = append(r.Verbs, verbApply)
+		r.Verbs = append(r.Verbs, verbDelete, verbApply)
 		if kind != object.KindSecret { // a Secret's values are never a manifest
 			r.Verbs = append(r.Verbs, verbEdit)
 		}
@@ -177,7 +180,7 @@ func resourceArgs(pos []string, v verb) (r resource, name string, err error) {
 }
 
 // fetchObjects lists the objects of a kind (and name) the node holds.
-func fetchObjects(c *client, kind, name, node string) (objectsResponse, error) {
+func fetchObjects(ctx context.Context, c *client, kind, name, node string) (objectsResponse, error) {
 	q := url.Values{"kind": {kind}}
 	if name != "" {
 		q.Set("name", name)
@@ -186,7 +189,7 @@ func fetchObjects(c *client, kind, name, node string) (objectsResponse, error) {
 		q.Set("node", node)
 	}
 	var res objectsResponse
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	if err := c.call(ctx, "GET", "/v1/control/objects?"+q.Encode(), nil, &res); err != nil { // output:ok read for a summary, shown by the caller
 		return res, explain(err)

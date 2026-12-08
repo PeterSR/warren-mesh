@@ -232,6 +232,23 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 			t.Errorf("%v: exit %d, %q, %d calls", args, code, stderr, n)
 		}
 	}
+	// get of a view takes the modes of the view, no name and no --node, all
+	// refused before any call.
+	for _, args := range [][]string{{"get", "peers", "-o", "manifest"}, {"get", "members", "agent"}, {"get", "peers", "--node", "agent"}, {"describe", "peer"}} {
+		_, stderr, code := run(args...)
+		mu.Lock()
+		n := len(calls)
+		mu.Unlock()
+		if code == 0 || n != 0 {
+			t.Errorf("%v: exit %d, %d calls, %q", args, code, n, stderr)
+		}
+	}
+	if _, stderr, _ := run("get", "members", "agent"); !strings.Contains(stderr, "takes no name") {
+		t.Errorf("get members agent: %q", stderr)
+	}
+	if out, _, code := run("get", "peers", "-o", "name"); code != 0 || !strings.Contains(out, "peer/") {
+		t.Errorf("get peers -o name: %q, exit %d", out, code)
+	}
 	// --output is -o, and --no-headers takes the headers off.
 	out, _, code := run("members", "--output", "text", "--no-headers")
 	if code != 0 || strings.Contains(out, "ACTIVE") || !strings.Contains(out, "laptop") {

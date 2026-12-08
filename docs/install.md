@@ -297,7 +297,7 @@ platform's own tool.
 
 ## Burrow
 
-`warren node burrow TARGET` (also `warren add-node`) takes `--preset`,
+`warren node burrow TARGET` takes `--preset`,
 `--artifacts`, `--trust-key` and `--sha256` as install does. It uses the only
 connected link that advertises
 bootstrap. With several, select one by name with `--via LINK`. To run

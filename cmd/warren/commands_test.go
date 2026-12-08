@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -46,7 +49,7 @@ func TestOldNamesAreGone(t *testing.T) {
 			t.Errorf("%s still runs as %q", old, cmd)
 		}
 	}
-	for _, bad := range [][]string{{"mesh"}, {"node", "frobnicate"}, {"mesh", "run"}, {"peers", "x"}} {
+	for _, bad := range [][]string{{"node", "frobnicate"}, {"mesh", "run"}, {"peers", "x"}} {
 		if cmd, _, err := resolveCommand(bad); err == nil && cmd != "" {
 			t.Errorf("%v resolves to %q", bad, cmd)
 		}
@@ -85,5 +88,58 @@ func TestCallersUseCommandsThatExist(t *testing.T) {
 		if err != nil || cmd != c.cmd || !slices.Equal(rest, []string{"--mesh", "m"}) {
 			t.Errorf("%s: %v resolves to %q %v (%v), want %q", c.who, c.args, cmd, rest, err, c.cmd)
 		}
+	}
+}
+
+// The install script and the smoke script run warren too: the words they use
+// must be commands.
+func TestScriptsUseCommandsThatExist(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "site", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`exec "\$bin_dir/warren" (.*) "\$@"`).FindSubmatch(script)
+	if m == nil {
+		t.Fatal("install.sh has no exec line for warren")
+	}
+	if cmd, _, err := resolveCommand(strings.Fields(string(m[1]))); err != nil || cmd != "install" {
+		t.Errorf("install.sh runs %q: %q %v", m[1], cmd, err)
+	}
+	smoke, err := os.ReadFile(filepath.Join("..", "..", "scripts", "smoke", "inside", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := regexp.MustCompile(`\("warren"((?:, "[^"]*")+)`).FindAllSubmatch(smoke, -1)
+	if len(calls) < 5 {
+		t.Fatalf("found %d warren calls in the smoke script", len(calls))
+	}
+	for _, c := range calls {
+		var args []string
+		for _, w := range regexp.MustCompile(`"([^"]*)"`).FindAllSubmatch(c[1], -1) {
+			args = append(args, string(w[1]))
+		}
+		if cmd, _, err := resolveCommand(args); err != nil || cmd == "" {
+			t.Errorf("the smoke script runs warren %v: %v", args, err)
+		}
+	}
+}
+
+// A group word alone shows that group's lines.
+func TestGroupHelp(t *testing.T) {
+	for _, g := range []string{"node", "mesh"} {
+		cmd, rest, err := resolveCommand([]string{g})
+		if err != nil || cmd != "group help" || !slices.Equal(rest, []string{g}) {
+			t.Errorf("%s: %q %v %v", g, cmd, rest, err)
+		}
+		if cmd, _, err = resolveCommand([]string{g, "-h"}); err != nil || cmd != "group help" {
+			t.Errorf("%s -h: %q %v", g, cmd, err)
+		}
+	}
+	u := groupUsage("node")
+	if !strings.Contains(u, "node install") || !strings.Contains(u, "node uninstall") || strings.Contains(u, "mesh init") {
+		t.Errorf("node usage: %s", u)
+	}
+	if u := groupUsage("mesh"); !strings.Contains(u, "mesh init") || strings.Contains(u, "node install") {
+		t.Errorf("mesh usage: %s", u)
 	}
 }

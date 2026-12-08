@@ -3,7 +3,15 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"os/signal"
+	"strconv"
+	"syscall"
+
 	"bytes"
+	"github.com/warren-mesh/warren-mesh/internal/daemon"
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 	"io"
 	"net"
 	"net/http"
@@ -130,16 +138,24 @@ func TestDescribe(t *testing.T) {
 	}
 }
 
-// The terminal and the editor are stood in for.
-func editEnv(t *testing.T, script string) string {
+// The terminal and the editor are stood in for. The editor is a shell
+// snippet that gets the file as $1.
+func editEnv(t *testing.T, snippet string) string {
 	t.Helper()
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
-	t.Setenv("WARREN_EDITOR", script)
+	t.Setenv("WARREN_EDITOR", "sh -c '"+strings.ReplaceAll(snippet, "'", `'\''`)+"' sh")
+	t.Setenv("WARREN_TEST_PID", fmt.Sprint(os.Getpid()))
 	old1, old2 := stdinIsTerminal, stdoutIsTerminal
 	stdinIsTerminal, stdoutIsTerminal = func() bool { return true }, func() bool { return true }
 	t.Cleanup(func() { stdinIsTerminal, stdoutIsTerminal = old1, old2 })
 	return tmp
+}
+
+// twoRounds is an editor that does first the first time and second when the
+// file opens with a refusal's comment.
+func twoRounds(first, second string) string {
+	return `if head -1 "$1" | grep -q '^# '; then ` + second + `; else ` + first + `; fi`
 }
 
 func assertNoTemp(t *testing.T, tmp string) {
@@ -147,6 +163,24 @@ func assertNoTemp(t *testing.T, tmp string) {
 	if ents, _ := os.ReadDir(tmp); len(ents) != 0 {
 		t.Errorf("the edit left files behind: %v", ents)
 	}
+}
+
+// keptText is the text the edit kept: one file in one directory.
+func keptText(t *testing.T, tmp string) string {
+	t.Helper()
+	ents, _ := os.ReadDir(tmp)
+	if len(ents) != 1 {
+		t.Fatalf("want one kept directory, found %v", ents)
+	}
+	files, _ := os.ReadDir(filepath.Join(tmp, ents[0].Name()))
+	if len(files) != 1 {
+		t.Fatalf("want one kept file, found %v", files)
+	}
+	b, err := os.ReadFile(filepath.Join(tmp, ents[0].Name(), files[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func TestEdit(t *testing.T) {
@@ -164,8 +198,9 @@ func TestEdit(t *testing.T) {
 		}
 		assertNoTemp(t, tmp)
 	})
-	t.Run("a change is applied", func(t *testing.T) {
-		tmp := editEnv(t, `sed -i 's#/bin/web#/bin/web2#'`)
+	t.Run("a change is applied and the file is private", func(t *testing.T) {
+		modes := filepath.Join(t.TempDir(), "modes")
+		tmp := editEnv(t, `ls -l "$1" | cut -c1-10 > `+modes+`; ls -ld "$(dirname "$1")" | cut -c1-10 >> `+modes+`; sed -i 's#/bin/web#/bin/web2#' "$1"`)
 		var out bytes.Buffer
 		if err := runEdit(c, &out, "program", "web", ""); err != nil {
 			t.Fatal(err)
@@ -173,15 +208,15 @@ func TestEdit(t *testing.T) {
 		if len(f.applied) != 1 || !strings.Contains(f.applied[0], "/bin/web2") || !strings.Contains(out.String(), "Program/web committed") {
 			t.Errorf("out %q, applied %v", out.String(), f.applied)
 		}
+		if got, _ := os.ReadFile(modes); string(got) != "-rw-------\ndrwx------\n" {
+			t.Errorf("the file and its directory are %q", got)
+		}
 		assertNoTemp(t, tmp)
 	})
 	t.Run("a refusal opens the editor again with the reason on top", func(t *testing.T) {
 		f.applied, f.refuse = nil, 1
 		seen := filepath.Join(t.TempDir(), "seen")
-		// The first run changes the text; the second must find the reason
-		// as the first lines, records them and fixes the path.
-		script := `if head -1 "$1" | grep -q '^# '; then head -3 "$1" > ` + seen + `; sed -i 's#/bin/bad#/bin/ok#' "$1"; else sed -i 's#/bin/web#/bin/bad#' "$1"; fi; true`
-		tmp := editEnv(t, "sh -c '"+strings.ReplaceAll(script, "'", `'\''`)+"' sh")
+		tmp := editEnv(t, twoRounds(`sed -i 's#/bin/web#/bin/bad#' "$1"`, `head -3 "$1" > `+seen+`; sed -i 's#/bin/bad#/bin/ok#' "$1"`))
 		var out bytes.Buffer
 		if err := runEdit(c, &out, "program", "web", ""); err != nil {
 			t.Fatal(err)
@@ -195,21 +230,20 @@ func TestEdit(t *testing.T) {
 		}
 		assertNoTemp(t, tmp)
 	})
-	t.Run("leaving a refused text alone cancels", func(t *testing.T) {
+	t.Run("leaving a refused text alone cancels and keeps it", func(t *testing.T) {
 		f.applied, f.refuse = nil, 1
-		tmp := editEnv(t, `sed -i 's#/bin/web#/bin/bad#'`)
-		// The second round leaves the file as it is.
-		script := `if head -1 "$1" | grep -q '^# '; then true; else sed -i 's#/bin/web#/bin/bad#' "$1"; fi`
-		t.Setenv("WARREN_EDITOR", "sh -c '"+strings.ReplaceAll(script, "'", `'\''`)+"' sh")
+		tmp := editEnv(t, twoRounds(`sed -i 's#/bin/web#/bin/bad#' "$1"`, "true"))
 		err := runEdit(c, io.Discard, "program", "web", "")
 		if err == nil || !strings.Contains(err.Error(), "not changed since the refusal") || len(f.applied) != 0 {
 			t.Errorf("err %v, applied %v", err, f.applied)
 		}
-		assertNoTemp(t, tmp)
+		if got := keptText(t, tmp); !strings.Contains(got, "/bin/bad") {
+			t.Errorf("kept %q", got)
+		}
 	})
-	t.Run("an object changed meanwhile is not overwritten", func(t *testing.T) {
+	t.Run("an object changed meanwhile is not overwritten and the text is kept", func(t *testing.T) {
 		f.applied = nil
-		tmp := editEnv(t, `sed -i 's#/bin/web#/bin/x#'`)
+		tmp := editEnv(t, `sed -i 's#/bin/web#/bin/x#' "$1"`)
 		// The object has another digest from its second listing on: the one
 		// after the editor closed.
 		f.mu.Lock()
@@ -219,22 +253,165 @@ func TestEdit(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "changed while it was open") || len(f.applied) != 0 {
 			t.Errorf("err %v, applied %v", err, f.applied)
 		}
-		assertNoTemp(t, tmp)
+		if got := keptText(t, tmp); !strings.Contains(got, "/bin/x") {
+			t.Errorf("kept %q", got)
+		}
 		f.mu.Lock()
 		f.stable = 0
 		f.mu.Unlock()
 	})
-	t.Run("refused kinds and no terminal", func(t *testing.T) {
+	t.Run("a failing editor keeps changed text and nothing else", func(t *testing.T) {
+		tmp := editEnv(t, `sed -i 's#/bin/web#/bin/y#' "$1"; exit 3`)
+		if err := runEdit(c, io.Discard, "program", "web", ""); err == nil || !strings.Contains(err.Error(), "editor failed") {
+			t.Errorf("err %v", err)
+		}
+		if got := keptText(t, tmp); !strings.Contains(got, "/bin/y") {
+			t.Errorf("kept %q", got)
+		}
+		tmp = editEnv(t, `exit 3`)
+		_ = runEdit(c, io.Discard, "program", "web", "")
+		assertNoTemp(t, tmp)
+	})
+	t.Run("a changed name or kind and two objects are refused", func(t *testing.T) {
+		for _, tc := range []struct{ first, want string }{
+			{`sed -i 's#name: web#name: other#' "$1"`, "a different object"},
+			{`sed -i 's#kind: Program#kind: Link#' "$1"`, "a different object"},
+			{`printf -- '---\nkind: Program\nmetadata: {name: z}\nspec: {path: /bin/z}\n' >> "$1"`, "holds 2 objects"},
+		} {
+			f.applied = nil
+			seen := filepath.Join(t.TempDir(), "seen")
+			editEnv(t, twoRounds(tc.first, `head -3 "$1" > `+seen))
+			if err := runEdit(c, io.Discard, "program", "web", ""); err == nil || len(f.applied) != 0 {
+				t.Errorf("%s: err %v, applied %v", tc.want, err, f.applied)
+			}
+			if got, _ := os.ReadFile(seen); !strings.Contains(string(got), tc.want) {
+				t.Errorf("the reason %q is not on top of %q", tc.want, got)
+			}
+		}
+	})
+	t.Run("what is refused is refused by its verbs", func(t *testing.T) {
 		editEnv(t, "true")
-		for _, w := range []string{"peers", "status", "secret", "endorsement"} {
-			if err := runEdit(c, io.Discard, w, "x", ""); err == nil {
-				t.Errorf("edit %s was allowed", w)
+		for _, w := range []string{"peers", "members", "status", "secret", "endorsement", "leave"} {
+			if err := runEdit(c, io.Discard, w, "x", ""); err == nil || !strings.Contains(err.Error(), "does not support edit") {
+				t.Errorf("edit %s: %v", w, err)
 			}
 		}
 		stdinIsTerminal = func() bool { return false }
 		if err := runEdit(c, io.Discard, "program", "web", ""); err == nil || !strings.Contains(err.Error(), "terminal") {
 			t.Errorf("no terminal: %v", err)
 		}
+	})
+}
+
+// The text must parse back to the stored object before the editor opens: a
+// character or a number the rendering loses is never signed as the user's.
+func TestEditRoundTripGuard(t *testing.T) {
+	c, f := newFakeNode(t)
+	for name, obj := range map[string]string{
+		"a non breaking space in a label": `{"apiVersion":"warren.dev/v1","kind":"Program","metadata":{"name":"web","labels":{"a":"x\u00a0y"}},"spec":{"path":"/bin/web"}}`,
+		"a zero width joiner in an arg":   `{"apiVersion":"warren.dev/v1","kind":"Program","metadata":{"name":"web"},"spec":{"path":"/bin/web","args":["a\u200db"]}}`,
+		"an integer above 2^53":           `{"apiVersion":"warren.dev/v1","kind":"Program","metadata":{"name":"web"},"spec":{"path":"/bin/web","count":9007199254740993}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.objects["Program"], f.applied = []string{obj}, nil
+			opened := filepath.Join(t.TempDir(), "opened")
+			tmp := editEnv(t, `touch `+opened)
+			var out bytes.Buffer
+			err := runEdit(c, &out, "program", "web", "")
+			_, wasOpened := os.Stat(opened)
+			// Either the text is exact and nothing changes, or edit refuses
+			// before the editor opens. Never a changed value applied.
+			switch {
+			case err != nil && strings.Contains(err.Error(), "round trip") && wasOpened != nil:
+			case err == nil && strings.Contains(out.String(), "unchanged"):
+			default:
+				t.Errorf("err %v, out %q, opened %v", err, out.String(), wasOpened == nil)
+			}
+			if len(f.applied) != 0 {
+				t.Errorf("applied %v", f.applied)
+			}
+			assertNoTemp(t, tmp)
+		})
+	}
+}
+
+// sameManifest tells a lost character or number from the same object.
+func TestSameManifest(t *testing.T) {
+	a := daemon.Manifest{Kind: "Program", Spec: json.RawMessage(`{"n":9007199254740993,"s":"a\u00a0b"}`)}
+	a.Metadata.Name = "x"
+	b := a
+	if !sameManifest(a, b) {
+		t.Error("the same manifest differs")
+	}
+	for _, spec := range []string{`{"n":9007199254740992,"s":"a\u00a0b"}`, `{"n":9007199254740993,"s":"ab"}`, `{"n":9007199254740993,"s":"a b"}`} {
+		b.Spec = json.RawMessage(spec)
+		if sameManifest(a, b) {
+			t.Errorf("%s was taken for the same", spec)
+		}
+	}
+	b = a
+	b.Metadata.Labels = map[string]string{"a": "b"}
+	if sameManifest(a, b) {
+		t.Error("a label was lost")
+	}
+}
+
+// SIGINT is for the editor: it gets the default disposition, warren survives
+// the signal and has it back to default afterwards. SIGTERM ends the edit and
+// keeps the text the user changed.
+func TestEditSignals(t *testing.T) {
+	c, f := newFakeNode(t)
+	f.objects["Program"] = []string{program("web")}
+
+	t.Run("SIGINT reaches the editor", func(t *testing.T) {
+		if _, err := os.Stat("/proc/self/status"); err != nil {
+			t.Skip("needs /proc")
+		}
+		ign := filepath.Join(t.TempDir(), "ign")
+		editEnv(t, `grep '^SigIgn' /proc/self/status | cut -f2 > `+ign+`; kill -INT $WARREN_TEST_PID; sleep 0.2`)
+		var out bytes.Buffer
+		if err := runEdit(c, &out, "program", "web", ""); err != nil {
+			t.Fatalf("a SIGINT while the editor ran ended the edit: %v", err)
+		}
+		raw, _ := os.ReadFile(ign)
+		mask, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 16, 64)
+		if err != nil || mask&(1<<(syscall.SIGINT-1)) != 0 {
+			t.Errorf("the editor started with SIGINT ignored: %q", raw)
+		}
+		if signal.Ignored(os.Interrupt) {
+			t.Error("SIGINT is ignored after the editor")
+		}
+	})
+	t.Run("SIGTERM ends the edit and keeps the changed text", func(t *testing.T) {
+		started := filepath.Join(t.TempDir(), "started")
+		tmp := editEnv(t, `sed -i 's#/bin/web#/bin/z#' "$1"; touch `+started+`; sleep 30`)
+		done := make(chan error, 1)
+		go func() { done <- runEdit(c, io.Discard, "program", "web", "") }()
+		testwait.For(t, "the editor started", func() bool { _, err := os.Stat(started); return err == nil })
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		err, _ := testwait.Recv(t, done, "the edit to end")
+		if err == nil || !strings.Contains(err.Error(), "interrupted") {
+			t.Errorf("err %v", err)
+		}
+		if got := keptText(t, tmp); !strings.Contains(got, "/bin/z") {
+			t.Errorf("kept %q", got)
+		}
+	})
+	t.Run("SIGTERM with nothing changed removes everything", func(t *testing.T) {
+		started := filepath.Join(t.TempDir(), "started")
+		tmp := editEnv(t, `touch `+started+`; sleep 30`)
+		done := make(chan error, 1)
+		go func() { done <- runEdit(c, io.Discard, "program", "web", "") }()
+		testwait.For(t, "the editor started", func() bool { _, err := os.Stat(started); return err == nil })
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err, _ := testwait.Recv(t, done, "the edit to end"); err == nil {
+			t.Error("the edit was not interrupted")
+		}
+		assertNoTemp(t, tmp)
 	})
 }
 
@@ -371,6 +548,19 @@ func TestAPIResources(t *testing.T) {
 			t.Errorf("api-resources lacks %q:\n%s", want, out.String())
 		}
 	}
+	// What an operator cannot do is not offered: a Secret's values are never a
+	// manifest, and a fact is its author's.
+	for word, no := range map[string][]verb{"secrets": {verbEdit}, "statuses": {verbApply, verbEdit, verbDelete}, "endorsements": {verbApply, verbEdit, verbDelete}, "leaves": {verbApply, verbEdit, verbDelete}} {
+		r, err := lookup(word)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range no {
+			if r.supports(v) {
+				t.Errorf("%s supports %s", word, v)
+			}
+		}
+	}
 	// Every kind has a resource, and no word names two resources.
 	seen := map[string]string{}
 	for _, r := range resources() {
@@ -407,5 +597,58 @@ func TestRunnableEndpointsAreInTheControlAPI(t *testing.T) {
 				t.Errorf("%s declares %s, which the control API does not have", kind, p)
 			}
 		}
+	}
+}
+
+// describe of a view item finds it by its name or key, only when one item
+// matches, refuses an empty name, and cleans what peers report.
+func TestDescribeViewItems(t *testing.T) {
+	c, f := newFakeNode(t)
+	f.extra = map[string]string{"/v1/control/peers": `{"peers":[
+		{"name":"evil\u202e\u001b[31m","key":"ed25519:k1","active":true,"up":true,"labels":{"a\u001b":"b\u202e"}},
+		{"name":"twin","key":"ed25519:k2"},{"name":"twin","key":"ed25519:k3"},{"key":"ed25519:k4"}]}`}
+	var out bytes.Buffer
+	if err := runDescribe(c, &out, "peer", "ed25519:k1", ""); err != nil {
+		t.Fatalf("by key: %v", err)
+	}
+	for _, bad := range []string{"\x1b", "\u202e"} {
+		if strings.Contains(out.String(), bad) {
+			t.Errorf("describe wrote %q: %q", bad, out.String())
+		}
+	}
+	if err := runDescribe(c, io.Discard, "peer", "evil\u202e\u001b[31m", ""); err != nil {
+		t.Errorf("by name: %v", err)
+	}
+	if err := runDescribe(c, io.Discard, "peer", "twin", ""); err == nil || !strings.Contains(err.Error(), "names 2") {
+		t.Errorf("a name two items share: %v", err)
+	}
+	if err := runDescribe(c, io.Discard, "peer", "ed25519:k3", ""); err != nil {
+		t.Errorf("the key of one of them: %v", err)
+	}
+	if err := runDescribe(c, io.Discard, "peer", "", ""); err == nil || !strings.Contains(err.Error(), "needs a name") {
+		t.Errorf("an empty name: %v", err)
+	}
+	if err := runDescribe(c, io.Discard, "peer", "x", "agent"); err == nil || !strings.Contains(err.Error(), "--node") {
+		t.Errorf("--node on a view: %v", err)
+	}
+}
+
+// What an object's own text holds is cleaned in every section describe writes.
+func TestDescribeCleansObjectText(t *testing.T) {
+	c, f := newFakeNode(t)
+	f.objects["Program"] = []string{`{"apiVersion":"warren.dev/v1","kind":"Program","metadata":{"name":"web","labels":{"k":"v\u202e"}},"spec":{"path":"/bin/\u001b[31mweb\u202e"}}`,
+		`{"apiVersion":"warren.dev/v1","kind":"Program","metadata":{"name":"b"},"spec":{}}`}
+	f.objects["Service"] = []string{`{"apiVersion":"warren.dev/v1","kind":"Service","metadata":{"name":"s\u001b[1m\u202e"},"spec":{"program":"web"}}`}
+	var out bytes.Buffer
+	if err := runDescribe(c, &out, "program", "web", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"\x1b", "\u202e"} {
+		if strings.Contains(out.String(), bad) {
+			t.Errorf("describe wrote %q: %q", bad, out.String())
+		}
+	}
+	if !strings.Contains(out.String(), "RELATED") {
+		t.Errorf("no related section: %q", out.String())
 	}
 }

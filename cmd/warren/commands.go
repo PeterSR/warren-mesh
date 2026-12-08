@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 )
@@ -87,6 +88,9 @@ func resolveCommand(args []string) (cmd string, rest []string, err error) {
 	if len(words) == 0 {
 		return "", args, nil
 	}
+	if groups[words[0]] && len(words) == 1 {
+		return "group help", []string{words[0]}, nil
+	}
 	if groups[words[0]] && len(words) > 1 {
 		return "", nil, fmt.Errorf("unknown command %q (see warren help)", words[0]+" "+words[1])
 	}
@@ -95,3 +99,25 @@ func resolveCommand(args []string) (cmd string, rest []string, err error) {
 
 // groups are the first words that only name a group of commands.
 var groups = map[string]bool{"mesh": true, "node": true, "secret": true, "preset": true, "artifact": true}
+
+// groupUsage is the lines of the usage that belong to a group word: its
+// commands and their continuation lines.
+func groupUsage(group string) string {
+	var b bytes.Buffer
+	usage(&b)
+	var out []string
+	in := false
+	for _, l := range strings.Split(b.String(), "\n") {
+		switch {
+		case strings.HasPrefix(l, "  "+group+" "):
+			in = true
+		case strings.HasPrefix(l, "   ") && in:
+		default:
+			in = false
+		}
+		if in {
+			out = append(out, l)
+		}
+	}
+	return "usage: warren " + group + " <command> [flags]\n\n" + strings.Join(out, "\n") + "\n"
+}

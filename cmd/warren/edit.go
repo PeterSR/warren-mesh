@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,10 +12,14 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/warren-mesh/warren-mesh/internal/daemon"
+	"github.com/warren-mesh/warren-mesh/internal/termsafe"
 )
 
 // stdinIsTerminal reports whether standard input is a terminal. A variable
@@ -46,10 +51,26 @@ type refusal struct{ error }
 // runEdit is `warren edit <kind> <name>`: the object as `get -o manifest`
 // shows it opens in an editor, and what is saved is applied. An unchanged
 // file is no change. A refusal opens the editor again on the same text with
-// the reason as a comment at the top. The file is private, in a directory
-// of its own, and removed on every way out; SIGTERM and SIGHUP end the
-// editor and the edit.
-func runEdit(c *client, w io.Writer, word, name, node string) error {
+// the reason as a comment at the top.
+//
+// The file is private (0600 in a directory of its own) and removed on every
+// way out, except that text the user changed is never thrown away: when the
+// edit ends without applying it (a failure, a changed object, a signal) the
+// file is kept and its path is told. SIGTERM and SIGHUP end the editor and
+// the edit; SIGINT is for the editor while it runs.
+//
+// Before the editor opens, the text must parse back to exactly the stored
+// manifest: a rendering that loses a character or a number would otherwise
+// be signed as the user's own.
+//
+// The control API takes no precondition on a version for a change to this
+// node (warren/base is made by the daemon when it commits), so the check is
+// the client's: the object's digest is read again just before the apply and
+// must be what was opened. A change that lands between that read and the
+// daemon's commit is overwritten with no trace: the window is one control
+// round trip and the apply's own work. A change to another node (--node) is
+// made as a signed request with a base, and the node answers stale-base.
+func runEdit(c *client, w io.Writer, word, name, node string) (err error) {
 	r, err := resourceFor(word, verbEdit)
 	if err != nil {
 		return err
@@ -58,7 +79,9 @@ func runEdit(c *client, w io.Writer, word, name, node string) error {
 	if !stdinIsTerminal() || !stdoutIsTerminal() {
 		return errors.New("edit needs a terminal: use get -o manifest, change the file and apply -f")
 	}
-	res, err := fetchObjects(c, kind, name, node)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	res, err := fetchObjects(ctx, c, kind, name, node)
 	if err != nil {
 		return err
 	}
@@ -77,14 +100,24 @@ func runEdit(c *client, w io.Writer, word, name, node string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
-	defer stop()
-	// Ctrl-C belongs to the editor: it is the terminal's foreground
-	// process, and many editors take it as a key.
-	signal.Ignore(os.Interrupt)
-	defer signal.Reset(os.Interrupt)
 	path := filepath.Join(dir, strings.ToLower(kind)+"-"+name+".yaml")
+	defer func() {
+		if err != nil {
+			if b, rerr := os.ReadFile(path); rerr == nil {
+				if t := stripComments(b); len(bytes.TrimSpace(t)) > 0 && !bytes.Equal(t, text) {
+					fmt.Fprintf(termErr(), "your text is kept in %s\n", path)
+					return
+				}
+			}
+		}
+		os.RemoveAll(dir)
+	}()
+	if err := os.WriteFile(path, text, 0o600); err != nil {
+		return err
+	}
+	if err := roundTrips(path, first.Object); err != nil {
+		return err
+	}
 	current, note := text, ""
 	for {
 		body := current
@@ -113,7 +146,7 @@ func runEdit(c *client, w io.Writer, word, name, node string) error {
 			return errors.New("not changed since the refusal: nothing applied")
 		}
 		current = saved
-		err = applyEdited(ctx, c, w, kind, name, node, first.Digest, saved)
+		err = applyEdited(ctx, c, w, kind, name, node, first.Digest, path)
 		var ref refusal
 		if !errors.As(err, &ref) {
 			return err
@@ -123,7 +156,10 @@ func runEdit(c *client, w io.Writer, word, name, node string) error {
 }
 
 // runEditor opens path in the editor and waits. A shell takes the command so
-// that $EDITOR may carry arguments, as for git and kubectl.
+// that $EDITOR may carry arguments, as for git and kubectl. SIGINT is caught
+// and dropped here, only while the editor runs: a caught signal is back to
+// its default in the child, so the editor gets Ctrl-C as it would from a
+// shell, and warren does not die with it.
 func runEditor(ctx context.Context, path string) error {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -132,6 +168,9 @@ func runEditor(ctx context.Context, path string) error {
 		cmd = exec.CommandContext(ctx, "sh", "-c", editor()+` "$@"`, "sh", path)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr // termsafe:ok the editor owns the terminal
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	defer signal.Stop(sig)
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		return errors.New("interrupted: nothing applied")
@@ -155,32 +194,76 @@ func stripComments(b []byte) []byte {
 	return b
 }
 
-// commentOf makes a refusal into comment lines for the top of the file.
+// commentOf makes a refusal into comment lines for the top of the file. The
+// reason can come from another node: each line is cleaned.
 func commentOf(reason string) string {
 	var b strings.Builder
 	b.WriteString("# The change was refused. Fix it below, or leave the text as it is to cancel.\n")
 	for _, l := range strings.Split(strings.TrimSpace(reason), "\n") {
-		b.WriteString("# " + l + "\n")
+		b.WriteString("# " + termsafe.Line(l) + "\n")
 	}
 	return b.String()
 }
 
-// applyEdited applies the saved text as apply -f does, to the object it was
-// opened for, unless that object changed in the meantime.
-func applyEdited(ctx context.Context, c *client, w io.Writer, kind, name, node, digest string, saved []byte) error {
-	f, err := os.CreateTemp("", "warren-edit-*.yaml")
+// roundTrips checks that the file parses back, as apply reads it, to exactly
+// the stored manifest.
+func roundTrips(path string, stored json.RawMessage) error {
+	m, err := manifestOf(stored)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
-	if _, err := f.Write(saved); err != nil {
-		f.Close()
+	raw, err := json.Marshal(m)
+	if err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
+	var want daemon.Manifest
+	if err := json.Unmarshal(raw, &want); err != nil {
 		return err
 	}
-	objs, err := readManifests(f.Name(), "")
+	objs, err := readManifests(path, "")
+	if err != nil || len(objs) != 1 || !sameManifest(want, objs[0]) {
+		return errors.New("this object does not survive a YAML round trip, so it is not opened: use get -o json and apply -f")
+	}
+	return nil
+}
+
+// sameManifest compares what apply would send: kind, name, labels,
+// annotations and spec (numbers kept exact).
+func sameManifest(a, b daemon.Manifest) bool {
+	return a.Kind == b.Kind && a.Metadata.Name == b.Metadata.Name &&
+		sameStrings(a.Metadata.Labels, b.Metadata.Labels) && sameStrings(a.Metadata.Annotations, b.Metadata.Annotations) &&
+		sameJSON(a.Spec, b.Spec)
+}
+
+func sameStrings(a, b map[string]string) bool {
+	return len(a) == len(b) && (len(a) == 0 || reflect.DeepEqual(a, b))
+}
+
+func sameJSON(a, b json.RawMessage) bool {
+	norm := func(r json.RawMessage) (any, bool) {
+		if len(bytes.TrimSpace(r)) == 0 {
+			return map[string]any{}, true
+		}
+		d := json.NewDecoder(bytes.NewReader(r))
+		d.UseNumber()
+		var v any
+		if d.Decode(&v) != nil {
+			return nil, false
+		}
+		if v == nil {
+			v = map[string]any{}
+		}
+		return v, true
+	}
+	x, ok1 := norm(a)
+	y, ok2 := norm(b)
+	return ok1 && ok2 && reflect.DeepEqual(x, y)
+}
+
+// applyEdited applies the saved file as apply -f does, to the object it was
+// opened for, unless that object changed in the meantime.
+func applyEdited(ctx context.Context, c *client, w io.Writer, kind, name, node, digest, path string) error {
+	objs, err := readManifests(path, "")
 	if err != nil {
 		return refusal{err}
 	}
@@ -190,10 +273,7 @@ func applyEdited(ctx context.Context, c *client, w io.Writer, kind, name, node, 
 	if o := objs[0]; o.Kind != kind || o.Metadata.Name != name {
 		return refusal{fmt.Errorf("the file holds %s/%s, but %s/%s is being edited: a changed kind or name is a different object (use apply)", o.Kind, o.Metadata.Name, kind, name)}
 	}
-	// The control API takes no precondition on a version, so the check is
-	// the client's: the object must be what it was when it was read. The
-	// window left is the time between this look and the change.
-	now, err := fetchObjects(c, kind, name, node)
+	now, err := fetchObjects(ctx, c, kind, name, node)
 	if err != nil {
 		return err
 	}
@@ -206,6 +286,9 @@ func applyEdited(ctx context.Context, c *client, w io.Writer, kind, name, node, 
 	defer cancel()
 	if err := c.call(cctx, "POST", "/v1/control/apply", map[string]any{"node": node, "objects": objs}, &res); err != nil { // output:ok the change is shown by the edit as apply shows it
 		var dial *net.OpError
+		if ctx.Err() != nil {
+			return errors.New("interrupted")
+		}
 		if errors.As(err, &dial) {
 			return explain(err)
 		}

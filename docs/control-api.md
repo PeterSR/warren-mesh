@@ -140,6 +140,35 @@ needs its link plugin before it can join) and are committed right after
 | `POST /v1/control/secrets` | `warren secret create <name> ...` | create or change one of this node's Secrets ([secrets.md](secrets.md)) |
 | `POST /v1/control/secrets/reveal` | `warren secret reveal <name> [value] [--from n]` | decrypt a Secret this node created or was sealed |
 
+### Commands that read and edit objects
+
+Verbs take a resource, by name, singular, plural or short name, and then a
+name (or `kind/name` in one word). `warren api-resources` lists every
+resource, its short names, whether it is a kind or a view, and the verbs it
+takes; a verb a resource does not take is refused ("members does not support
+edit").
+
+- `get <kind> [name]` lists objects. `peers` and `members` are views of what
+  this node sees, not objects: they take `get` and `describe` only.
+- `describe <kind> <name>` summarises one object: its signer, the kind's
+  columns (wide ones too), a Program's state, the objects that name it, and
+  the rest of its spec. `describe peer <name>` shows every field reported
+  for a peer or member, found by name or key.
+- `edit <kind> <name>` opens the object's manifest (what `get -o manifest`
+  prints) in `$WARREN_EDITOR`, `$VISUAL` or `$EDITOR` (else `vi`) and applies
+  what is saved. It needs a terminal. An unchanged file changes nothing. A
+  refused change opens the editor again with the reason as a comment at the
+  top. The text must parse back to exactly the stored object before the
+  editor opens, or edit refuses. The control API takes no version
+  precondition for a change to this node, so edit reads the object's digest
+  again just before the apply and refuses if it changed; a change that lands
+  between that read and the node's commit is overwritten. When the edit ends
+  without applying text the user changed, the private file is kept and its
+  path printed.
+- `logs`, `stop` and `start` act on the resources marked runnable (only
+  Program). A bare name is looked for in every runnable kind: one match acts,
+  several are refused with their `kind/name`, and `kind/name` picks one.
+
 ### Output of the `warren` command
 
 The JSON in this document is what the API answers. The `warren` command shows
