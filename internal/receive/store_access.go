@@ -22,15 +22,19 @@ type storeAccess struct {
 	Read, Write     []string
 	Apply, Children bool
 	Keys            bool
+	Secrets         bool
 }
 
 // StoreMode is what a store call does. A node that is leaving still serves
-// reads from its own view; every write is refused.
+// reads from its own view; every write is refused, and so is a read of
+// Secret values.
 type StoreMode int
 
 const (
 	StoreRead StoreMode = iota
 	StoreWrite
+	// StoreSecretRead is a read that returns Secret values.
+	StoreSecretRead
 )
 
 // ErrNoKey is a derivation asked of an engine whose key cannot derive.

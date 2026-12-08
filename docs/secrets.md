@@ -117,6 +117,16 @@ example because it was encrypted under another name). An undecryptable
 version delivers nothing, as if the entry had failed a condition, and
 affects that entry only: every other program keeps running.
 
+## Secrets a program makes
+
+A program whose StoreAccess role has `secrets: true` can create, read and
+delete Secrets of its own through its [store socket](store-api.md#secrets-of-its-own),
+for random key material it made itself. They are named `x-<program>-<name>`,
+sealed to this node alone, annotated `warren/by: local:<program>` and listed
+for that program only. An operator can reveal or delete one like any other
+Secret. They lapse when the node leaves, and Warren deletes
+them when the program is gone.
+
 ## Who gets it
 
 The **creator** keeps the recipients equal to the active members its `nodes`

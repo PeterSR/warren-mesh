@@ -500,6 +500,7 @@ type storeAccessSpec struct {
 	Apply    bool     `json:"apply,omitempty"`
 	Children bool     `json:"children,omitempty"`
 	Keys     bool     `json:"keys,omitempty"`
+	Secrets  bool     `json:"secrets,omitempty"`
 }
 
 func checkStoreAccess(o *Object, s *storeAccessSpec) error {

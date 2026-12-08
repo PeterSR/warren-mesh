@@ -24,7 +24,7 @@ func keysFixture(t *testing.T, d *Daemon, name string, keys bool) (receive.Store
 	apply(t, d,
 		man(object.KindExternalProgram, name, map[string]any{}),
 		man(object.KindStoreAccess, name, map[string]any{"program": name, "read": []string{"Status"},
-			"write": []string{"Status"}, "apply": true, "children": true, "keys": keys}))
+			"write": []string{"Status"}, "apply": true, "children": true, "keys": keys, "secrets": true}))
 	v, err := d.committed(object.KindStoreAccess, name)
 	if err != nil {
 		t.Fatal(err)
@@ -124,14 +124,18 @@ func TestStoreSelfAndDerive(t *testing.T) {
 }
 
 // storeWrites are the write paths of a store socket, each of which must be
-// refused on its own terms. WG-3's secret create and delete (the fourth path
-// of the design's 4.1) must join this table when they land.
+// refused on its own terms: publish, Children, apply, the artifact upload and
+// WG-3's secret create and delete. The read of Secret values is refused with
+// them, so it is in the table too.
 var storeWrites = []struct{ name, method, path, body string }{
 	{"publish", "PUT", "/v1/store/objects", `{"apiVersion":"warren/v1","kind":"Status","metadata":{"name":"x.link.ready"},"body":{"state":"ok"}}`},
 	{"children put", "PUT", "/v1/store/children/mine", `{"spec":{}}`},
 	{"children delete", "DELETE", "/v1/store/children/mine", ``},
 	{"apply", "POST", "/v1/store/apply", `{"distribution":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}`},
 	{"artifact upload", "PUT", absentArtifact, `bytes`},
+	{"secret put", "PUT", "/v1/store/secrets/key", `{"values":{"k":"AAEC"}}`},
+	{"secret delete", "DELETE", "/v1/store/secrets/key", ``},
+	{"secret get", "GET", "/v1/store/secrets/key", ``},
 }
 
 // reads are the read requests, with the status each answers while leaving.

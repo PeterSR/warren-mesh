@@ -228,7 +228,7 @@ func TestSpecValidation(t *testing.T) {
 		{"child service named warren", KindChild, "c", m{"services": []m{{"name": "warren"}}}, false},
 		{"admission bad timeout", KindAdmission, "a", m{"program": "p", "timeout": "x"}, false},
 		{"supervisor", KindSupervisor, "s", m{"program": "p"}, true},
-		{"storeaccess", KindStoreAccess, "s", m{"program": "p", "read": l{"Program"}, "write": l{"Status"}, "apply": true, "children": true, "keys": true}, true},
+		{"storeaccess", KindStoreAccess, "s", m{"program": "p", "read": l{"Program"}, "write": l{"Status"}, "apply": true, "children": true, "keys": true, "secrets": true}, true},
 		{"storeaccess write program", KindStoreAccess, "s", m{"program": "p", "write": l{"Program"}}, false},
 		{"storeaccess read unknown", KindStoreAccess, "s", m{"program": "p", "read": l{"Nope"}}, false},
 		{"nodepolicy empty", KindNodePolicy, "node", m{"accept": l{}}, true},

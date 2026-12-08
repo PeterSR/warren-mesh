@@ -27,6 +27,9 @@ func (d *Daemon) registerStatusOwners() {
 // sweepStatus retires this node's Statuses that no owner wants, and forgets
 // that they were published, so one that is wanted again is published again.
 func (d *Daemon) sweepStatus() {
+	// The Secrets Programs made go in the same pass: they follow the same
+	// set of Programs.
+	defer d.sweepLocalSecrets()
 	retired, err := d.node.Engine().SweepStatus()
 	if err != nil {
 		d.log.Debug("retire status", "err", err)

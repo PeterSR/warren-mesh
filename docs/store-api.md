@@ -17,6 +17,7 @@ spec:
   write: [Status]
   children: true
   keys: true
+  secrets: true
 ```
 
 ## Read and watch
@@ -70,13 +71,48 @@ the node key or anything it can be recovered from, and never logs a derived
 key. A role without `keys: true` is `403 refused`; `503 not-available` means
 no node key is loaded. The Go client has `Self` and `DeriveKey`.
 
+## Secrets of its own
+
+A role with `secrets: true` may keep random key material that Warren stores
+with its durability (journal, fsync, snapshots) instead of a plain file.
+
+- `PUT /v1/store/secrets/<name>` takes `{"values":{"<value>":"<base64url>"}}`:
+  value names as in [secrets.md](secrets.md), at most 16 values and 64 KiB of
+  raw bytes in all (more, or a Secret that would not fit the 256 KiB object
+  limit, is `400 bad-request`). Warren creates or replaces the Secret
+  `x-<program>-<name>`, which must be a DNS label of at most 63 bytes (else
+  `400 bad-request`), under a new epoch, and answers `{"name","epoch"}`. It has
+  scope this node, `nodes` this node alone, `programs` the program behind the
+  socket, and the annotation `warren/by: local:<program>`.
+- `GET /v1/store/secrets/<name>` answers `{"epoch","values"}`, for a Secret
+  of the program's own only; any other is `404 no-target`.
+- `DELETE /v1/store/secrets/<name>` tombstones it.
+
+A Secret of that name without the annotation (an operator can make the
+name, and `x-a-b-c` is both program `a` with `b-c` and program `a-b` with
+`c`) is `403 refused` on `PUT` and `DELETE` and nothing changes. A role without
+`secrets: true` is `403 refused`.
+
+The Secret syncs like any other, as ciphertext only: it is a mesh-wide
+object on every member and counts against this node's per-signer quota (2000
+live versions and 8 MiB), and every `PUT` makes a version. It is sealed to this
+node's key, so a node that is given a new key cannot open it, and a database
+rollback or a snapshot restore brings back the older epoch. Warren
+tombstones the Secrets of a Program that is gone (no Program or
+ExternalProgram of that name, committed or staged). The Secret is left out of
+this node's Leave inventory, so it lapses when the node leaves. While the node
+is leaving, `PUT`, `DELETE` and `GET` are all refused. The Go client has
+`PutSecret`, `GetSecret` and `DeleteSecret`.
+
 ## While the node is leaving
 
 From the moment the node has begun to leave (its departure is set) until
 Warren wipes the mesh and stops its programs, every read keeps answering
 from the node's own view: `objects`, `watch`, `self` (with `state:
 "leaving"`), `keys/derive` and `GET /v1/store/artifacts/...`. Every write
-is `403 refused`: Status and Child writes, `apply` and the artifact upload.
+is `403 refused`: Status and Child writes, `apply`, the artifact upload and
+the Secret `PUT` and `DELETE`. So is the Secret `GET`: Secret values are not
+served while leaving.
 A link plugin that restarts in that window can rebuild its peers and routes,
 so the Leave gets out. After a restored backup taken after the Leave (the
 node's key has left and there is no departure) everything is `403 refused`.

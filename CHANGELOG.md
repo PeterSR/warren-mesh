@@ -31,6 +31,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Every Program gets a persistent state directory, `WARREN_PROGRAM_STATE_DIR` (`<state>/programs/<program>`, mode 0700), made by Warren before the Program can start and checked on every full pass; a Program's own `env` cannot set it. It is removed only when this node commits a delete of the Program and every instance that ran with it has ended, never by a database rollback or a dropped stage, and it goes with the rest of the mesh's state on `warren leave` and `warren uninstall`. A supervisor that does not set the variable leaves the program without it ([service API](docs/service-api.md#the-state-directory)). `sdk/supervisor` gains `ProgramStateDir`.
 
+- A StoreAccess role with `secrets: true` may create, read and delete Secrets of its own through `store.sock` (`PUT`, `GET` and `DELETE /v1/store/secrets/<name>`): up to 16 values and 64 KiB, sealed to this node only, named `x-<program>-<name>` and annotated `warren/by: local:<program>`. Warren tombstones them when the Program is gone, and leaves them out of this node's Leave inventory. `sdk/store` gains `PutSecret`, `GetSecret` and `DeleteSecret`. An older Warren refuses the new `secrets` field ([store API](docs/store-api.md#secrets-of-its-own)).
+
 ### Changed
 
 - A node that has begun to leave keeps answering reads on `store.sock` (view, watch, `self`, derive, artifact download) to its programs until the wipe, and refuses every write. Before, every call was refused from that moment, so a link plugin that restarted during a leave could not rebuild its routes and the Leave stayed stranded ([store API](docs/store-api.md#while-the-node-is-leaving)).

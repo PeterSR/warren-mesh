@@ -149,9 +149,20 @@ func (e *Engine) PrepareLeave() (LeaveExchange, error) {
 		}
 		var digests []string
 		for _, row := range rows {
-			if inventoryKind(row.Kind) {
-				digests = append(digests, row.Digest)
+			if !inventoryKind(row.Kind) {
+				continue
 			}
+			if row.Kind == object.KindSecret {
+				// A Secret a Program made for this node alone lapses with it.
+				v, err := e.db.Blob(row.Digest)
+				if err != nil {
+					return out, e.failed(err)
+				}
+				if _, local := localSecretProgram(v); local {
+					continue
+				}
+			}
+			digests = append(digests, row.Digest)
 		}
 		if len(digests) > object.MaxLeaveInventory {
 			return out, ErrInventory

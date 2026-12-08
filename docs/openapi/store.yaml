@@ -266,6 +266,95 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
         '500': {$ref: '#/components/responses/Reconcile'}
         '507': {$ref: '#/components/responses/InsufficientStorage'}
+  /v1/store/secrets/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: >-
+          The program's name for the Secret. Warren makes the Secret
+          `x-<program>-<name>`, which must be a DNS label of at most 63 bytes.
+        schema: {type: string, maxLength: 59}
+    put:
+      operationId: storePutSecret
+      summary: Create or replace this program's Secret, sealed to this node only.
+      description: >-
+        Requires `secrets: true`. Replaces all values under a new epoch. The
+        Secret has scope this node, lists the program, is annotated
+        `warren/by: local:<program>` and syncs like any Secret (ciphertext
+        only). A Secret of that name that does not carry the annotation (an
+        operator made it, or another program with a longer name) is refused
+        and nothing changes. Refused while the node is leaving.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              required: [values]
+              properties:
+                values:
+                  type: object
+                  minProperties: 1
+                  maxProperties: 16
+                  description: Value name to base64url (no padding) bytes, 64 KiB of raw bytes in all.
+                  additionalProperties: {type: string}
+            example: {values: {key: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8}}
+      responses:
+        '200':
+          description: The Secret and its new epoch.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, epoch]
+                properties:
+                  name: {type: string, description: "The Secret's name, x-<program>-<name>."}
+                  epoch: {type: string}
+              example: {name: x-wireguard-netstack-key, epoch: AAECAwQFBgcICQoLDA0ODw}
+        '400': {description: "Bad name, value name or encoding, more than 16 values or 64 KiB, or a Secret that does not fit the object limit (code bad-request)."}
+        '403':
+          $ref: '#/components/responses/Refused'
+          description: "The committed StoreAccess does not grant `secrets: true`, the node is leaving, or the Secret exists and this program did not create it (code refused)."
+        '409': {$ref: '#/components/responses/Conflict'}
+        '507': {$ref: '#/components/responses/InsufficientStorage'}
+    get:
+      operationId: storeGetSecret
+      summary: Read this program's Secret.
+      description: >-
+        Requires `secrets: true`. Answers only for a Secret this program made.
+        Refused while the node is leaving, like every Secret value.
+      responses:
+        '200':
+          description: The values.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [epoch, values]
+                properties:
+                  epoch: {type: string}
+                  values: {type: object, additionalProperties: {type: string, description: "base64url, no padding."}}
+              example: {epoch: AAECAwQFBgcICQoLDA0ODw, values: {key: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8}}
+        '400': {description: "Bad name (code bad-request)."}
+        '403':
+          $ref: '#/components/responses/Refused'
+          description: "The committed StoreAccess does not grant `secrets: true`, or the node is leaving (code refused)."
+        '404': {description: "There is no such Secret of this program's (code no-target)."}
+    delete:
+      operationId: storeDeleteSecret
+      summary: Delete this program's Secret.
+      responses:
+        '200': {$ref: '#/components/responses/Change'}
+        '400': {description: "Bad name (code bad-request)."}
+        '403':
+          $ref: '#/components/responses/Refused'
+          description: "The committed StoreAccess does not grant `secrets: true`, the node is leaving, or this program did not create the Secret (code refused)."
+        '404': {description: "The Secret does not exist (code no-target)."}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/Reconcile'}
+        '507': {$ref: '#/components/responses/InsufficientStorage'}
 components:
   parameters:
     Kind:

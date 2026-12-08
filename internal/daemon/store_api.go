@@ -174,6 +174,15 @@ func (d *Daemon) storeMux(ctx context.Context, role receive.StoreRole) *upgrade.
 	mux.HandleFunc("DELETE /v1/store/children/{name}", func(w http.ResponseWriter, r *http.Request) {
 		d.storeChild(w, r, role, true)
 	})
+	mux.HandleFunc("PUT /v1/store/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
+		d.storeSecretPut(w, r, role)
+	})
+	mux.HandleFunc("GET /v1/store/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
+		d.storeSecretGet(w, r, role)
+	})
+	mux.HandleFunc("DELETE /v1/store/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
+		d.storeSecretDelete(w, r, role)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		upgrade.WriteError(w, 404, "unknown", "no such endpoint")
 	})
@@ -325,7 +334,10 @@ func (d *Daemon) storeChild(w http.ResponseWriter, r *http.Request, role receive
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {
+	var ce *changeError
 	switch {
+	case errors.As(err, &ce):
+		fail(w, ce.status, ce.code, ce.err)
 	case errors.Is(err, receive.ErrStoreAccess):
 		fail(w, 403, "refused", err)
 	case errors.Is(err, receive.ErrNoKey):
