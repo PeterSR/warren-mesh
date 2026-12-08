@@ -64,7 +64,8 @@ func TestPrefixAndAddrDiffer(t *testing.T) {
 	if TunnelAddr(p, k1) == TunnelAddr(p, k2) {
 		t.Error("two keys share an address")
 	}
-	if Prefix(vecMesh) != p || TunnelAddr(p, k1) != TunnelAddr(p, k1) {
+	a1, a2 := TunnelAddr(p, k1), TunnelAddr(p, k1)
+	if Prefix(vecMesh) != p || a1 != a2 {
 		t.Error("derivation is not stable")
 	}
 }

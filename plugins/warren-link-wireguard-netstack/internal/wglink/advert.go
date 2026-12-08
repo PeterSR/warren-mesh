@@ -40,8 +40,8 @@ var ErrVersion = errors.New("advert version not known")
 // Candidate is one address a node can be reached at: host:port, the host an IP
 // literal or a DNS name.
 type Candidate struct {
-	Addr string
-	Kind string
+	Addr string `json:"addr"`
+	Kind string `json:"kind"`
 }
 
 // Advert is a validated advert of one node.
@@ -52,17 +52,12 @@ type Advert struct {
 	Candidates []Candidate
 }
 
-type wireCandidate struct {
-	Addr string `json:"addr"`
-	Kind string `json:"kind"`
-}
-
 type wireAdvert struct {
-	V          int             `json:"v"`
-	Key        string          `json:"key"`
-	Name       string          `json:"name"`
-	Transport  string          `json:"transport"`
-	Candidates []wireCandidate `json:"candidates"`
+	V          int         `json:"v"`
+	Key        string      `json:"key"`
+	Name       string      `json:"name"`
+	Transport  string      `json:"transport"`
+	Candidates []Candidate `json:"candidates"`
 }
 
 type wireBody struct {
@@ -101,12 +96,12 @@ func EncodeBody(key, name string, cands []Candidate) ([]byte, error) {
 		return nil, fmt.Errorf("advert has more than %d candidates", MaxCandidates)
 	}
 	body := wireBody{State: "up", Detail: advertDetail, WG: wireAdvert{V: advertVersion, Key: key, Name: name,
-		Transport: "netstack", Candidates: make([]wireCandidate, 0, len(cands))}}
+		Transport: "netstack", Candidates: make([]Candidate, 0, len(cands))}}
 	for _, c := range cands {
 		if _, err := splitHostPort(c.Addr); err != nil {
 			return nil, fmt.Errorf("candidate %q: %w", c.Addr, err)
 		}
-		body.WG.Candidates = append(body.WG.Candidates, wireCandidate{Addr: c.Addr, Kind: c.Kind})
+		body.WG.Candidates = append(body.WG.Candidates, c)
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -131,7 +126,7 @@ func ParseBody(node string, body []byte, check AddrCheck) (Advert, error) {
 			V          json.RawMessage `json:"v"`
 			Key        string          `json:"key"`
 			Name       string          `json:"name"`
-			Candidates []wireCandidate `json:"candidates"`
+			Candidates []Candidate     `json:"candidates"`
 		} `json:"wg"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -164,7 +159,7 @@ func ParseBody(node string, body []byte, check AddrCheck) (Advert, error) {
 		if hp.ip.IsValid() && !check.Allowed(hp.ip) {
 			continue
 		}
-		ad.Candidates = append(ad.Candidates, Candidate{Addr: c.Addr, Kind: c.Kind})
+		ad.Candidates = append(ad.Candidates, c)
 	}
 	return ad, nil
 }
