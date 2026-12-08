@@ -215,8 +215,15 @@ func TestStoreViewNameFilter(t *testing.T) {
 	if got := names(view("&name=x.runner.nope", 200)); len(got) != 0 {
 		t.Fatalf("an absent name matched: %v", got)
 	}
-	if got := names(view("", 200)); len(got) != 4 {
-		t.Fatalf("no filter: %v", got)
+	// Warren's own Statuses come and go, so count only this test's.
+	all := 0
+	for _, n := range names(view("", 200)) {
+		if strings.HasPrefix(n, "x.runner.") {
+			all++
+		}
+	}
+	if all != 3 {
+		t.Fatalf("no filter kept %d of the 3 Statuses", all)
 	}
 
 	// The names are part of the cursor: one filter's is no other's, and
