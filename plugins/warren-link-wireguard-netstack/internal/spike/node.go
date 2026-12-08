@@ -7,8 +7,8 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wgbind"
 	"golang.org/x/crypto/curve25519"
-	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
@@ -20,7 +20,7 @@ const MTU = 1420
 type Node struct {
 	Dev  *device.Device
 	Net  *netstack.Net
-	Bind *Bind
+	Bind *wgbind.Bind
 	Addr netip.Addr
 	// Public is the hex of the device's public key.
 	Public string
@@ -42,7 +42,7 @@ func NewNode(addr netip.Addr) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	bind := NewBind()
+	bind := wgbind.New()
 	dev := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelError, ""))
 	n := &Node{Dev: dev, Net: tnet, Bind: bind, Addr: addr, Public: hex.EncodeToString(pk), priv: hex.EncodeToString(sk[:])}
 	if err := dev.IpcSet("private_key=" + n.priv + "\nlisten_port=0\n"); err != nil {
@@ -113,5 +113,3 @@ func (n *Node) get(key string) (string, error) {
 	}
 	return "", fmt.Errorf("spike: no %s in the device state", key)
 }
-
-var _ conn.Bind = (*Bind)(nil)

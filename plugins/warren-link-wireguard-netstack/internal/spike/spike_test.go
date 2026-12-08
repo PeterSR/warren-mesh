@@ -10,7 +10,9 @@ import (
 	"os"
 	"strconv"
 	"testing"
+	"time"
 
+	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wgbind"
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
@@ -135,14 +137,14 @@ func TestRoamingThroughCandidateSet(t *testing.T) {
 		}
 	}()
 
-	a.Bind.SetCandidates(b.Public, []netip.AddrPort{dead.LocalAddr().(*net.UDPAddr).AddrPort(), loopback(pb)})
-	if err := a.AddPeer(b, SetPrefix+b.Public); err != nil {
+	a.Bind.SetCandidates(b.Public, []netip.AddrPort{dead.LocalAddr().(*net.UDPAddr).AddrPort(), loopback(pb)}, nil)
+	if err := a.AddPeer(b, wgbind.SetPrefix+b.Public); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.AddPeer(a, ""); err != nil { // b has no endpoint for a: it learns one
 		t.Fatal(err)
 	}
-	if ep, _ := a.PeerEndpoint(b); ep != SetPrefix+b.Public {
+	if ep, _ := a.PeerEndpoint(b); ep != wgbind.SetPrefix+b.Public {
 		t.Fatalf("before any packet a holds %q", ep)
 	}
 
@@ -178,12 +180,12 @@ func TestStreamThroughLossyForwarder(t *testing.T) {
 	}
 	defer f.Close()
 
-	a.Bind.SetCandidates(b.Public, []netip.AddrPort{f.AddrA()})
-	b.Bind.SetCandidates(a.Public, []netip.AddrPort{f.AddrB()})
-	if err := a.AddPeer(b, SetPrefix+b.Public); err != nil {
+	a.Bind.SetCandidates(b.Public, []netip.AddrPort{f.AddrA()}, nil)
+	b.Bind.SetCandidates(a.Public, []netip.AddrPort{f.AddrB()}, nil)
+	if err := a.AddPeer(b, wgbind.SetPrefix+b.Public); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.AddPeer(a, SetPrefix+a.Public); err != nil {
+	if err := b.AddPeer(a, wgbind.SetPrefix+a.Public); err != nil {
 		t.Fatal(err)
 	}
 
@@ -250,5 +252,103 @@ func TestStreamThroughLossyForwarder(t *testing.T) {
 	}
 	if ep, _ := b.PeerEndpoint(a); ep != f.AddrB().String() {
 		t.Errorf("b's endpoint for a is %q, want the forwarder's %s", ep, f.AddrB())
+	}
+}
+
+// TestFanOutReachesEveryCandidateAndPinsTheAnswerer is the fan-out case of
+// the design (10.2) at WireGuard level: a's first handshake initiation goes to
+// all three candidates, two of them dead, and the one that answered becomes
+// the endpoint.
+func TestFanOutReachesEveryCandidateAndPinsTheAnswerer(t *testing.T) {
+	a, b := newPair(t)
+	_, pb := ports(t, a, b)
+	var dead [2]*net.UDPConn
+	var full []netip.AddrPort
+	for i := range dead {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		dead[i] = c
+		full = append(full, c.LocalAddr().(*net.UDPAddr).AddrPort())
+	}
+	full = append(full, loopback(pb))
+	a.Bind.SetCandidates(b.Public, full, full[:1])
+	if err := a.AddPeer(b, wgbind.SetPrefix+b.Public); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddPeer(a, ""); err != nil {
+		t.Fatal(err)
+	}
+	echo(t, a, b)
+
+	const initiationSize = 148
+	for i, c := range dead {
+		c.SetReadDeadline(time.Now().Add(testwait.Timeout())) // testwait:ok safety-net bound on a blocking read
+		buf := make([]byte, 2048)
+		n, _, err := c.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			t.Fatalf("dead candidate %d never saw the initiation: %v", i, err)
+		}
+		if n != initiationSize || buf[0] != 1 {
+			t.Errorf("dead candidate %d got %d bytes of type %d, want a %d byte initiation", i, n, buf[0], initiationSize)
+		}
+	}
+	testwait.For(t, "a to pin the candidate that answered", func() bool {
+		ep, _ := a.PeerEndpoint(b)
+		return ep == loopback(pb).String()
+	})
+}
+
+// TestLearnedEndpointSurvivesSetChangesAndRoams: once a packet has answered,
+// the endpoint is concrete and a change to the set does not touch it; a later
+// packet from another source moves it (roaming); and writing the set endpoint
+// again through the UAPI (the plugin's 180 s reset) returns to the set.
+func TestLearnedEndpointSurvivesSetChangesAndRoams(t *testing.T) {
+	a, b := newPair(t)
+	pa, pb := ports(t, a, b)
+	f, err := newForwarder(loopback(pa), loopback(pb), 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	a.Bind.SetCandidates(b.Public, []netip.AddrPort{loopback(pb)}, nil)
+	if err := a.AddPeer(b, wgbind.SetPrefix+b.Public); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddPeer(a, ""); err != nil {
+		t.Fatal(err)
+	}
+	echo(t, a, b)
+	testwait.For(t, "a to learn b's address", func() bool {
+		ep, _ := a.PeerEndpoint(b)
+		return ep == loopback(pb).String()
+	})
+
+	// Changing the set does not move a learned endpoint.
+	a.Bind.SetCandidates(b.Public, []netip.AddrPort{f.AddrA()}, nil)
+	if ep, _ := a.PeerEndpoint(b); ep != loopback(pb).String() {
+		t.Fatalf("a set change moved the learned endpoint to %q", ep)
+	}
+
+	// b now sends through the forwarder, so a's packets from b arrive from
+	// the forwarder's a face, and a's endpoint roams to it.
+	if err := b.Dev.IpcSet("public_key=" + a.Public + "\nendpoint=" + f.AddrB().String() + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	echo(t, b, a)
+	testwait.For(t, "a's endpoint to roam to the forwarder", func() bool {
+		ep, _ := a.PeerEndpoint(b)
+		return ep == f.AddrA().String()
+	})
+
+	// The reset: writing the set endpoint again puts the set back.
+	if err := a.Dev.IpcSet("public_key=" + b.Public + "\nendpoint=" + wgbind.SetPrefix + b.Public + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if ep, _ := a.PeerEndpoint(b); ep != wgbind.SetPrefix+b.Public {
+		t.Fatalf("after the reset a holds %q", ep)
 	}
 }
