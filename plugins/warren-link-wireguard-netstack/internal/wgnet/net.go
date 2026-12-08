@@ -1,0 +1,265 @@
+// Package wgnet is the WireGuard link's channels (wg-link design 5.12): the
+// link.Network that dials a peer's Warren port inside the private stack, and
+// the listener that hands accepted connections to Warren. Which peers exist is
+// told by a PeerTable; the stack is the netstack of the device.
+package wgnet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack/internal/wglink"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
+	"golang.zx2c4.com/wireguard/tun/netstack"
+)
+
+// Limits of connections accepted but not yet handed to Warren: the same as
+// the tcp link's, counted per peer key.
+const (
+	MaxPending    = tcplink.MaxPending
+	MaxPendingKey = tcplink.MaxPendingPerHost
+)
+
+// PeerTable maps peer keys to tunnel addresses and back. It is safe for
+// concurrent use; the run loop replaces it as a whole.
+type PeerTable struct {
+	mu     sync.RWMutex
+	byKey  map[string]netip.Addr
+	byAddr map[netip.Addr]string
+}
+
+// NewPeerTable returns an empty table.
+func NewPeerTable() *PeerTable {
+	return &PeerTable{byKey: map[string]netip.Addr{}, byAddr: map[netip.Addr]string{}}
+}
+
+// Replace sets the table to peers (key -> tunnel address).
+func (t *PeerTable) Replace(peers map[string]netip.Addr) {
+	byKey := make(map[string]netip.Addr, len(peers))
+	byAddr := make(map[netip.Addr]string, len(peers))
+	for k, a := range peers {
+		byKey[k] = a
+		byAddr[a] = k
+	}
+	t.mu.Lock()
+	t.byKey, t.byAddr = byKey, byAddr
+	t.mu.Unlock()
+}
+
+// Addr is the tunnel address of a peer key.
+func (t *PeerTable) Addr(key string) (netip.Addr, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	a, ok := t.byKey[key]
+	return a, ok
+}
+
+// Key is the peer key of a tunnel address. WireGuard's AllowedIPs make the
+// source address of a connection authentic.
+func (t *PeerTable) Key(a netip.Addr) (string, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	k, ok := t.byAddr[a]
+	return k, ok
+}
+
+// Limiter counts connections waiting to be handed to Warren.
+type Limiter struct {
+	mu      sync.Mutex
+	pending int
+	perKey  map[string]int
+}
+
+// NewLimiter returns an empty limiter.
+func NewLimiter() *Limiter { return &Limiter{perKey: map[string]int{}} }
+
+// Take counts one connection from key. It returns the release, or false when
+// a limit is reached.
+func (l *Limiter) Take(key string) (func(), bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.pending >= MaxPending || l.perKey[key] >= MaxPendingKey {
+		return nil, false
+	}
+	l.pending++
+	l.perKey[key]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.pending--
+			if l.perKey[key]--; l.perKey[key] == 0 {
+				delete(l.perKey, key)
+			}
+		})
+	}, true
+}
+
+// Registry holds the channels open per peer, so they can be closed when the
+// peer goes.
+type Registry struct {
+	mu    sync.Mutex
+	conns map[string]map[*own.Conn]struct{}
+}
+
+// NewRegistry returns an empty registry.
+func NewRegistry() *Registry { return &Registry{conns: map[string]map[*own.Conn]struct{}{}} }
+
+// Add registers c under key until it closes.
+func (r *Registry) Add(key string, c *own.Conn) {
+	r.mu.Lock()
+	if r.conns[key] == nil {
+		r.conns[key] = map[*own.Conn]struct{}{}
+	}
+	r.conns[key][c] = struct{}{}
+	r.mu.Unlock()
+	c.OnClose(func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.conns[key], c)
+		if len(r.conns[key]) == 0 {
+			delete(r.conns, key)
+		}
+	})
+}
+
+// Interrupt wakes and aborts every channel of key. The owners close them.
+func (r *Registry) Interrupt(key string) {
+	r.mu.Lock()
+	var cs []*own.Conn
+	for c := range r.conns[key] {
+		cs = append(cs, c)
+	}
+	r.mu.Unlock()
+	for _, c := range cs {
+		c.Interrupt()
+	}
+}
+
+// Count is how many channels of key are open.
+func (r *Registry) Count(key string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.conns[key])
+}
+
+// Net is the link's network over the private stack.
+type Net struct {
+	Stack  *netstack.Net
+	Peers  *PeerTable
+	Chans  *Registry
+	Limits *Limiter
+	// DialFailed is called with the key of a peer a dial to failed.
+	DialFailed func(key string)
+}
+
+// New returns a Net over stack.
+func New(stack *netstack.Net, dialFailed func(key string)) *Net {
+	return &Net{Stack: stack, Peers: NewPeerTable(), Chans: NewRegistry(), Limits: NewLimiter(), DialFailed: dialFailed}
+}
+
+// Dial opens a channel to a route address. An address that is not a route
+// address, or a key that is not a peer, fails at once. link.Network says the
+// returned connection is the caller's; it is an *own.Conn so that the peer's
+// removal can still interrupt it.
+func (n *Net) Dial(ctx context.Context, address string) (net.Conn, error) {
+	key, ok := wglink.ParseRouteAddress(address)
+	if !ok {
+		return nil, errors.New("not a wireguard-netstack address")
+	}
+	addr, ok := n.Peers.Addr(key)
+	if !ok {
+		return nil, errors.New("no such peer")
+	}
+	c, err := n.Stack.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(addr, wglink.InnerPort))
+	if err != nil {
+		if n.DialFailed != nil {
+			n.DialFailed(key)
+		}
+		return nil, err
+	}
+	oc := own.Wrap(c)
+	n.Chans.Add(key, oc)
+	return oc, nil
+}
+
+// Poke opens one connection to the peer and drops it, to start a handshake
+// when keepalive is off.
+func (n *Net) Poke(ctx context.Context, key string, wait time.Duration) {
+	addr, ok := n.Peers.Addr(key)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if c, err := n.Stack.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(addr, wglink.InnerPort)); err == nil {
+		_ = c.Close()
+	}
+}
+
+// Incomer is what takes an accepted connection: link.Client.
+type Incomer interface {
+	Incoming(ctx context.Context, nc net.Conn, remote string, past func())
+}
+
+// Serve accepts on ln until it closes or ctx ends, and hands each connection
+// from a known peer to c under the pending limits. A connection from an
+// address that is no peer's is dropped.
+func (n *Net) Serve(ctx context.Context, ln net.Listener, c Incomer) {
+	var delay time.Duration
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
+				return
+			}
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			t := time.NewTimer(delay)
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return
+			}
+			continue
+		}
+		delay = 0
+		n.admit(ctx, conn, c)
+	}
+}
+
+func (n *Net) admit(ctx context.Context, conn net.Conn, c Incomer) {
+	var src netip.Addr
+	if ta, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		src = ta.AddrPort().Addr().Unmap()
+	}
+	key, ok := n.Peers.Key(src)
+	if !ok {
+		_ = conn.Close()
+		return
+	}
+	release, ok := n.Limits.Take(key)
+	if !ok {
+		_ = conn.Close()
+		return
+	}
+	oc := own.Wrap(conn)
+	n.Chans.Add(key, oc)
+	go c.Incoming(ctx, oc, wglink.RouteAddress(key), release)
+}
+
+// Listen starts the listener on the node's own tunnel address.
+func (n *Net) Listen(self netip.Addr) (net.Listener, error) {
+	ln, err := n.Stack.ListenTCPAddrPort(netip.AddrPortFrom(self, wglink.InnerPort))
+	if err != nil {
+		return nil, fmt.Errorf("listening in the private stack: %w", err)
+	}
+	return ln, nil
+}
