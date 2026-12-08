@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
@@ -73,7 +74,7 @@ func (n *enode) wantApplied(t *testing.T, gen uint64) {
 // stubbornPlugin is a Program that ignores TERM until the test releases it,
 // so its stop drains for as long as the test wants.
 func stubbornPlugin(name string) Manifest {
-	return man(object.KindProgram, name, map[string]any{"path": "/bin/sh",
+	return man(object.KindProgram, name, map[string]any{"path": "/bin/sh", "stopTimeout": "10m",
 		"args": []string{"-c", `trap '' TERM; while [ ! -e "$WARREN_PROGRAM_DIR/release" ]; do sleep 0.05; done`}})
 }
 
@@ -148,6 +149,10 @@ func TestGuardReadyWaitsForStoppedProcess(t *testing.T) {
 			t.Fatal("ready while the stopped plugin's process still runs and its Link is up")
 		}
 	}
+	// A guard that misses its ready deadline now says why.
+	if why := n.d.explainGuard(&store.Guard{Gen: stop}); why != "plug still stopping" {
+		t.Fatalf("the rollback reason is %q", why)
+	}
 	n.release(t, "plug")
 	n.wantSupState(t, "plug", supervisor.StateStopped)
 	plugin.exit()
@@ -171,6 +176,8 @@ func TestGuardReadyWaitsForDeletedProcess(t *testing.T) {
 	}
 	del := res[0].Generation
 	n.wantApplied(t, del)
+	// A removed Program always gets the supervisor's fixed 20 s grace before
+	// its KILL; the samples below take milliseconds, so they stay inside it.
 	n.wantSupState(t, "plug", supervisor.StateStopping)
 	for range 20 {
 		if n.pluginsReady(del) {
@@ -232,5 +239,76 @@ func TestGuardReadyNeedsLinkOfEnabledProgram(t *testing.T) {
 	testwait.For(t, "the Link is down", func() bool { return !n.linkUp("plugl") })
 	if n.pluginsReady(gen) {
 		t.Fatal("a changed enabled Program is ready with its Link down")
+	}
+}
+
+// freeze stops the test supervisor process so its report stays as it is
+// until the returned thaw runs.
+func (n *enode) freeze(t *testing.T) (thaw func()) {
+	t.Helper()
+	if err := n.sup.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	thaw = func() { once.Do(func() { _ = n.sup.Process.Signal(syscall.SIGCONT) }) }
+	t.Cleanup(thaw)
+	return thaw
+}
+
+// Until the supervisor has seen the change, its report still shows the old
+// process of an edited Program, which still serves the Link. Ready needs the
+// report to carry the new spec running.
+func TestGuardReadyNeedsNewSpecRunning(t *testing.T) {
+	n := meshOf(t, "solo")[0]
+	apply(t, n.d, prog("plug", sleeperExe), man(object.KindLink, "plugl", map[string]any{"program": "plug"}))
+	n.wantState("plug", "running")
+	startPluginLink(t, n, "plug", "plugl")
+	old := n.d.sup.Status()["plug"].Spec
+	if old == "" {
+		t.Fatal("the running plugin has no spec digest")
+	}
+
+	thaw := n.freeze(t)
+	res := apply(t, n.d, prog("plug", sleeperExe, "changed"))
+	gen := res[0].Generation
+	n.wantApplied(t, gen)
+	for range 20 {
+		if got := n.d.sup.Status()["plug"]; got.Spec != old {
+			t.Fatalf("the frozen supervisor's report changed: %+v", got)
+		}
+		if n.pluginsReady(gen) {
+			t.Fatal("ready on the old process's report")
+		}
+	}
+	thaw()
+	testwait.For(t, "the new spec runs and is ready", func() bool { return n.pluginsReady(gen) })
+	if got := n.d.sup.Status()["plug"]; got.Spec == old || got.State != supervisor.StateRunning {
+		t.Fatalf("ready without the new spec running: %+v", got)
+	}
+}
+
+// An edit that leaves the Program unable to start (here, no executable)
+// drops it from the supervisor's desired set and is never ready, even
+// while its old report and its Link still look fine.
+func TestGuardReadyNeverForProgramThatCannotStart(t *testing.T) {
+	n := meshOf(t, "solo")[0]
+	apply(t, n.d, prog("plug", sleeperExe), man(object.KindLink, "plugl", map[string]any{"program": "plug"}))
+	n.wantState("plug", "running")
+	startPluginLink(t, n, "plug", "plugl")
+
+	thaw := n.freeze(t)
+	res := apply(t, n.d, prog("plug", filepath.Join(n.root, "missing-plugin")))
+	gen := res[0].Generation
+	n.wantApplied(t, gen)
+	if n.pluginsReady(gen) {
+		t.Fatal("ready on the old process's report")
+	}
+	thaw()
+	testwait.For(t, "the old process is stopped", func() bool { return !supapi.IsLive(n.d.sup.Status()["plug"]) })
+	if !n.linkUp("plugl") {
+		t.Fatal("the test's Link should still be up")
+	}
+	if n.pluginsReady(gen) {
+		t.Fatal("a Program that cannot start is ready")
 	}
 }

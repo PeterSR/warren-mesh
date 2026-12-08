@@ -105,6 +105,7 @@ type enode struct {
 	libDir string // the shared binary store; empty: under the state directory
 	d      *Daemon
 	link   *tcplink.Link
+	sup    *exec.Cmd // the supervisor process
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
@@ -145,6 +146,7 @@ func (n *enode) start() {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	n.sup = cmd
 	n.wg.Go(func() { _ = cmd.Wait() })
 	// The link plugin is not Warren's to start: an ExternalProgram fills
 	// the Link role, and the plugin shows up on the socket the role made.

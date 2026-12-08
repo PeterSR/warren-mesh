@@ -276,13 +276,20 @@ func (e *Engine) GuardReady(attempt string) (string, time.Duration, error) {
 }
 
 // CheckGuards enforces the guard deadlines on the monotonic clock.
-func (e *Engine) CheckGuards() error {
+func (e *Engine) CheckGuards() error { return e.CheckGuardsExplained(nil) }
+
+// CheckGuardsExplained is CheckGuards where a guard that missed its ready
+// deadline says what it was waiting for, as explain tells (it runs under
+// the engine's lock and asks the engine nothing).
+func (e *Engine) CheckGuardsExplained(explain func(*store.Guard) string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.checkGuards()
+	return e.checkGuardsWith(explain)
 }
 
-func (e *Engine) checkGuards() error {
+func (e *Engine) checkGuards() error { return e.checkGuardsWith(nil) }
+
+func (e *Engine) checkGuardsWith(explain func(*store.Guard) string) error {
 	if e.fault != nil || len(e.guardClocks) == 0 {
 		return e.fault
 	}
@@ -297,7 +304,13 @@ func (e *Engine) checkGuards() error {
 		case !g.Open():
 			delete(e.guardClocks, attempt)
 		case !c.isReady && now-c.committed >= ready:
-			if err := e.rollbackGuard(g, "ready deadline passed"); err != nil {
+			reason := "ready deadline passed"
+			if explain != nil {
+				if why := explain(g); why != "" {
+					reason += ": " + why
+				}
+			}
+			if err := e.rollbackGuard(g, reason); err != nil {
 				return err
 			}
 		case c.isReady && now-c.ready >= time.Duration(g.Window):

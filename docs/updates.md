@@ -214,7 +214,12 @@ could lock itself out of the node. Such a generation:
    versions it replaced;
 2. must become **ready** within 60 s: the reconciler applied the generation,
    no role or object of it failed, every Link it touches is up, every managed
-   Program filling a role it touches runs;
+   Program filling a role it touches runs its new spec. A Program the
+   generation stopped or deleted must instead have no process left, because
+   its Link still carries sessions until then. A stop that drains past the
+   60 s (a Program's `stopTimeout` may be up to 10 minutes, a deleted one
+   gets 20 s) rolls back with `ready deadline passed: <program> still
+   stopping`, and the rollback starts the Program again;
 3. at ready the node closes its peer channels to the principal (service
    streams stay), and the side that dialled redials at once;
 4. must then be **confirmed** within 120 s (or the request's

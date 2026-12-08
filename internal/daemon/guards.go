@@ -14,7 +14,6 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
-	"github.com/warren-mesh/warren-mesh/internal/supapi"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
@@ -56,7 +55,7 @@ func (d *Daemon) guardLoop(ctx context.Context) {
 // reconciler applied their generation and every replaced plugin is ready.
 func (d *Daemon) checkGuards() {
 	e := d.node.Engine()
-	if err := e.CheckGuards(); err != nil {
+	if err := e.CheckGuardsExplained(d.explainGuard); err != nil {
 		d.log.Warn("lockout guard", "err", err)
 	}
 	guards, err := e.OpenGuards()
@@ -82,18 +81,22 @@ func (d *Daemon) checkGuards() {
 
 // guardPluginsReady reports whether every plugin the guarded generation
 // replaced is ready: no role or object of it failed to reconcile, every
-// Link it touches is up, and every managed Program filling a role it
-// touches runs.
+// Link it touches is up unless its Program is stopped, and every managed
+// Program filling a role it touches runs its new spec.
 //
-// A Program the generation stopped (or deleted) fills no Link any more, so
-// its Link is not waited for; whether it had gone down yet would be a race.
-// Instead the guard is ready only once the supervisor reports the
-// Program's process gone, because until then the Link still carries
-// sessions and the principal could confirm over the very route the change
-// removes. Ready says the process is gone. That the principal can still
-// reach the node some other way is proven only by its confirm over a fresh
-// channel: if the stopped Program was the last route, none arrives and the
-// guard rolls the change back.
+// A Program the generation stopped or deleted is not waited on for its Link,
+// which stays registered while the process drains and then goes down: that
+// would depend on when a sample lands. Instead the guard is ready only once
+// the supervisor reports no instance of the Program that has not ended,
+// because until then the Link still carries sessions and the principal could
+// confirm over the very route the change removes. So ready means the stopped
+// Program's process has gone; that the principal can still reach the node
+// some other way is proven only by its confirm over a fresh channel. If the
+// stopped Program was the last route, none arrives and the guard rolls back.
+//
+// A changed enabled Program is ready only when the supervisor reports it
+// running with the digest of its new spec: until the supervisor's next pass
+// its report still shows the old process, which still serves the Link.
 func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 	gen, err := d.node.Store().Generation(g.Gen)
 	if err != nil {
@@ -114,39 +117,17 @@ func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 		}
 		changed[id.Kind+"/"+id.Name] = true
 	}
+	if d.drainingProgram(changed, progs) != "" {
+		return false
+	}
 	st := d.sup.Status()
 	links := d.node.Links()
-	// A Program deleted by the generation is stopped the same way.
-	for key := range changed {
-		if name, ok := strings.CutPrefix(key, object.KindProgram+"/"); ok {
-			if _, there := progs[name]; !there && supapi.IsLive(st[name]) {
-				return false
-			}
-		}
-	}
-	// fillers counts the enabled programs filling each Link.
-	fillers := map[string]int{}
-	for _, p := range progs {
-		for _, r := range p.Roles {
-			if id, ok := strings.CutPrefix(r, "link:"); ok && p.Enabled {
-				fillers[id]++
-			}
-		}
-	}
 	for name, p := range progs {
-		touched := changed[object.KindProgram+"/"+name] || changed[object.KindExternalProgram+"/"+name]
 		// An ExternalProgram is always built enabled (reconcile.go).
 		stopped := !p.Enabled
-		for _, r := range p.Roles {
+		for _, r := range touchedRoles(p, changed) {
 			kind, id, _ := strings.Cut(r, ":")
-			roleKind := map[string]string{"link": object.KindLink, "admission": object.KindAdmission,
-				"store": object.KindStoreAccess, "supervisor": object.KindSupervisor}[kind]
-			if roleKind == "" || !(touched || changed[roleKind+"/"+id]) {
-				continue
-			}
-			if stopped && supapi.IsLive(st[name]) {
-				return false
-			}
+			roleKind := roleKinds[kind]
 			if roleKind == object.KindLink && !stopped {
 				srv := links[id]
 				if srv == nil {
@@ -156,39 +137,86 @@ func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 					return false
 				}
 			}
-			if !p.External && p.Enabled && st[name].State != supervisor.StateRunning {
+			// A Program that failed to start has no digest, so is never ready.
+			if !p.External && p.Enabled && (st[name].State != supervisor.StateRunning || st[name].Spec != p.Digest) {
 				return false
 			}
 		}
 	}
-	// A changed Link must be up if an enabled program fills it or none does.
-	// One whose fillers are all stopped is not waited for: the stopped ones
-	// are checked above.
-	for key := range changed {
-		if id, ok := strings.CutPrefix(key, object.KindLink+"/"); ok {
-			if v, err := d.committed(object.KindLink, id); err == nil && !v.Deleted {
-				if fillers[id] == 0 && linkFilled(progs, id) {
-					continue
-				}
-				if srv := links[id]; srv == nil {
-					return false
-				} else if _, up := srv.Up(); !up {
-					return false
-				}
-			}
-		}
-	}
+	// A changed Link needs no check of its own. Reconcile gives every Link
+	// without a problem the role "link:<id>" on its filler (a problem fails
+	// the guard above), so the loop above reaches it as a touched role: an
+	// enabled filler must have it up, and a stopped one is waited on for its
+	// process instead.
 	return true
 }
 
-// linkFilled says whether any program, enabled or not, fills the Link.
-func linkFilled(progs map[string]program, id string) bool {
-	for _, p := range progs {
-		if slices.Contains(p.Roles, "link:"+id) {
-			return true
+var roleKinds = map[string]string{"link": object.KindLink, "admission": object.KindAdmission,
+	"store": object.KindStoreAccess, "supervisor": object.KindSupervisor}
+
+// touchedRoles is the plugin roles of a Program that the generation touched:
+// all of them when it changed the Program, else those whose object it changed.
+func touchedRoles(p program, changed map[string]bool) []string {
+	touched := changed[object.KindProgram+"/"+p.Name] || changed[object.KindExternalProgram+"/"+p.Name]
+	var out []string
+	for _, r := range p.Roles {
+		kind, id, _ := strings.Cut(r, ":")
+		if roleKind := roleKinds[kind]; roleKind != "" && (touched || changed[roleKind+"/"+id]) {
+			out = append(out, r)
 		}
 	}
-	return false
+	return out
+}
+
+// drainingProgram names a Program that the generation stopped or deleted
+// whose process the supervisor still reports, or "". A stopped Program is
+// still in the programs view disabled; a deleted one is gone from it (or was
+// replaced by an ExternalProgram of the same name).
+func (d *Daemon) drainingProgram(changed map[string]bool, progs map[string]program) string {
+	live := map[string]bool{}
+	for _, in := range d.sup.Instances() {
+		// A program with no instance has an entry that is only "stopped".
+		// An instance that "failed" is one the supervisor cannot inspect,
+		// so its process may be alive.
+		if in.State != supervisor.StateStopped {
+			live[in.ID] = true
+		}
+	}
+	for name, p := range progs {
+		if !p.Enabled && live[name] && len(touchedRoles(p, changed)) > 0 {
+			return name
+		}
+	}
+	for key := range changed {
+		if name, ok := strings.CutPrefix(key, object.KindProgram+"/"); ok {
+			if p, there := progs[name]; (!there || p.External) && live[name] {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// explainGuard is what a guard that missed its ready deadline was waiting
+// for, when it is a process still draining. It runs under the engine's lock.
+func (d *Daemon) explainGuard(g *store.Guard) string {
+	gen, err := d.node.Store().Generation(g.Gen)
+	if err != nil {
+		return ""
+	}
+	changed := map[string]bool{}
+	for _, c := range gen.Changes {
+		if id, err := object.ParseKey(c.Key); err == nil {
+			changed[id.Kind+"/"+id.Name] = true
+		}
+	}
+	d.mu.Lock()
+	progs := d.programs
+	d.mu.Unlock()
+	if name := d.drainingProgram(changed, progs); name != "" {
+		return name + " still stopping"
+	}
+	return ""
 }
 
 // commitOf is the keys a generation changed and the time it committed. A
