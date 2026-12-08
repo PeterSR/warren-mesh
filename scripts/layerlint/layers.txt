@@ -57,6 +57,7 @@ sdk/go/link/bootstrap engine
 sdk/go/link/tcplink engine
 sdk/go/supervisor engine
 sdk/go/supervisor/process engine
+sdk/go/supervisor/userunit engine
 
 # composition: wires the engines. Frozen: no new caches, loops or change
 # fingerprints here; mechanisms go in framework packages.

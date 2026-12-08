@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/cmd/internal/userunit"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/process"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/userunit"
 	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 

@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 
-	"github.com/warren-mesh/warren-mesh/cmd/internal/userunit"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/userunit"
 )
 
 type boot struct{}

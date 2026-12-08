@@ -3,7 +3,7 @@ package supervisor
 // The functions in this file are public SDK API and stable from v0.1.0: they
 // are the file primitives a supervisor program needs and a plugin cannot
 // import from the core (plugins use only the SDK). Warren's own plugins
-// (warren-exec, warren-systemd, cmd/internal/userunit) use them.
+// (warren-exec, warren-systemd, sdk/go/supervisor/userunit) use them.
 
 import (
 	"os"
