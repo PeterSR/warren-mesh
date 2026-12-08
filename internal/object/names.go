@@ -2,7 +2,7 @@ package object
 
 import (
 	"encoding/base32"
-	"github.com/warren-mesh/warren-mesh/internal/grammar"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/grammar"
 	"regexp"
 	"slices"
 	"strings"

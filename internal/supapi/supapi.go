@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/grammar"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/grammar"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/httpx"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"

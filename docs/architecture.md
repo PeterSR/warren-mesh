@@ -850,7 +850,7 @@ caches, loops, backoffs or change fingerprints go in it. A mechanism goes in a
 framework package; a new subsystem becomes an engine package that the daemon
 wires up.
 
-**`internal/platform` is placed honestly, not yet split.** It mixes OS calls
+**`sdk/go/lib/platform` is placed honestly, not yet split.** It mixes OS calls
 (the running executable, update support) with Warren's directory layout
 (`dirs*.go` names "warren"), so it sits in vocabulary and `sdk/go/supervisor`
 imports it through a baseline line. Future work: move the OS calls to lib and

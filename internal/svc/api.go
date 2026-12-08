@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/grammar"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/grammar"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )

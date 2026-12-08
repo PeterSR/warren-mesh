@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/grammar"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/grammar"
 )
 
 // Boot writes and removes the entry that starts the supervisor at boot or

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/warren-mesh/warren-mesh/internal/grammar"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/grammar"
 	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )
 

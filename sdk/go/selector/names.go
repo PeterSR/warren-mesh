@@ -1,6 +1,6 @@
 package selector
 
-import "github.com/warren-mesh/warren-mesh/internal/grammar"
+import "github.com/warren-mesh/warren-mesh/sdk/go/lib/grammar"
 
 // IsLabel reports whether s is a label in Warren's sense,
 // [a-z0-9][a-z0-9_-]{0,62}: the form of a node name and of the name part

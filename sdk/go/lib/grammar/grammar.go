@@ -2,6 +2,8 @@
 // labels, relay ids, entry names, service and method names, addresses and
 // allow patterns. These rules are public contract, so every other package
 // asks here instead of making up its own check.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package grammar
 
 import (

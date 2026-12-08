@@ -8,8 +8,8 @@ package supervisor
 import (
 	"os"
 
-	"github.com/warren-mesh/warren-mesh/internal/platform"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/platform"
 )
 
 // DefaultStateBase is the directory under which Warren keeps each mesh's

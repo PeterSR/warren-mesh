@@ -22,7 +22,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/artifact"
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
-	"github.com/warren-mesh/warren-mesh/internal/platform"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/platform"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
 )

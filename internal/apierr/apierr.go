@@ -8,7 +8,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/warren-mesh/warren-mesh/internal/grammar"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/grammar"
 )
 
 // Codes.

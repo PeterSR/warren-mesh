@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
-	"github.com/warren-mesh/warren-mesh/internal/platform"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/platform"
 )
 
 // A mesh name that would put a socket path over the platform limit is

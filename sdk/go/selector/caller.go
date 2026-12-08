@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/warren-mesh/warren-mesh/internal/grammar"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/grammar"
 )
 
 // MaxChildName is the longest Child name: Child is a node-scoped kind, whose

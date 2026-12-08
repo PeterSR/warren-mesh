@@ -24,16 +24,16 @@ sdk/go/lib/upgrade lib
 internal/procobs framework
 
 # vocabulary: names Warren's domain nouns; no long-lived runtime state.
-# internal/platform still mixes OS calls with Warren's directory layout; it
+# sdk/go/lib/platform still mixes OS calls with Warren's directory layout; it
 # is placed here until it is split (see docs/architecture.md, "Layers").
 internal/apierr vocabulary
 internal/burrowproof vocabulary
-internal/grammar vocabulary
+sdk/go/lib/grammar vocabulary
 internal/invite vocabulary
 internal/member vocabulary
 internal/nodekey vocabulary
 internal/object vocabulary
-internal/platform vocabulary
+sdk/go/lib/platform vocabulary
 internal/seal vocabulary
 sdk/go vocabulary
 sdk/go/admission vocabulary

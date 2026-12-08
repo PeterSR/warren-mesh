@@ -32,9 +32,9 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/artifact"
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
-	"github.com/warren-mesh/warren-mesh/internal/platform"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/platform"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/process"
 )
