@@ -99,6 +99,40 @@ func TestReleasedAndKind(t *testing.T) {
 	}
 }
 
+func TestReleaseOnlyAndSkip(t *testing.T) {
+	r := Registry{
+		Modules: synth.Modules,
+		Binaries: []Binary{
+			{Name: "a", Module: ".", GoToolchain: ToolchainRelease},
+			{Name: "b", Module: "bin/p-x", GoToolchain: ToolchainRelease},
+			{Name: "c", Module: "bin/p-x"},
+			{Name: "d", Module: "bin/p-y", GoToolchain: ToolchainRelease},
+		},
+	}
+	for dir, want := range map[string]bool{".": true, "bin/p-x": false, "bin/p-y": true, "api": false} {
+		if got := r.ReleaseOnly(dir); got != want {
+			t.Errorf("ReleaseOnly(%q) = %v, want %v", dir, got, want)
+		}
+	}
+	for _, c := range []struct {
+		dir, goVersion string
+		skip           bool
+	}{
+		{"bin/p-y", "go" + ReleaseGo, false},
+		{"bin/p-y", "go1.0.1", true},
+		{"bin/p-y", "", true},
+		{"bin/p-x", "go1.0.1", false},
+		{"api", "go1.0.1", false},
+	} {
+		if got := r.SkipOnGo(c.dir, c.goVersion); got != c.skip {
+			t.Errorf("SkipOnGo(%q, %q) = %v, want %v", c.dir, c.goVersion, got, c.skip)
+		}
+	}
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(ReleaseGo) {
+		t.Errorf("ReleaseGo %q is not a three-part version", ReleaseGo)
+	}
+}
+
 // TestRepository checks properties of the real registry, never a literal path.
 func TestRepository(t *testing.T) {
 	root, err := RepoRoot()
@@ -136,6 +170,9 @@ func TestRepository(t *testing.T) {
 		files, _ := filepath.Glob(filepath.Join(dir, "*.go"))
 		if len(files) == 0 {
 			t.Errorf("binary %q: main %q has no Go files", b.Name, b.Main)
+		}
+		if b.GoToolchain != "" && b.GoToolchain != ToolchainRelease {
+			t.Errorf("binary %q: GoToolchain %q is neither empty nor %q", b.Name, b.GoToolchain, ToolchainRelease)
 		}
 		if b.Template != "" {
 			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(b.Module), filepath.FromSlash(b.Template))); err != nil {

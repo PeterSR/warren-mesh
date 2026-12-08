@@ -5,11 +5,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/version"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -97,6 +99,7 @@ func (t *tool) gen(args []string) error {
 		problems = append(problems, ".goreleaser.yaml: the generated builds block is out of date; run go run ./scripts/modules gen")
 	}
 	problems = append(problems, t.checkModules()...)
+	problems = append(problems, t.checkReleaseGo()...)
 	problems = append(problems, t.checkDependabot()...)
 	problems = append(problems, t.checkLinked()...)
 	for _, p := range problems {
@@ -217,6 +220,9 @@ func (t *tool) checkModules() []string {
 		if g.Module != m.Path() {
 			out = append(out, fmt.Sprintf("%s/go.mod: module is %q, want %q", m.Dir, g.Module, m.Path()))
 		}
+		if g.Go != "" && version.Compare("go"+g.Go, "go"+modules.ReleaseGo) > 0 {
+			out = append(out, fmt.Sprintf("%s/go.mod: go line %s is above ReleaseGo %s; a toolchain with GOTOOLCHAIN=local would refuse it", m.Dir, g.Go, modules.ReleaseGo))
+		}
 		if goLine == "" {
 			goLine = g.Go
 		} else if g.Go != goLine {
@@ -269,6 +275,42 @@ func (t *tool) checkModules() []string {
 	for _, d := range dirs {
 		if !registered[d] {
 			out = append(out, fmt.Sprintf("%s/go.mod: not in the registry", d))
+		}
+	}
+	return out
+}
+
+// fixedGo matches a setup-go version that names one release, such as
+// go-version: "1.26.11". Values like stable and ${{ matrix.go }} are not fixed.
+var fixedGo = regexp.MustCompile(`(?m)^\s*go-version:\s*["']?(\d+\.\d+\.\d+)["']?\s*(#.*)?$`)
+
+// checkReleaseGo compares every fixed go-version of the workflows with
+// ReleaseGo, so a release and the jobs that vouch for it use one Go.
+func (t *tool) checkReleaseGo() []string {
+	dir := filepath.Join(t.root, ".github", "workflows")
+	files, err := filepath.Glob(filepath.Join(dir, "*.yml"))
+	if err != nil {
+		return []string{".github/workflows: " + err.Error()}
+	}
+	rel := filepath.Join(dir, "release.yml")
+	if !slices.Contains(files, rel) {
+		return []string{".github/workflows/release.yml: missing, so ReleaseGo cannot be compared with its go-version"}
+	}
+	var out []string
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			out = append(out, f+": "+err.Error())
+			continue
+		}
+		ms := fixedGo.FindAllStringSubmatch(string(data), -1)
+		if f == rel && len(ms) == 0 {
+			out = append(out, ".github/workflows/release.yml: no fixed go-version to compare with ReleaseGo")
+		}
+		for _, m := range ms {
+			if m[1] != modules.ReleaseGo {
+				out = append(out, fmt.Sprintf(".github/workflows/%s: go-version %s, want ReleaseGo %s", filepath.Base(f), m[1], modules.ReleaseGo))
+			}
 		}
 	}
 	return out
@@ -347,10 +389,11 @@ func (t *tool) checkDependabot() []string {
 func (t *tool) checkLinked() []string {
 	versions := map[string]map[string]string{} // module path -> version -> first binary that links it
 	var out []string
+	seen := map[string]bool{}
 	for _, b := range t.reg.Binaries {
 		for _, p := range b.Platforms {
 			goos, goarch, _ := strings.Cut(p, "/")
-			cmd := exec.Command("go", "list", "-deps", "-f", "{{with .Module}}{{.Path}} {{.Version}}{{end}}", b.Main)
+			cmd := exec.Command("go", "list", "-deps", "-f", "{{with .Module}}{{.Path}} {{.Version}} {{.GoVersion}}{{end}}", b.Main)
 			cmd.Dir = filepath.Join(t.root, filepath.FromSlash(b.Module))
 			cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 			var stderr bytes.Buffer
@@ -362,8 +405,15 @@ func (t *tool) checkLinked() []string {
 			}
 			for _, line := range strings.Split(string(data), "\n") {
 				f := strings.Fields(line)
-				if len(f) != 2 || modules.InRepo(f[0]) {
+				if len(f) < 2 || modules.InRepo(f[0]) {
 					continue
+				}
+				if len(f) == 3 && b.GoToolchain == modules.ToolchainRelease && version.Compare("go"+f[2], "go"+modules.ReleaseGo) > 0 {
+					msg := fmt.Sprintf("%s links %s %s, whose go line %s is above ReleaseGo %s", b.Name, f[0], f[1], f[2], modules.ReleaseGo)
+					if !seen[msg] {
+						seen[msg] = true
+						out = append(out, msg)
+					}
 				}
 				if versions[f[0]] == nil {
 					versions[f[0]] = map[string]string{}

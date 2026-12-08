@@ -155,6 +155,45 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - run: go run ./scripts/modules go test -count=1 -- ./sdk/go/testkit/warrentest/...
 
+  wireguard:
+    # The WireGuard link plugin links gVisor, which reaches into the Go
+    # runtime (constants, type layouts, linknames), so it is built and tested on
+    # the release Go only (modules.ReleaseGo). The module tool skips it on any
+    # other Go, which keeps the test matrix above green. GOTOOLCHAIN=local makes
+    # a go line above the release Go an error instead of a download.
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.11"
+          cache-dependency-path: "**/go.sum"
+      - name: vet for the platforms of the plugin
+        run: |
+          go run ./scripts/modules go vet -- ./plugins/warren-link-wireguard-netstack/...
+          go run ./scripts/modules -goos darwin go vet -- ./plugins/warren-link-wireguard-netstack/...
+          go run ./scripts/modules -goos windows go vet -- ./plugins/warren-link-wireguard-netstack/...
+      - name: build all six platforms, linking gVisor
+        if: matrix.runner == 'ubuntu-latest'
+        run: go run ./scripts/xbuild
+      - name: gVisor gate, items 1 and 2 (go lines, compatibility with this Go, both architectures)
+        run: go run ./scripts/modules go test -race -count=1 -- ./plugins/warren-link-wireguard-netstack/internal/gvisorcompat/
+      - name: gVisor gate, item 3 (the spike pair carries 16 MiB, fifty times on amd64, once on arm64)
+        run: |
+          count=1
+          if [ "$(go env GOARCH)" = amd64 ]; then count=50; fi
+          go run ./scripts/modules go test -race -count="$count" -- ./plugins/warren-link-wireguard-netstack/internal/spike/
+      - name: the module's tests
+        run: go run ./scripts/modules go test -race -count=1 -- ./plugins/warren-link-wireguard-netstack/...
+
   lint:
     runs-on: ubuntu-latest
     steps:

@@ -19,6 +19,15 @@ const Root = "github.com/warren-mesh/warren-mesh"
 // SDK is the directory of the SDK module.
 const SDK = "sdk/go"
 
+// ReleaseGo is the Go release every release binary is built with. The release
+// workflow and every fixed go-version of the CI workflows carry the same
+// literal, which gen -check compares with this constant. Raise them together.
+const ReleaseGo = "1.26.11"
+
+// ToolchainRelease is the value of Binary.GoToolchain that ties a binary to
+// ReleaseGo.
+const ToolchainRelease = "release"
+
 // Kind says what a module is for. The words are chosen so that no package
 // move touches them.
 type Kind string
@@ -52,6 +61,16 @@ type Binary struct {
 	Released  bool     // built by goreleaser, signed into presets and bundles
 	Ldflags   string   // extra -X flags beyond channel and prerelease
 	Template  string   // module-relative path of <name>.warren.yaml, "" if none
+	// GoToolchain is "" for a binary that builds on any supported Go, or
+	// ToolchainRelease for one that is built and tested on ReleaseGo only (it
+	// links runtime internals, so another Go may not link or run it). The
+	// module tool skips a module whose binaries all say so when the Go in use
+	// is not ReleaseGo, and the wireguard CI job tests it.
+	GoToolchain string
+	// RootTestStub is set for a binary whose real build the root module's
+	// tests must not compile (it is large, or needs ReleaseGo): testbin.Build
+	// builds a stub for it and testbin.BuildReal the real binary.
+	RootTestStub bool
 }
 
 // Platforms is every platform Warren builds for.
@@ -75,6 +94,7 @@ var Repo = Registry{
 		{Dir: "plugins/warren-exec", Kind: KindPlugin},
 		{Dir: "plugins/warren-link-ssh", Kind: KindPlugin},
 		{Dir: "plugins/warren-link-tcp", Kind: KindPlugin},
+		{Dir: "plugins/warren-link-wireguard-netstack", Kind: KindPlugin},
 		{Dir: "plugins/warren-systemd", Kind: KindPlugin},
 		{Dir: "plugins/warren-tailscale", Kind: KindPlugin},
 		{Dir: "plugins/warren-update", Kind: KindPlugin},
@@ -89,7 +109,32 @@ var Repo = Registry{
 		{Name: "warren-tailscale", Module: "plugins/warren-tailscale", Main: ".", Platforms: Platforms, Released: true, Template: "warren-tailscale.warren.yaml"},
 		{Name: "warren-update", Module: "plugins/warren-update", Main: ".", Platforms: Platforms, Released: true, Template: "warren-update.warren.yaml"},
 		{Name: "warren-bench", Module: "plugins/warren-bench", Main: ".", Platforms: Platforms, Template: "warren-bench.warren.yaml"},
+		{Name: "warren-link-wireguard-netstack", Module: "plugins/warren-link-wireguard-netstack", Main: ".", Platforms: Platforms,
+			Template: "warren-link-wireguard-netstack.warren.yaml", GoToolchain: ToolchainRelease, RootTestStub: true},
 	},
+}
+
+// ReleaseOnly reports whether the module has binaries and all of them are
+// built on ReleaseGo only.
+func (r Registry) ReleaseOnly(dir string) bool {
+	n := 0
+	for _, b := range r.Binaries {
+		if b.Module != dir {
+			continue
+		}
+		if b.GoToolchain != ToolchainRelease {
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
+
+// SkipOnGo reports whether a module is skipped by tools running on the Go
+// version goVersion (the output of go env GOVERSION, such as "go1.26.8"):
+// those of a module that is ReleaseOnly when it is not ReleaseGo.
+func (r Registry) SkipOnGo(dir, goVersion string) bool {
+	return r.ReleaseOnly(dir) && goVersion != "go"+ReleaseGo
 }
 
 // Tools are the linters the module tool runs, pinned in one place.

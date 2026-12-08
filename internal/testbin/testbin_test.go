@@ -50,3 +50,35 @@ func TestBuildPrebuiltAndUnknown(t *testing.T) {
 		t.Error("an unregistered binary was built")
 	}
 }
+
+func TestRootTestStubBinaries(t *testing.T) {
+	var stubbed []string
+	for _, b := range modules.Repo.Binaries {
+		if b.RootTestStub {
+			stubbed = append(stubbed, b.Name)
+		}
+	}
+	if len(stubbed) == 0 {
+		t.Skip("no binary is a RootTestStub binary")
+	}
+	dir := t.TempDir()
+	pre := t.TempDir()
+	for _, name := range stubbed {
+		if err := BuildTo(context.Background(), dir, name); err == nil {
+			t.Errorf("Build built %s, a RootTestStub binary, for real", name)
+		}
+		// BuildReal takes the real binary, here from the prebuilt directory.
+		if err := os.WriteFile(filepath.Join(pre, name), []byte("real"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(PrebuiltEnv, pre)
+	if err := BuildRealTo(context.Background(), dir, stubbed...); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range stubbed {
+		if got, _ := os.ReadFile(filepath.Join(dir, name)); string(got) != "real" {
+			t.Errorf("BuildReal of %s did not use the prebuilt real binary: %q", name, got)
+		}
+	}
+}

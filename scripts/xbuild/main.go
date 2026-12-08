@@ -1,6 +1,7 @@
 // Command xbuild builds every package of every module of internal/modules
 // for each platform Warren supports, cgo-free, and fails if any target does
-// not build. Run it from the repository root: go run ./scripts/xbuild
+// not build. A module that is built on the release Go only (see
+// modules.Binary.GoToolchain) is left out on any other Go. Run it from the repository root: go run ./scripts/xbuild
 package main
 
 import (
@@ -14,11 +15,19 @@ import (
 )
 
 func main() {
+	goVersion := ""
+	if out, err := exec.Command("go", "env", "GOVERSION").Output(); err == nil {
+		goVersion = strings.TrimSpace(string(out))
+	}
 	failed := 0
 	for _, t := range modules.Platforms {
 		goos, goarch, _ := strings.Cut(t, "/")
 		ok := true
 		for _, m := range modules.Repo.Modules {
+			if modules.Repo.SkipOnGo(m.Dir, goVersion) {
+				fmt.Printf("skip %s (module %s is built on go%s only, this is %s)\n", t, m.Dir, modules.ReleaseGo, goVersion)
+				continue
+			}
 			// -o os.DevNull: a module with one main package writes no binary into its directory.
 			cmd := exec.Command("go", "build", "-o", os.DevNull, "./...")
 			cmd.Dir = filepath.FromSlash(m.Dir)

@@ -49,6 +49,7 @@ type tool struct {
 	root           string
 	stdout, stderr io.Writer
 	goos, goarch   string
+	version        string // go env GOVERSION, read once
 }
 
 func (t *tool) run(args []string) error {

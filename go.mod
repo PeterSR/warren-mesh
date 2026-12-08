@@ -1,6 +1,6 @@
 module github.com/warren-mesh/warren-mesh
 
-go 1.26.0
+go 1.26.3
 
 require (
 	aead.dev/minisign v0.3.0

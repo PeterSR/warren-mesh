@@ -88,12 +88,19 @@ func route(r modules.Registry, patterns []string) ([]string, map[string][]string
 
 // plan returns the children for "<prog> <args>": every module when there is
 // no "--", else one per module that owns a pattern after it.
+//
+// A module whose binaries are all built on ReleaseGo only is skipped, with a
+// line on stderr, when the Go in use is another (see skipped). A go mod
+// command is the exception: it needs no particular Go.
 func (t *tool) plan(prog string, args []string) ([]spec, error) {
 	env := t.childEnv()
 	i := slices.Index(args, "--")
 	if i < 0 {
 		var out []spec
 		for _, m := range t.reg.Modules {
+			if t.skipped(m.Dir, prog, args) {
+				continue
+			}
 			out = append(out, spec{Module: m.Dir, Name: prog, Args: args, Env: env})
 		}
 		return out, nil
@@ -107,10 +114,44 @@ func (t *tool) plan(prog string, args []string) ([]spec, error) {
 	}
 	var out []spec
 	for _, dir := range order {
+		if t.skipped(dir, prog, args[:i]) {
+			continue
+		}
 		a := append(slices.Clone(args[:i]), byMod[dir]...)
 		out = append(out, spec{Module: dir, Name: prog, Args: a, Env: env})
 	}
 	return out, nil
+}
+
+// skipped reports whether a module is left out of a command because it is
+// built on ReleaseGo only and the Go in use is not that, and says so on
+// stderr. go mod commands run everywhere.
+func (t *tool) skipped(dir, prog string, args []string) bool {
+	if filepath.Base(prog) == "go" && len(args) > 0 && args[0] == "mod" {
+		return false
+	}
+	if !t.reg.ReleaseOnly(dir) {
+		return false
+	}
+	v := t.goVersion()
+	if !t.reg.SkipOnGo(dir, v) {
+		return false
+	}
+	fmt.Fprintf(t.stderr, "== %s: skipped, it is built and tested on go%s only (this is %s)\n", dir, modules.ReleaseGo, v)
+	return true
+}
+
+// goVersion is the Go the children run: go env GOVERSION at the repository
+// root, read once (a test sets the field instead).
+func (t *tool) goVersion() string {
+	if t.version == "" {
+		cmd := exec.Command("go", "env", "GOVERSION")
+		cmd.Dir = t.root
+		cmd.Env = append(os.Environ(), "GOWORK=off")
+		out, _ := cmd.Output()
+		t.version = strings.TrimSpace(string(out))
+	}
+	return t.version
 }
 
 // childEnv is what every child gets: the workspace off, and the target set
@@ -213,6 +254,9 @@ func (t *tool) buildSpecs(outDir string, trim bool, vcs, ldflags string, names [
 	var out []spec
 	for _, b := range t.reg.Binaries {
 		if len(names) > 0 && !slices.Contains(names, b.Name) {
+			continue
+		}
+		if t.skipped(b.Module, "go", []string{"build"}) {
 			continue
 		}
 		a := []string{"build"}

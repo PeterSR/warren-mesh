@@ -377,3 +377,100 @@ func TestBuildRuns(t *testing.T) {
 		t.Error("a binary landed in the module directory")
 	}
 }
+
+func TestReleaseGoLiterals(t *testing.T) {
+	flow := func(v string) string {
+		return "jobs:\n  a:\n    steps:\n      - uses: x\n        with:\n          go-version: " + v + " # note\n          cache: false\n"
+	}
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"clean": {map[string]string{
+			".github/workflows/release.yml": flow(`"` + modules.ReleaseGo + `"`),
+			".github/workflows/test.yml":    flow("stable") + flow("${{ matrix.go }}") + flow(`"`+modules.ReleaseGo+`"`),
+		}, ""},
+		"release differs": {map[string]string{".github/workflows/release.yml": flow(`"1.0.1"`)}, "release.yml: go-version 1.0.1"},
+		"test differs": {map[string]string{
+			".github/workflows/release.yml": flow(`"` + modules.ReleaseGo + `"`),
+			".github/workflows/test.yml":    flow(`"1.0.1"`),
+		}, "test.yml: go-version 1.0.1"},
+		"no release file":   {map[string]string{".github/workflows/test.yml": flow("stable")}, "release.yml: missing"},
+		"release not fixed": {map[string]string{".github/workflows/release.yml": flow("stable")}, "no fixed go-version"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTree(t, dir, c.files)
+			tl, _, _ := newTool(synth(), dir)
+			got := strings.Join(tl.checkReleaseGo(), "\n")
+			if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
+				t.Errorf("problems %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestGoLineAboveReleaseGo(t *testing.T) {
+	api := modules.Root + "/api"
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"go.mod":         mod(modules.Root, "1.26.3", "require "+api+" v0.0.0-1\nreplace "+api+" => ./api\n"),
+		"api/go.mod":     mod(api, "1.26.3", ""),
+		"bin/p-x/go.mod": mod(modules.Root+"/bin/p-x", "1.99.0", "require "+api+" v0.0.0-1\nreplace "+api+" => ../../api\n"),
+		"bin/p-y/go.mod": mod(modules.Root+"/bin/p-y", "1.26.3", "require "+api+" v0.0.0-1\nreplace "+api+" => ../../api\n"),
+	})
+	tl, _, _ := newTool(synth(), dir)
+	got := strings.Join(tl.checkModules(), "\n")
+	if !strings.Contains(got, "bin/p-x/go.mod: go line 1.99.0 is above ReleaseGo") {
+		t.Errorf("problems %q", got)
+	}
+	if strings.Contains(got, "bin/p-y/go.mod: go line 1.26.3 is above") {
+		t.Errorf("a go line below ReleaseGo was refused: %q", got)
+	}
+}
+
+// TestReleaseOnlyModuleIsSkippedOffReleaseGo runs go commands over a
+// registry whose plugin is built on the release Go only, as a tool on
+// another Go sees it: that module is left out, and so are its binaries in a
+// build, but go mod commands still run there.
+func TestReleaseOnlyModuleIsSkippedOffReleaseGo(t *testing.T) {
+	dir := t.TempDir()
+	r := synth()
+	r.Binaries = []modules.Binary{{Name: "p-y", Module: "bin/p-y", Main: ".", Platforms: modules.Platforms, GoToolchain: modules.ToolchainRelease}}
+	writeTree(t, dir, map[string]string{
+		"go.mod":         mod(modules.Root, "1.26.3", ""),
+		"api/go.mod":     mod(modules.Root+"/api", "1.26.3", ""),
+		"bin/p-x/go.mod": mod(modules.Root+"/bin/p-x", "1.26.3", ""),
+		"bin/p-y/go.mod": mod(modules.Root+"/bin/p-y", "1.26.3", ""),
+		"bin/p-y/a.go":   "package main\nfunc main() {}\n",
+	})
+	list := func(version string, args ...string) (string, string) {
+		tl, out, errb := newTool(r, dir)
+		tl.version = version
+		if err := tl.run(args); err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), errb.String()
+	}
+	out, errb := list("go1.0.1", "go", "list", "-m")
+	if strings.Contains(out, "bin/p-y") || !strings.Contains(errb, "== bin/p-y: skipped") {
+		t.Errorf("off the release Go: stdout %q, stderr %q", out, errb)
+	}
+	out, errb = list("go"+modules.ReleaseGo, "go", "list", "-m")
+	if !strings.Contains(out, "bin/p-y") || strings.Contains(errb, "skipped") {
+		t.Errorf("on the release Go: stdout %q, stderr %q", out, errb)
+	}
+	out, errb = list("go1.0.1", "go", "list", "--", "./bin/p-y")
+	if out != "" || !strings.Contains(errb, "skipped") {
+		t.Errorf("a routed command: stdout %q, stderr %q", out, errb)
+	}
+	_, errb = list("go1.0.1", "go", "mod", "edit", "-print")
+	if strings.Contains(errb, "skipped") {
+		t.Errorf("go mod was skipped: %q", errb)
+	}
+	outDir := filepath.Join(dir, "out")
+	_, errb = list("go1.0.1", "build", "-o", outDir)
+	if _, err := os.Stat(filepath.Join(outDir, "p-y")); err == nil || !strings.Contains(errb, "skipped") {
+		t.Errorf("a build off the release Go: %v %q", err, errb)
+	}
+}

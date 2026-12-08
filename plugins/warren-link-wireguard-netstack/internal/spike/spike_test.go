@@ -1,0 +1,213 @@
+package spike
+
+import (
+	"context"
+	"crypto/sha256"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"testing"
+
+	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
+)
+
+// streamBytes is the size of the stream the gate carries (gate item 3).
+const streamBytes = 16 << 20
+
+func loopback(port uint16) netip.AddrPort {
+	return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
+}
+
+func newPair(t *testing.T) (a, b *Node) {
+	t.Helper()
+	a, err := NewNode(netip.MustParseAddr("10.1.0.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	b, err = NewNode(netip.MustParseAddr("10.1.0.2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	return a, b
+}
+
+func ports(t *testing.T, a, b *Node) (pa, pb uint16) {
+	t.Helper()
+	pa, err := a.ListenPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb, err = b.ListenPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pa, pb
+}
+
+// echo carries one request through the tunnel from a to b and back.
+func echo(t *testing.T, a, b *Node) {
+	t.Helper()
+	ln, err := b.Net.ListenTCPAddrPort(netip.AddrPortFrom(b.Addr, 7000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	done := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer c.Close()
+		_, err = io.Copy(c, c)
+		done <- err
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Timeout())
+	defer cancel()
+	c, err := a.Net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(b.Addr, 7000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != "ping" {
+		t.Fatalf("echo: %q %v", got, err)
+	}
+	c.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRoamingThroughCandidateSet asserts the premise of the candidate-set
+// design (wg-link design 5.11): with the peer written as a set of one dead
+// and one real address, the handshake completes and WireGuard's roaming
+// replaces the set by the address that answered, on both sides, without the
+// bind doing anything.
+func TestRoamingThroughCandidateSet(t *testing.T) {
+	a, b := newPair(t)
+	pa, pb := ports(t, a, b)
+
+	dead, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}) // bound, never read
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dead.Close()
+
+	a.Bind.SetCandidates(b.Public, []netip.AddrPort{dead.LocalAddr().(*net.UDPAddr).AddrPort(), loopback(pb)})
+	if err := a.AddPeer(b, SetPrefix+b.Public); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddPeer(a, ""); err != nil { // b has no endpoint for a: it learns one
+		t.Fatal(err)
+	}
+	if ep, _ := a.PeerEndpoint(b); ep != SetPrefix+b.Public {
+		t.Fatalf("before any packet a holds %q", ep)
+	}
+
+	echo(t, a, b)
+
+	testwait.For(t, "a's endpoint for b to roam to b's real address", func() bool {
+		ep, _ := a.PeerEndpoint(b)
+		return ep == loopback(pb).String()
+	})
+	testwait.For(t, "b to learn a's address from a's packets", func() bool {
+		ep, _ := b.PeerEndpoint(a)
+		return ep == loopback(pa).String()
+	})
+}
+
+// TestStreamThroughLossyForwarder carries streamBytes through a seeded
+// lossy relay between two devices that each know the other only by a
+// candidate set of the relay's face, and compares the digest of what
+// arrived. The relay is the only path, so a pass shows roaming pinned the
+// relay's addresses and that gVisor's TCP recovered from the drops.
+func TestStreamThroughLossyForwarder(t *testing.T) {
+	a, b := newPair(t)
+	pa, pb := ports(t, a, b)
+	f, err := newForwarder(loopback(pa), loopback(pb), 7, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	a.Bind.SetCandidates(b.Public, []netip.AddrPort{f.AddrA()})
+	b.Bind.SetCandidates(a.Public, []netip.AddrPort{f.AddrB()})
+	if err := a.AddPeer(b, SetPrefix+b.Public); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddPeer(a, SetPrefix+a.Public); err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := b.Net.ListenTCPAddrPort(netip.AddrPortFrom(b.Addr, 8000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	type result struct {
+		sum [sha256.Size]byte
+		n   int64
+		err error
+	}
+	got := make(chan result, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			got <- result{err: err}
+			return
+		}
+		defer c.Close()
+		h := sha256.New()
+		n, err := io.Copy(h, c)
+		var r result
+		copy(r.sum[:], h.Sum(nil))
+		r.n, r.err = n, err
+		got <- r
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Timeout())
+	defer cancel()
+	c, err := a.Net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(b.Addr, 8000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sha256.New()
+	rng := rand.NewChaCha8([32]byte{1, 2, 3})
+	chunk := make([]byte, 32<<10)
+	for sent := 0; sent < streamBytes; sent += len(chunk) {
+		rng.Read(chunk)
+		want.Write(chunk)
+		if _, err := c.Write(chunk); err != nil {
+			t.Fatalf("write at %d: %v", sent, err)
+		}
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := testwait.Recv(t, got, "the receiver to see the end of the stream")
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if r.n != streamBytes {
+		t.Fatalf("received %d bytes, want %d", r.n, streamBytes)
+	}
+	if string(r.sum[:]) != string(want.Sum(nil)) {
+		t.Fatal("the stream arrived with the wrong content")
+	}
+	if f.droppedCount(dirAtoB)+f.droppedCount(dirBtoA) == 0 {
+		t.Error("the forwarder dropped nothing; the loss path was not exercised")
+	}
+	if ep, _ := a.PeerEndpoint(b); ep != f.AddrA().String() {
+		t.Errorf("a's endpoint for b is %q, want the forwarder's %s", ep, f.AddrA())
+	}
+	if ep, _ := b.PeerEndpoint(a); ep != f.AddrB().String() {
+		t.Errorf("b's endpoint for a is %q, want the forwarder's %s", ep, f.AddrB())
+	}
+}
