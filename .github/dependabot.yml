@@ -8,6 +8,7 @@ updates:
     directories:
       - "/"
       - "/sdk/go"
+      - "/plugins/*"
     schedule:
       interval: monthly
     # One pull request bumps a module shared by several go.mod files.

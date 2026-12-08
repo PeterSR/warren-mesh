@@ -71,11 +71,12 @@ var Repo = Registry{
 	Modules: []Module{
 		{Dir: ".", Kind: KindCore},
 		{Dir: "sdk/go", Kind: KindAPI},
+		{Dir: "plugins/warren-exec", Kind: KindPlugin},
 	},
 	Binaries: []Binary{
 		{Name: "warren", Module: ".", Main: "./cmd/warren", Platforms: Platforms, Released: true,
 			Ldflags: "-X " + Root + "/internal/bundle.trustedReleaseKeys={{ .Env.WARREN_RELEASE_KEYS }}"},
-		{Name: "warren-exec", Module: ".", Main: "./plugins/warren-exec", Platforms: Platforms, Released: true},
+		{Name: "warren-exec", Module: "plugins/warren-exec", Main: ".", Platforms: Platforms, Released: true},
 		{Name: "warren-systemd", Module: ".", Main: "./plugins/warren-systemd", Platforms: linuxOnly, Released: true},
 		{Name: "warren-link-tcp", Module: ".", Main: "./plugins/warren-link-tcp", Platforms: Platforms, Released: true, Template: "plugins/warren-link-tcp/warren-link-tcp.warren.yaml"},
 		{Name: "warren-link-ssh", Module: ".", Main: "./plugins/warren-link-ssh", Platforms: Platforms, Released: true, Template: "plugins/warren-link-ssh/warren-link-ssh.warren.yaml"},

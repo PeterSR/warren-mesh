@@ -26,7 +26,8 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }} -X github.com/warren-mesh/warren-mesh/internal/bundle.trustedReleaseKeys={{ .Env.WARREN_RELEASE_KEYS }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-exec
-    main: ./plugins/warren-exec
+    dir: plugins/warren-exec
+    main: .
     binary: warren-exec
     env:
       - CGO_ENABLED=0
