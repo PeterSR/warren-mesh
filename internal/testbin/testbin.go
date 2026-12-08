@@ -23,6 +23,10 @@ import (
 // copied instead of built.
 const PrebuiltEnv = "WARREN_E2E_PREBUILT"
 
+// stubPackage is the root module's package that Build builds for a
+// RootTestStub binary.
+const stubPackage = "internal/testbin/stub"
+
 // ErrNeedsReleaseGo is what BuildRealTo returns for a binary that is built on
 // modules.ReleaseGo only when the Go in use is another.
 var ErrNeedsReleaseGo = errors.New("testbin: the binary is built on the release Go only")
@@ -30,8 +34,9 @@ var ErrNeedsReleaseGo = errors.New("testbin: the binary is built on the release 
 // Build builds the named registry binaries into dir, as dir/<name>
 // (<name>.exe on Windows), and fails the test if it cannot. A binary marked
 // RootTestStub is not built here, so that root tests do not compile what is
-// large or needs the release Go: the stub that stands in for it is not built
-// yet, and Build fails for it. BuildReal builds it.
+// large or needs the release Go: the stub (internal/testbin/stub), a program
+// that waits for SIGTERM and exits 0, is built under its name instead.
+// BuildReal builds the real one.
 func Build(t testing.TB, ctx context.Context, dir string, names ...string) {
 	t.Helper()
 	if err := BuildTo(ctx, dir, names...); err != nil {
@@ -66,7 +71,7 @@ func BuildRealTo(ctx context.Context, dir string, names ...string) error {
 	return buildTo(ctx, dir, true, names)
 }
 
-func buildTo(ctx context.Context, dir string, real bool, names []string) error {
+func buildTo(ctx context.Context, outDir string, real bool, names []string) error {
 	root, err := modules.RepoRoot()
 	if err != nil {
 		return err
@@ -80,10 +85,8 @@ func buildTo(ctx context.Context, dir string, real bool, names []string) error {
 		if !ok {
 			return fmt.Errorf("testbin: %q is not a registered binary", name)
 		}
-		if b.RootTestStub && !real {
-			return fmt.Errorf("testbin: %s is a RootTestStub binary and its stub is not built yet; use BuildReal", name)
-		}
-		out := filepath.Join(dir, name+suffix)
+		out := filepath.Join(outDir, name+suffix)
+		stub := b.RootTestStub && !real
 		if pre := os.Getenv(PrebuiltEnv); pre != "" {
 			data, err := os.ReadFile(filepath.Join(pre, name+suffix))
 			if err == nil {
@@ -93,11 +96,17 @@ func buildTo(ctx context.Context, dir string, real bool, names []string) error {
 				continue
 			}
 		}
-		cmd := exec.CommandContext(ctx, "go", "build", "-o", out, b.Main)
-		cmd.Dir = filepath.Join(root, filepath.FromSlash(b.Module))
+		pkg, modDir := b.Main, filepath.Join(root, filepath.FromSlash(b.Module))
+		if stub {
+			// The stub belongs to the root module and needs neither the
+			// binary's dependencies nor the release Go.
+			pkg, modDir = "./"+stubPackage, root
+		}
+		cmd := exec.CommandContext(ctx, "go", "build", "-o", out, pkg)
+		cmd.Dir = modDir
 		cmd.Env = append(os.Environ(), "GOWORK=off")
-		if b.GoToolchain == modules.ToolchainRelease {
-			if v := goVersion(ctx, cmd.Dir); v != "go"+modules.ReleaseGo {
+		if b.GoToolchain == modules.ToolchainRelease && !stub {
+			if v := goVersion(ctx, modDir); v != "go"+modules.ReleaseGo {
 				return fmt.Errorf("%w: %s needs go%s, this is %s", ErrNeedsReleaseGo, name, modules.ReleaseGo, v)
 			}
 		}

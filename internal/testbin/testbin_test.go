@@ -1,13 +1,17 @@
 package testbin
 
 import (
+	"bufio"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strings"
+	"runtime"
+	"syscall"
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/modules"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 func TestTemplates(t *testing.T) {
@@ -63,23 +67,56 @@ func TestRootTestStubBinaries(t *testing.T) {
 		t.Skip("no binary is a RootTestStub binary")
 	}
 	dir := t.TempDir()
+	// Build takes the stub, on any Go and without the binary's module.
+	if err := BuildTo(context.Background(), dir, stubbed...); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range stubbed {
+		file := filepath.Join(dir, name)
+		if runtime.GOOS == "windows" {
+			file += ".exe"
+		}
+		if err := fsutil.CheckNotScript(file); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if runtime.GOOS == "windows" {
+			continue // no SIGTERM to send
+		}
+		cmd := exec.Command(file, "any", "arguments")
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		line, err := bufio.NewReader(out).ReadString('\n')
+		if err != nil || line != "ready\n" {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("%s: first line %q, %v", name, line, err)
+		}
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("%s did not exit 0 on SIGTERM: %v", name, err)
+		}
+	}
+	// BuildReal takes the real binary, here from the prebuilt directory.
 	pre := t.TempDir()
 	for _, name := range stubbed {
-		// The refusal itself, not another failure such as a Go that is not the release Go.
-		if err := BuildTo(context.Background(), dir, name); err == nil || !strings.Contains(err.Error(), "RootTestStub") {
-			t.Errorf("Build of %s, a RootTestStub binary: %v (want the RootTestStub refusal)", name, err)
-		}
-		// BuildReal takes the real binary, here from the prebuilt directory.
 		if err := os.WriteFile(filepath.Join(pre, name), []byte("real"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv(PrebuiltEnv, pre)
-	if err := BuildRealTo(context.Background(), dir, stubbed...); err != nil {
+	real := t.TempDir()
+	if err := BuildRealTo(context.Background(), real, stubbed...); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range stubbed {
-		if got, _ := os.ReadFile(filepath.Join(dir, name)); string(got) != "real" {
+		if got, _ := os.ReadFile(filepath.Join(real, name)); string(got) != "real" {
 			t.Errorf("BuildReal of %s did not use the prebuilt real binary: %q", name, got)
 		}
 	}

@@ -76,6 +76,7 @@ scripts/... cmd
 internal/apidocs test-only
 internal/e2e/... test-only
 internal/testbin test-only
+internal/testbin/stub test-only
 plugins/warren-tailscale/internal/tailscale/fakets test-only
 scripts/installtest test-only
 sdk/go/testkit/conntest test-only

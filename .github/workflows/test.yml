@@ -195,11 +195,11 @@ jobs:
         run: go run ./scripts/xbuild
       - name: gVisor gate, items 1 and 2 (go lines, compatibility with this Go, both architectures)
         run: go run ./scripts/modules go test -race -count=1 -- ./plugins/warren-link-wireguard-netstack/internal/gvisorcompat/
-      - name: gVisor gate, item 3 (the spike pair carries 16 MiB, fifty times on amd64, once on arm64)
+      - name: gVisor gate, item 3 (the pair tests, including 16 MiB through a lossy relay, fifty times on amd64, once on arm64)
         run: |
           count=1
           if [ "$(go env GOARCH)" = amd64 ]; then count=50; fi
-          go run ./scripts/modules go test -race -count="$count" -run 'TestStreamThroughLossyForwarder$' -- ./plugins/warren-link-wireguard-netstack/internal/spike/
+          go run ./scripts/modules go test -race -count="$count" -run 'TestPacketLossStream$|TestPairJoinAdvertHandshakeAndStream$' -- ./plugins/warren-link-wireguard-netstack/internal/wgrun/
       - name: the module's tests
         run: go run ./scripts/modules go test -race -count=1 -- ./plugins/warren-link-wireguard-netstack/...
 
