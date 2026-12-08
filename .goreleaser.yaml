@@ -96,7 +96,8 @@ builds:
       - -s -w -X github.com/warren-mesh/warren-mesh/sdk/go/version.channel={{ if .IsSnapshot }}dev{{ else }}release{{ end }} -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease={{ .Prerelease }}
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: warren-update
-    main: ./plugins/warren-update
+    dir: plugins/warren-update
+    main: .
     binary: warren-update
     env:
       - CGO_ENABLED=0
