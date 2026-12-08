@@ -81,8 +81,8 @@ func (d *Daemon) checkGuards() {
 
 // guardPluginsReady reports whether every plugin the guarded generation
 // replaced is ready: no role or object of it failed to reconcile, every
-// Link it touches is up, and every managed Program filling a role it
-// touches runs.
+// Link it touches is up unless the Program filling it is stopped, and every
+// managed Program filling a role it touches runs.
 func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 	gen, err := d.node.Store().Generation(g.Gen)
 	if err != nil {
@@ -114,7 +114,11 @@ func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 			if roleKind == "" || !(touched || changed[roleKind+"/"+id]) {
 				continue
 			}
-			if roleKind == object.KindLink {
+			// A stopped Program fills its Link no more: the Link is expected
+			// to be down, and whether it had gone down yet is a race. If
+			// that was the sender's last route, nothing confirms the change
+			// and the guard rolls it back.
+			if roleKind == object.KindLink && (p.External || p.Enabled) {
 				srv := links[id]
 				if srv == nil {
 					return false
