@@ -13,10 +13,10 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/svc"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/client"
-	"github.com/warren-mesh/warren-mesh/sdk/link"
-	"github.com/warren-mesh/warren-mesh/sdk/link/tcplink"
-	"github.com/warren-mesh/warren-mesh/sdk/selector"
+	"github.com/warren-mesh/warren-mesh/sdk/go/client"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
+	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )
 
 type node struct {

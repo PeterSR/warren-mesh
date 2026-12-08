@@ -8,7 +8,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
-	"github.com/warren-mesh/warren-mesh/sdk/selector"
+	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )
 
 // serviceMux is the service API on one component's service.sock.

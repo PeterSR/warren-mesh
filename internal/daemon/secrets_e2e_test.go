@@ -20,9 +20,9 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/client"
-	"github.com/warren-mesh/warren-mesh/sdk/selector"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/client"
+	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 // syncBuffer collects log lines from several goroutines.

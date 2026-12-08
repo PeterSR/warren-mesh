@@ -1,4 +1,4 @@
-// Package process is a supervisor Backend (sdk/supervisor) that runs each
+// Package process is a supervisor Backend (sdk/go/supervisor) that runs each
 // launch as a plain child process: in its own process group on unix, with
 // a pid record and its identity (start time, executable) kept under the
 // mesh's state directory so a restarted supervisor can adopt or stop it,

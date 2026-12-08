@@ -15,7 +15,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/conntest"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/client"
+	"github.com/warren-mesh/warren-mesh/sdk/go/client"
 )
 
 // fake serves handler on a component dir's service.sock, like Warren would.

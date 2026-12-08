@@ -13,7 +13,7 @@ info:
     client. A new handshake replaces the plugin's old session. A check
     unanswered after the Admission's `timeout` (default 10 seconds, at most
     60) counts as a `reject` with error `timeout`; when the session ends, its
-    open checks count as `pass`. sdk/admission is the plugin's side.
+    open checks count as `pass`. sdk/go/admission is the plugin's side.
 servers:
   - url: http://warren
     description: The unix socket admission.sock in the program directory.

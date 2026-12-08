@@ -14,14 +14,14 @@ import (
 var covered = map[string]string{
 	"admission.yaml":    "internal/admission TestAdmissionMatchesOpenAPI",
 	"control.yaml":      "internal/daemon TestControlMatchesItsOpenAPIDocument",
-	"dial.yaml":         "sdk/link and sdk/link/bootstrap",
-	"instream.yaml":     "sdk/client TestInStreamMatchesItsOpenAPIDocument",
+	"dial.yaml":         "sdk/go/link and sdk/go/link/bootstrap",
+	"instream.yaml":     "sdk/go/client TestInStreamMatchesItsOpenAPIDocument",
 	"link.yaml":         "internal/linkapi",
 	"peer-objects.yaml": "internal/peer TestObjectPeerOpenAPI",
 	"peer.yaml":         "internal/svc",
 	"service.yaml":      "internal/svc",
 	"store.yaml":        "internal/daemon (store API)",
-	"supervisor.yaml":   "internal/supapi and sdk/supervisor",
+	"supervisor.yaml":   "internal/supapi and sdk/go/supervisor",
 	"update.yaml":       "internal/apidocs TestUpdateProtocolDocument",
 }
 

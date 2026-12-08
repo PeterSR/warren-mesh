@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/cmd/internal/userunit"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor/process"
-	"github.com/warren-mesh/warren-mesh/sdk/version"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/process"
+	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 
 func run(args []string) error {

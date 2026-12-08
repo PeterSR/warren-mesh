@@ -16,7 +16,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/supapi"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 var t0 = time.Date(2026, 12, 5, 23, 12, 5, 0, time.UTC)

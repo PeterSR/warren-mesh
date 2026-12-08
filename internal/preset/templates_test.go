@@ -13,7 +13,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/warren-mesh/warren-mesh/internal/testbin"
-	"github.com/warren-mesh/warren-mesh/sdk/version"
+	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 
 // The `warren add` template beside each plugin binary applies the same

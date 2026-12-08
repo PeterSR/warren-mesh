@@ -12,7 +12,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/seal"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/svc"
-	"github.com/warren-mesh/warren-mesh/sdk/selector"
+	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )
 
 // The creator's side of Secrets.

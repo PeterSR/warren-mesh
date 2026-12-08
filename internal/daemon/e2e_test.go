@@ -26,10 +26,10 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/testproc"
-	"github.com/warren-mesh/warren-mesh/sdk/client"
-	"github.com/warren-mesh/warren-mesh/sdk/link"
-	"github.com/warren-mesh/warren-mesh/sdk/link/tcplink"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/client"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 // The end to end scenarios of the daemon (lifecycle of programs

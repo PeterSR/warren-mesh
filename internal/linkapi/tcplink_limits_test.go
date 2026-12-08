@@ -3,7 +3,7 @@ package linkapi
 import (
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/sdk/link/tcplink"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
 )
 
 // The TCP link drops connections that Warren would refuse anyway: the limit

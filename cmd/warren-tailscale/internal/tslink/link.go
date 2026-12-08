@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/sdk/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 )
 
 func (p *Plugin) hostPort(ip string) string { return net.JoinHostPort(ip, strconv.Itoa(p.cfg.Port)) }

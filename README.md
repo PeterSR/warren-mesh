@@ -127,7 +127,7 @@ off until you turn it on, and the `minimal` preset has only `warren` and
 | `warren-bench` | <a href="docs/service-api.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roles/service-dark.svg"><img alt="service" src="docs/images/roles/service-light.svg"></picture></a> | Measures stream speed. Built from source only, in no preset. |
 
 You can replace any of them with your own program that speaks the same API.
-The Go SDK in [sdk](sdk) is what the programs above are built on.
+The Go SDK in [sdk/go](sdk/go) is what the programs above are built on.
 
 ## Is this just like Kubernetes?
 

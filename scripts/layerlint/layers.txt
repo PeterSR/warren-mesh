@@ -35,14 +35,14 @@ internal/nodekey vocabulary
 internal/object vocabulary
 internal/platform vocabulary
 internal/seal vocabulary
-sdk vocabulary
-sdk/admission vocabulary
-sdk/client vocabulary
-sdk/fetch vocabulary
-sdk/link vocabulary
-sdk/selector vocabulary
-sdk/store vocabulary
-sdk/version vocabulary
+sdk/go vocabulary
+sdk/go/admission vocabulary
+sdk/go/client vocabulary
+sdk/go/fetch vocabulary
+sdk/go/link vocabulary
+sdk/go/selector vocabulary
+sdk/go/store vocabulary
+sdk/go/version vocabulary
 
 # engine: Warren subsystems with state and I/O. Never imports composition.
 internal/admission engine
@@ -56,10 +56,10 @@ internal/receive engine
 internal/store engine
 internal/supapi engine
 internal/svc engine
-sdk/link/bootstrap engine
-sdk/link/tcplink engine
-sdk/supervisor engine
-sdk/supervisor/process engine
+sdk/go/link/bootstrap engine
+sdk/go/link/tcplink engine
+sdk/go/supervisor engine
+sdk/go/supervisor/process engine
 
 # composition: wires the engines. Frozen: no new caches, loops or change
 # fingerprints here; mechanisms go in framework packages.

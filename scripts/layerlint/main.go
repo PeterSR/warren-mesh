@@ -11,7 +11,7 @@
 // imported only from test files and other test-only packages. Test files
 // may import across layers, except that lib and framework packages' tests
 // stay within lib and framework. The public SDK
-// (sdk/...) may use internal lib and framework packages, and nothing else
+// (sdk/go/...) may use internal lib and framework packages, and nothing else
 // from internal/ unless the baseline says so. A first-party plugin (cmd/
 // other than cmd/warren) imports nothing from internal/, except that its
 // tests may use the packages of pluginTestMayUse. Those packages import only
@@ -70,7 +70,7 @@ type Shape struct {
 
 var repoShape = Shape{
 	Internal: "internal/",
-	IsSDK:    func(p string) bool { return p == "sdk" || strings.HasPrefix(p, "sdk/") },
+	IsSDK:    func(p string) bool { return p == "sdk/go" || strings.HasPrefix(p, "sdk/go/") },
 	IsPlugin: func(p string) bool {
 		return strings.HasPrefix(p, "cmd/") && p != "cmd/warren" && !strings.HasPrefix(p, "cmd/warren/")
 	},

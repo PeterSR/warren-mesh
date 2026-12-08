@@ -5,7 +5,7 @@ The API as OpenAPI: [admission.yaml](openapi/admission.yaml). A body with a fiel
 An **admission plugin** answers one question, once per new node: should this
 key become a member with this name? It is asked only for keys Warren does not
 know. Implemented by `internal/admission` (Warren's side) and
-[sdk/admission](../sdk/admission) (the plugin's side); `warren-tailscale` is the
+[sdk/go/admission](../sdk/go/admission) (the plugin's side); `warren-tailscale` is the
 plugin that ships.
 
 ## Socket and session

@@ -23,7 +23,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/seal"
 	"github.com/warren-mesh/warren-mesh/internal/svc"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 // Secret delivery on this node. The reconciler asks

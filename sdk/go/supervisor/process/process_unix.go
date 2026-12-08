@@ -19,7 +19,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/procobs"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 type execBackend struct {

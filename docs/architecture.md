@@ -548,7 +548,7 @@ image is not the checked executable, counts it as a failed start and shows
 the program's detail, with the fix (point the path at the real executable) and
 the path last.
 
-A **peer rule** ([sdk/selector](../sdk/selector/peer.go)) is either a string,
+A **peer rule** ([sdk/go/selector](../sdk/go/selector/peer.go)) is either a string,
 an address glob such as `chat@*` or `*@server`, or a map whose set fields must
 all hold: `address`, `name`, `labels`, `protocol`, `verified`, `serviceName`,
 `node` (a node selector) and `operator`. A Service has at most 256 rules in
@@ -731,8 +731,8 @@ Warren and then runs what Warren's desired set says. See
   one does not become ready or is not confirmed in time. See
   [updates.md](updates.md).
 
-The shared logic is in the Go SDK, [sdk/supervisor](../sdk/supervisor), with
-[sdk/supervisor/process](../sdk/supervisor/process) as a backend for plain
+The shared logic is in the Go SDK, [sdk/go/supervisor](../sdk/go/supervisor), with
+[sdk/go/supervisor/process](../sdk/go/supervisor/process) as a backend for plain
 processes. Two supervisors ship:
 
 - `warren-systemd` runs each instance, Warren included, as a transient unit
@@ -816,18 +816,18 @@ too); the map is `scripts/layerlint/layers.txt`.
 |---|---|---|
 | lib | Code that works unchanged in another project and names nothing of Warren: `internal/fsutil`, `own` (a network connection with one owner), `httpx` (serving on `own` connections), `h2c`, `hlc`, `semver`, `termsafe`, `upgrade`, `handover`, and the test helpers `testfd`, `testproc`, `openapitest`. | lib |
 | framework | Mechanisms and engines with no Warren nouns (process observation, loops, change sources). Declared in the layers file; `internal/procobs` (process observation) is the first. | lib, framework |
-| vocabulary | Names Warren's nouns, holds no long-lived runtime state and opens no sockets: `object`, `grammar`, `nodekey`, `member`, `apierr`, `invite`, `burrowproof`, `seal`, `platform`, and the SDK's contract packages (`sdk`, `sdk/selector`, `sdk/version`, `sdk/store`, `sdk/fetch`, `sdk/link`, `sdk/admission`, `sdk/client`). | lib, framework, vocabulary |
-| engine | A Warren subsystem with state and I/O: `store`, `receive`, `peer`, `mesh`, `svc`, `artifact`, `bundle`, `preset`, `admission`, `linkapi`, `supapi`, `sdk/supervisor` and its `process` backend, `sdk/link/bootstrap`, `sdk/link/tcplink`. | everything below |
+| vocabulary | Names Warren's nouns, holds no long-lived runtime state and opens no sockets: `object`, `grammar`, `nodekey`, `member`, `apierr`, `invite`, `burrowproof`, `seal`, `platform`, and the SDK's contract packages (`sdk/go`, `sdk/go/selector`, `sdk/go/version`, `sdk/go/store`, `sdk/go/fetch`, `sdk/go/link`, `sdk/go/admission`, `sdk/go/client`). | lib, framework, vocabulary |
+| engine | A Warren subsystem with state and I/O: `store`, `receive`, `peer`, `mesh`, `svc`, `artifact`, `bundle`, `preset`, `admission`, `linkapi`, `supapi`, `sdk/go/supervisor` and its `process` backend, `sdk/go/link/bootstrap`, `sdk/go/link/tcplink`. | everything below |
 | composition | `internal/daemon`: wires the engines together. | everything below |
 | cmd | Programs: `cmd/...` and `scripts/...`. | everything below |
 | test-only | Harnesses, fakes and end to end tests (`internal/e2e`, `scripts/installtest`, the Tailscale fakes), and the test helpers `testwait`, `conntest` (the connection conformance suite and leak check). | anything; imported only from test files and other test-only packages |
 
 Further rules. lib has no baseline, ever. Test files may reach across layers
 (a conformance test, an end to end test), except that the tests of lib and
-framework packages stay within lib and framework. The public SDK (`sdk/...`)
+framework packages stay within lib and framework. The public SDK (`sdk/go/...`)
 may use internal lib and framework packages, and nothing else from
 `internal/` beyond the frozen list in `scripts/layerlint/baseline.txt`;
-`sdk/exports_test.go` checks that no exported identifier exposes an internal
+`sdk/go/exports_test.go` checks that no exported identifier exposes an internal
 type. A first-party plugin (`cmd/` other than `cmd/warren`) imports nothing
 from `internal/`; its tests may use `internal/testwait`.
 
@@ -852,7 +852,7 @@ wires up.
 
 **`internal/platform` is placed honestly, not yet split.** It mixes OS calls
 (the running executable, update support) with Warren's directory layout
-(`dirs*.go` names "warren"), so it sits in vocabulary and `sdk/supervisor`
+(`dirs*.go` names "warren"), so it sits in vocabulary and `sdk/go/supervisor`
 imports it through a baseline line. Future work: move the OS calls to lib and
 leave the directory layout in vocabulary, which removes that baseline line.
 
@@ -865,7 +865,7 @@ and a full pass every 10th tick, so every 20 s) and from the long polls and
 changes that wake it; and make cross-process requests only as long polls or at
 these stated rates: the supervisor asks Warren for the desired Programs and
 reports their status every 150 ms in the Programs loop, and checks on Warren
-every 150 ms in the runner loop (`sdk/supervisor/programs.go`, `run.go`). A
+every 150 ms in the runner loop (`sdk/go/supervisor/programs.go`, `run.go`). A
 Program's published Status is also held back to one version per 10 s. Any new
 periodic work names its rate in a constant and keeps to this contract.
 `internal/e2e/idle` checks it: it runs a Warren and a supervisor with two

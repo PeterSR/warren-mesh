@@ -28,8 +28,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/preset"
 	"github.com/warren-mesh/warren-mesh/internal/termsafe"
-	"github.com/warren-mesh/warren-mesh/sdk/link/bootstrap"
-	"github.com/warren-mesh/warren-mesh/sdk/version"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/bootstrap"
+	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 
 type burrowFlags struct {

@@ -35,8 +35,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/platform"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor/process"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/process"
 )
 
 // The budgets. Each is zero because the contract says "no": raising one is a

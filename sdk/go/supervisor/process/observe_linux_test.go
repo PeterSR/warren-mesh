@@ -16,7 +16,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 func shBinary(t *testing.T) supervisor.Binary {

@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 type Boot struct{ Plugin string }

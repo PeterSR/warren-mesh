@@ -49,9 +49,9 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
 	"go.yaml.in/yaml/v3"
 
-	"github.com/warren-mesh/warren-mesh/sdk/fetch"
-	"github.com/warren-mesh/warren-mesh/sdk/store"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/fetch"
+	"github.com/warren-mesh/warren-mesh/sdk/go/store"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 // Limits and defaults.
@@ -108,7 +108,7 @@ func ParseRef(ref string) (string, error) { return store.ParseRef(ref) }
 
 func validName(name string) bool { return fetch.ValidName(name) }
 
-// Policy is the local fetch policy for artifact URLs (sdk/fetch).
+// Policy is the local fetch policy for artifact URLs (sdk/go/fetch).
 type Policy = fetch.Policy
 
 // NameOf is the file name a URL suggests, or DefaultName.

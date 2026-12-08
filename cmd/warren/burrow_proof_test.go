@@ -21,8 +21,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
 	"github.com/warren-mesh/warren-mesh/internal/preset"
-	"github.com/warren-mesh/warren-mesh/sdk/link/bootstrap"
-	"github.com/warren-mesh/warren-mesh/sdk/version"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/bootstrap"
+	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 
 // fakeTarget is a bootstrap link whose "target" is a function: it gets the

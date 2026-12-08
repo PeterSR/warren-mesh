@@ -21,9 +21,9 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/cmd/warren-update/internal/updater"
-	"github.com/warren-mesh/warren-mesh/sdk/fetch"
-	"github.com/warren-mesh/warren-mesh/sdk/store"
-	"github.com/warren-mesh/warren-mesh/sdk/version"
+	"github.com/warren-mesh/warren-mesh/sdk/go/fetch"
+	"github.com/warren-mesh/warren-mesh/sdk/go/store"
+	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 
 type multi []string

@@ -21,8 +21,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/peer"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	sdklink "github.com/warren-mesh/warren-mesh/sdk/link"
-	"github.com/warren-mesh/warren-mesh/sdk/link/tcplink"
+	sdklink "github.com/warren-mesh/warren-mesh/sdk/go/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
 )
 
 type tnode struct {

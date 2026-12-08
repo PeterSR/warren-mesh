@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/sdk/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 )
 
 // Connections accepted but not yet handed to Warren are limited, because

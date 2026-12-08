@@ -11,7 +11,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
 	"github.com/warren-mesh/warren-mesh/internal/modules"
-	"github.com/warren-mesh/warren-mesh/sdk/version"
+	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 	"go.yaml.in/yaml/v3"
 )
 

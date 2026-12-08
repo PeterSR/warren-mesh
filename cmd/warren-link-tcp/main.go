@@ -16,8 +16,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/warren-mesh/warren-mesh/sdk/link"
-	"github.com/warren-mesh/warren-mesh/sdk/link/tcplink"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
 )
 
 type multi []string

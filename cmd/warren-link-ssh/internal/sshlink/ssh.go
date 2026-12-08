@@ -21,7 +21,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/warren-mesh/warren-mesh/sdk/link/bootstrap"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/bootstrap"
 )
 
 type Config struct {

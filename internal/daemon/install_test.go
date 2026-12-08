@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 func TestSwitchRecoversPartialInstall(t *testing.T) {

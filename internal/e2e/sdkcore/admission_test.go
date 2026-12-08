@@ -11,7 +11,7 @@ import (
 
 	core "github.com/warren-mesh/warren-mesh/internal/admission"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/admission"
+	"github.com/warren-mesh/warren-mesh/sdk/go/admission"
 )
 
 // A plugin built on the SDK gets its config at the handshake, sees the

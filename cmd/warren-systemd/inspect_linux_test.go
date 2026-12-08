@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 // fakeUnit stands in for systemd's report of one unit: its main pid, or

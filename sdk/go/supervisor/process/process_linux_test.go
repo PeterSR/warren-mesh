@@ -18,7 +18,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/internal/warrentest"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 	"golang.org/x/sys/unix"
 )
 

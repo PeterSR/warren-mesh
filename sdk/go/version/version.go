@@ -17,8 +17,8 @@ import (
 const Release = "0.1.1"
 
 // channel is "release" in the builds the release workflow makes, which stamps
-// it and prerelease with -ldflags "-X github.com/warren-mesh/warren-mesh/sdk/version.channel=release
-// -X github.com/warren-mesh/warren-mesh/sdk/version.prerelease=rc.1". Any other build is a
+// it and prerelease with -ldflags "-X github.com/warren-mesh/warren-mesh/sdk/go/version.channel=release
+// -X github.com/warren-mesh/warren-mesh/sdk/go/version.prerelease=rc.1". Any other build is a
 // development build.
 var channel = "dev"
 

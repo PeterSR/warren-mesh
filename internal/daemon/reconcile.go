@@ -18,8 +18,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/svc"
-	"github.com/warren-mesh/warren-mesh/sdk/selector"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 // The reconciler makes the node's object set true. It is the only code that

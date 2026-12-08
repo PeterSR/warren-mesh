@@ -17,7 +17,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/platform"
 	"github.com/warren-mesh/warren-mesh/internal/preset"
-	"github.com/warren-mesh/warren-mesh/sdk/version"
+	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 
 // Commands that need no running node: building bundles, the artifact store

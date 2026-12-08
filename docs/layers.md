@@ -55,18 +55,18 @@ defaults; anyone can bring their own.
 ## The Go SDK
 
 The APIs are HTTP over unix sockets and can be spoken from any
-language. For Go, the SDK under [sdk/](../sdk) carries them:
+language. For Go, the SDK under [sdk/go/](../sdk/go) carries them:
 
 | Package | API |
 |---|---|
-| `sdk/client` | the service API (`service.sock`): presence, query, streams, secrets |
-| `sdk/store` | the store API (`store.sock`) of a StoreAccess role |
-| `sdk/supervisor` | the supervisor API, with `sdk/supervisor/process`, a backend for plain processes |
-| `sdk/link` | the link API (`link.sock`, `dial.sock`), with `sdk/link/bootstrap` (the optional bootstrap protocol) and `sdk/link/tcplink` (a plain TCP link) |
-| `sdk/admission` | the admission API (`admission.sock`) |
-| `sdk/selector` | the selector and peer rule syntax objects carry |
-| `sdk/fetch` | the URL fetch policy for artifacts |
-| `sdk/version` | the release version |
+| `sdk/go/client` | the service API (`service.sock`): presence, query, streams, secrets |
+| `sdk/go/store` | the store API (`store.sock`) of a StoreAccess role |
+| `sdk/go/supervisor` | the supervisor API, with `sdk/go/supervisor/process`, a backend for plain processes |
+| `sdk/go/link` | the link API (`link.sock`, `dial.sock`), with `sdk/go/link/bootstrap` (the optional bootstrap protocol) and `sdk/go/link/tcplink` (a plain TCP link) |
+| `sdk/go/admission` | the admission API (`admission.sock`) |
+| `sdk/go/selector` | the selector and peer rule syntax objects carry |
+| `sdk/go/fetch` | the URL fetch policy for artifacts |
+| `sdk/go/version` | the release version |
 
 First-party plugins (`cmd/warren-*`) are written against the SDK and import
 nothing else of Warren; a test checks it.
@@ -143,7 +143,7 @@ Warren from the binary in its seed, and then runs what Warren's desired set
 says, reporting status on `supervisor.sock`. It also runs Warren's
 self-updates: the upgrade check, the takeover, and the rollback to the old
 binary and snapshot when the new one fails. The shared logic is in
-`sdk/supervisor`; the shipped supervisors use systemd user units
+`sdk/go/supervisor`; the shipped supervisors use systemd user units
 (`warren-systemd`) or plain processes (`warren-exec`).
 
 ## Layer 9: updates

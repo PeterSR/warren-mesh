@@ -12,7 +12,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
 	"github.com/warren-mesh/warren-mesh/internal/platform"
 	"github.com/warren-mesh/warren-mesh/internal/svc"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 func (d *Daemon) registerInstance(req supervisor.InstanceRequest, mode string) (bool, error) {

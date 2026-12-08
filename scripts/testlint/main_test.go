@@ -284,7 +284,7 @@ func TestProdLintUnixDial(t *testing.T) {
 	root := t.TempDir()
 	body := "package c\n\nimport (\n\t\"context\"\n\t\"net\"\n)\n\nfunc f(ctx context.Context) {\n\tnet.Dial(\"unix\", \"p\")\n\t(&net.Dialer{}).DialContext(ctx, \"unix\", \"p\")\n\tnet.Dial(\"tcp\", \"p\")\n\tnet.Dial(\"unix\", \"p\") // fsutil:ok a reason\n\tnet.DialUnix(\"unix\", nil, nil)\n\t(&net.Dialer{}).Dial(\"unix\", \"p\")\n\tnet.FileConn(nil)\n}\n"
 	write(t, root, "internal/c/bad.go", body)
-	write(t, root, "sdk/c/bad.go", body)
+	write(t, root, "sdk/go/c/bad.go", body)
 	write(t, root, "cmd/warren-x/bad.go", body)
 	write(t, root, "internal/fsutil/ok.go", body)
 	write(t, root, "internal/handover/ok.go", strings.ReplaceAll(body, "net.FileConn(nil)", "_ = 0")+"\nfunc g() { net.FileConn(nil) }\n")
@@ -293,10 +293,10 @@ func TestProdLintUnixDial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Five flagged calls in each of internal/c, sdk/c and cmd/warren-x, and
+	// Five flagged calls in each of internal/c, sdk/go/c and cmd/warren-x, and
 	// in internal/handover the dials but not FileConn.
 	if len(got) != 15+4 {
-		t.Fatalf("got %v, want 5 calls in each of internal/c, sdk/c and cmd/warren-x, 4 in internal/handover", got)
+		t.Fatalf("got %v, want 5 calls in each of internal/c, sdk/go/c and cmd/warren-x, 4 in internal/handover", got)
 	}
 }
 
@@ -869,7 +869,7 @@ func TestConnectionRulesScope(t *testing.T) {
 		flagged bool
 	}{
 		{"internal/peer/x.go", true},
-		{"sdk/link/x.go", true},
+		{"sdk/go/link/x.go", true},
 		{"cmd/warren/x.go", true},
 		{"cmd/warren/sub/x.go", true},
 		{"cmd/warren-link-ssh/x.go", false},

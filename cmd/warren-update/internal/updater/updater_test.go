@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/sdk/client"
-	"github.com/warren-mesh/warren-mesh/sdk/store"
+	"github.com/warren-mesh/warren-mesh/sdk/go/client"
+	"github.com/warren-mesh/warren-mesh/sdk/go/store"
 
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )

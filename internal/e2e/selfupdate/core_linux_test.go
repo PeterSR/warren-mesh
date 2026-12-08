@@ -23,8 +23,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
 	"github.com/warren-mesh/warren-mesh/internal/platform"
-	"github.com/warren-mesh/warren-mesh/sdk/link"
-	"github.com/warren-mesh/warren-mesh/sdk/link/tcplink"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/tcplink"
 )
 
 // Warren upgrades through a Distribution from a remote principal: a

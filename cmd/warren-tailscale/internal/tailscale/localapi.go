@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/sdk/selector"
+	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )
 
 // DefaultSocket is where tailscaled serves its local API on Linux.

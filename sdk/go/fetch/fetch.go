@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/sdk/store"
+	"github.com/warren-mesh/warren-mesh/sdk/go/store"
 )
 
 // DefaultName is the file name of an artifact whose URL suggests none.

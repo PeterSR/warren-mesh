@@ -10,7 +10,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/hlc"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/store"
-	"github.com/warren-mesh/warren-mesh/sdk/selector"
+	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )
 
 // Secrets. The engine decides two things: which

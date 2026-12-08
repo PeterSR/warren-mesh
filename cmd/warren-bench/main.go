@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/sdk/client"
+	"github.com/warren-mesh/warren-mesh/sdk/go/client"
 )
 
 func main() {

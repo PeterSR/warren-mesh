@@ -25,7 +25,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/testfd"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
-	"github.com/warren-mesh/warren-mesh/sdk/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 )
 
 type tcpNet struct{}
@@ -557,7 +557,7 @@ func roundTrip(t *testing.T, c net.Conn) {
 	}
 }
 
-// A plugin built on sdk/link hands over the TCP connection it dialed, so the
+// A plugin built on sdk/go/link hands over the TCP connection it dialed, so the
 // channel Warren gets is that socket and the plugin copies nothing.
 func TestDialTakesTheHandedOverConnection(t *testing.T) {
 	r := newRig(t)
@@ -646,7 +646,7 @@ func TestIncomingTakesTheHandedOverConnection(t *testing.T) {
 const confirm = "HTTP/1.1 200 OK\r\n" + handover.Header + ": " + handover.Value + "\r\n\r\n"
 
 // plugin is a hand written link plugin on link.sock: it sends channel
-// requests the way sdk/link does, and may do what sdk/link never would.
+// requests the way sdk/go/link does, and may do what sdk/go/link never would.
 type plugin struct {
 	t  *testing.T
 	c  *net.UnixConn

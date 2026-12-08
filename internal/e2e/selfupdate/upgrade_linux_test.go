@@ -24,8 +24,8 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor/process"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/process"
 )
 
 func TestMain(m *testing.M) {

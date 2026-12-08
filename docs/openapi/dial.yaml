@@ -19,10 +19,10 @@ info:
     writes nothing more until Warren asks, and answers the ask with one
     byte that carries the socket. Warren bounds the whole exchange with a
     30 second deadline; the plugin should give up on its own dial sooner (10
-    seconds by default in sdk/link, which the plugins that ship use).
+    seconds by default in sdk/go/link, which the plugins that ship use).
 
     A plugin that advertises the `bootstrap` capability on its routes request
-    also serves the two /v1/bootstrap operations here (sdk/link/bootstrap).
+    also serves the two /v1/bootstrap operations here (sdk/go/link/bootstrap).
     The plugin tells them from a CONNECT by the request line.
 servers:
   - url: http://warren

@@ -16,7 +16,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/artifact"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 // Two meshes on one host share one binary store. Mesh "alpha" collects in a

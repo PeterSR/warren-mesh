@@ -16,7 +16,7 @@ const ownDir = "internal/own"
 // connScope are the directories whose production code owns connections the
 // way internal/own says: the core, the SDK, and the main binary. The plugins
 // under cmd/ cannot import internal/ and are out of scope.
-var connScope = []string{"internal", "sdk", "cmd/warren"}
+var connScope = []string{"internal", "sdk/go", "cmd/warren"}
 
 // connExempt are the directories that implement what the rules protect: own
 // is the one place that sets deadlines and watches contexts for connections,

@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor/process"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/process"
 )
 
 // liveUnits remembers, per unit, the main process systemd named and Inspect

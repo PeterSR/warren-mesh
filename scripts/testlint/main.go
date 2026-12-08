@@ -26,7 +26,7 @@
 // wrong goroutine and, once the test has returned, panics. Send the result
 // on a channel and assert in the test's own goroutine.
 //
-// Production code under internal/, sdk/ and cmd/warren keeps connections on
+// Production code under internal/, sdk/go/ and cmd/warren keeps connections on
 // the one owner of internal/own (rules deadline, afterfunc and embed, see
 // conn.go): no deadline set on a connection but by own.Conn.Step, no
 // context.AfterFunc that stops one, no struct that embeds one. The rare

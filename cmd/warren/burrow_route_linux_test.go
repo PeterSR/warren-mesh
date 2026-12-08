@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
-	sdkclient "github.com/warren-mesh/warren-mesh/sdk/client"
+	sdkclient "github.com/warren-mesh/warren-mesh/sdk/go/client"
 
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )

@@ -1,5 +1,5 @@
 // Command warren-exec is the Warren supervisor that runs Programs as plain
-// processes (sdk/supervisor/process: process groups on unix, Job Objects on
+// processes (sdk/go/supervisor/process: process groups on unix, Job Objects on
 // Windows). Its boot entry is a systemd user unit on Linux, a launchd
 // agent on macOS, and on Windows it prints the Scheduled Task command to
 // register.
@@ -12,9 +12,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor/process"
-	"github.com/warren-mesh/warren-mesh/sdk/version"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor/process"
+	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 
 func main() {

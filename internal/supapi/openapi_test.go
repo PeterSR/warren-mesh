@@ -15,7 +15,7 @@ func TestSupervisorMatchesOpenAPI(t *testing.T) {
 	}
 	for _, op := range doc.Ops() {
 		// Each operation names the socket it is served on; the other
-		// side's test (sdk/supervisor) covers lifecycle.sock.
+		// side's test (sdk/go/supervisor) covers lifecycle.sock.
 		if s := op.Item["x-warren-socket"]; s != "supervisor.sock" && s != "lifecycle.sock" {
 			t.Errorf("%s names no socket (x-warren-socket)", op.Key())
 		}

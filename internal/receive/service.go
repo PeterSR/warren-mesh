@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/warren-mesh/warren-mesh/sdk/selector"
+	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )
 
 // MatchServicePeer evaluates the supplied rules and, on remote opens, the

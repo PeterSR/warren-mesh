@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/sdk/link/bootstrap"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/bootstrap"
 
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 )

@@ -29,9 +29,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/sdk/client"
-	"github.com/warren-mesh/warren-mesh/sdk/fetch"
-	"github.com/warren-mesh/warren-mesh/sdk/store"
+	"github.com/warren-mesh/warren-mesh/sdk/go/client"
+	"github.com/warren-mesh/warren-mesh/sdk/go/fetch"
+	"github.com/warren-mesh/warren-mesh/sdk/go/store"
 )
 
 // Protocol is the stream protocol between update plugins.

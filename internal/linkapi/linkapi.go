@@ -21,7 +21,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/httpx"
 	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
-	"github.com/warren-mesh/warren-mesh/sdk/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 )
 
 // Limits and timings.

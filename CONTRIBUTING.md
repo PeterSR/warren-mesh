@@ -40,7 +40,7 @@ The OpenAPI documents under `docs/openapi` are the contracts. Tests hold every
 handler against its document: the routes, the examples, and the request bodies
 broken one rule at a time. A change to an API changes its document with it.
 The plugins under `cmd/` other than `cmd/warren` import only the SDK under
-`sdk/`, never `internal/`; a test checks it.
+`sdk/go/`, never `internal/`; a test checks it.
 
 Two smoke tests need more than Go: `go run ./scripts/release/dryrun` runs the
 release pipeline with throwaway keys (goreleaser), and
@@ -166,7 +166,7 @@ every process that shares it.
 `go run ./scripts/testlint` enforces the parts that can be seen without
 types (rules `deadline`, `afterfunc`, `embed` and `wrap`: a deadline set on a
 connection, a `context.AfterFunc`, a struct that embeds a connection, and
-`own.Wrap` of a function's `net.Conn` parameter) in `internal/`, `sdk/` and
+`own.Wrap` of a function's `net.Conn` parameter) in `internal/`, `sdk/go/` and
 `cmd/warren`. None of them has a baseline: every migrated site is fixed, and
 a new one fails. A deliberate exception, such as a deadline that cuts only
 the write half of a connection that is still being read, carries

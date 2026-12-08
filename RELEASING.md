@@ -106,7 +106,7 @@ environment's secrets.
 ## Cutting a release
 
 1. Make sure `main` is green.
-2. Set `Release` in `sdk/version/version.go` to the new version's `X.Y.Z`, never with a pre-release.
+2. Set `Release` in `sdk/go/version/version.go` to the new version's `X.Y.Z`, never with a pre-release.
    The release build stamps `channel=release` and, from the tag, the pre-release (`prerelease=rc.1`
    for `v0.1.0-rc.1`), so the binaries report the tag without its `v`. Any other build reports
    `X.Y.Z-dev.<commit time as YYYYMMDDHHMMSS>.g<hash7>` (`.dirty` before the hash for a modified tree), which sorts below every candidate and the release. The workflow fails the

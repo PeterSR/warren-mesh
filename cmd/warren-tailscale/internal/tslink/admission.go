@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/warren-mesh/warren-mesh/sdk/admission"
+	"github.com/warren-mesh/warren-mesh/sdk/go/admission"
 )
 
-// admissionLoop holds the admission session (sdk/admission) until ctx ends.
+// admissionLoop holds the admission session (sdk/go/admission) until ctx ends.
 func (p *Plugin) admissionLoop(ctx context.Context) {
 	a := &admission.Plugin{Dir: p.cfg.Dir, Version: p.cfg.Version, Log: p.log,
 		BackoffMin: p.cfg.BackoffMin, BackoffMax: p.cfg.BackoffMax,

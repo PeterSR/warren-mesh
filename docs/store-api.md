@@ -5,7 +5,7 @@ A program with a committed `plugin.warren/v1` StoreAccess role connects to
 socket with the role's uid and checks the current grant for every operation.
 Requests use JSON and errors carry `X-Warren-Error`. The OpenAPI document,
 [store.yaml](openapi/store.yaml), describes the request and response shapes.
-The Go client is [sdk/store](../sdk/store). An unknown path is `404 unknown`.
+The Go client is [sdk/go/store](../sdk/go/store). An unknown path is `404 unknown`.
 
 ```yaml
 apiVersion: plugin.warren/v1

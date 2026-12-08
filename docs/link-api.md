@@ -7,12 +7,12 @@ on the other end: Warren proves that itself with node keys inside every pipe
 (TLS 1.3, see [architecture.md](architecture.md#the-channel)).
 
 Implemented by `internal/linkapi` (Warren's side) and the SDK package
-[sdk/link](../sdk/link) (a plugin's side: `Client`, `Route`, `Self`,
+[sdk/go/link](../sdk/go/link) (a plugin's side: `Client`, `Route`, `Self`,
 `Network`, `ReadConfig`, `ReadSections`, `ReadConfigIfServed`,
-`ReadSectionsIfServed`, `ListenRetry`). [sdk/link/bootstrap](../sdk/link/bootstrap)
-is the optional bootstrap protocol and [sdk/link/tcplink](../sdk/link/tcplink) a
-plain TCP link built on `sdk/link`. `warren-tailscale`, `warren-link-tcp` and
-`warren-link-ssh` all use `sdk/link`.
+`ReadSectionsIfServed`, `ListenRetry`). [sdk/go/link/bootstrap](../sdk/go/link/bootstrap)
+is the optional bootstrap protocol and [sdk/go/link/tcplink](../sdk/go/link/tcplink) a
+plain TCP link built on `sdk/go/link`. `warren-tailscale`, `warren-link-tcp` and
+`warren-link-ssh` all use `sdk/go/link`.
 
 Each operation uses a new HTTP/1.1 connection.
 
@@ -24,7 +24,7 @@ The plugin finds its program directory in `WARREN_PROGRAM_DIR`
 - Warren makes and listens on `link.sock`: the plugin connects to it.
 - The plugin makes and listens on `dial.sock`: Warren connects to it.
 
-The plugin listens on `dial.sock` before it reports routes. `sdk/link`
+The plugin listens on `dial.sock` before it reports routes. `sdk/go/link`
 makes `dial.sock` beside the `link.sock` it is given.
 
 ## Handshake configuration and capabilities
@@ -37,7 +37,7 @@ node's own values; `shared` holds the values every node of the mesh must carry
 identically (a joined node is warned when its `shared` differs from its
 sponsor's, and burrow copies the sponsor's). A plugin reads each key from one
 section only. A client that decodes only `config` keeps working
-(`ReadConfig` in `sdk/link`; `ReadSections` reads both). Changes to either
+(`ReadConfig` in `sdk/go/link`; `ReadSections` reads both). Changes to either
 section restart a managed link. An external plugin reads them when it starts.
 
 `ReadConfigIfServed` and `ReadSectionsIfServed` read the sections only when
@@ -133,7 +133,7 @@ bounds the whole exchange with a 30 s deadline and gives up (and closes the
 connection) if the plugin has not answered by then. Warren refuses on its own,
 without connecting, an address that is empty, over 512 bytes, or holds a
 space or a control character. The plugin should give up on its own dial
-sooner: `sdk/link` uses 10 s by default (`Client.DialTimeout`), as do the
+sooner: `sdk/go/link` uses 10 s by default (`Client.DialTimeout`), as do the
 plugins that ship.
 
 The plugin accepts any address Warren gives it, also one it did not list (an
@@ -143,7 +143,7 @@ back the address a joined node gave for itself).
 ## Bootstrap on dial.sock
 
 A plugin that advertises the `bootstrap` capability also answers these on
-`dial.sock` (`sdk/link/bootstrap`: `Handler` on the plugin's side,
+`dial.sock` (`sdk/go/link/bootstrap`: `Handler` on the plugin's side,
 `NewClient`, `ProbeTarget` and `Send` on the caller's side, which is
 `warren burrow`). The plugin tells them from a `CONNECT` by the request line.
 
@@ -213,7 +213,7 @@ milliseconds, so this only matters with a hostile host on the same segment.
 A loopback address, or none, counts only against
 the link's 64, so a plugin that forwards connections (ssh -W) is not held
 to one address's 8. Give the remote address in `X-Warren-Link-Address` so
-one address cannot take all of the link's handshake slots. `sdk/link`
+one address cannot take all of the link's handshake slots. `sdk/go/link`
 (`Client.Incoming`) leaves the up check to Warren: it sends every
 connection and closes the ones Warren refuses.
 
@@ -307,7 +307,7 @@ liveness of the channels it hands over, as it is with those it copies. Warren
 shuts each handed-over socket down before closing it, because the plugin's
 copy would otherwise keep the connection open after Warren's close, and
 closes the channels of a link that goes down each on its own, so one such
-socket cannot keep the link from coming back. `sdk/link`
+socket cannot keep the link from coming back. `sdk/go/link`
 does all of this for a `Network` whose connections are `*net.TCPConn`; any
 other connection is copied.
 

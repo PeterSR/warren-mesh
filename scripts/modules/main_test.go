@@ -245,12 +245,12 @@ func TestCheckModules(t *testing.T) {
 			f["bin/p-y/go.mod"] = strings.Replace(f["bin/p-y/go.mod"], "1.26.0", "1.26.3", 1)
 		}, "go line"},
 		{"plugin requires root", func(f map[string]string) { f["bin/p-x/go.mod"] += "require " + modules.Root + " v1.0.0\n" }, "may require only the SDK"},
-		{"sdk requires a plugin", func(f map[string]string) { f["api/go.mod"] += "require " + modules.Root + "/bin/p-x v1.0.0\n" }, "the SDK requires"},
+		{"the API module requires a plugin", func(f map[string]string) { f["api/go.mod"] += "require " + modules.Root + "/bin/p-x v1.0.0\n" }, "the SDK requires"},
 		{"stray replace", func(f map[string]string) { f["bin/p-x/go.mod"] += "replace " + modules.Root + "/bin/p-y => ../p-y\n" }, "unexpected replace"},
 		{"wrong replace path", func(f map[string]string) {
 			f["bin/p-x/go.mod"] = strings.Replace(f["bin/p-x/go.mod"], "=> ../../api", "=> ../api", 1)
 		}, "replace of the SDK goes to"},
-		{"sdk versions differ", func(f map[string]string) {
+		{"api versions differ", func(f map[string]string) {
 			f["bin/p-y/go.mod"] = strings.Replace(f["bin/p-y/go.mod"], "v0.0.0-1", "v0.0.0-2", 1)
 		}, "others at"},
 		{"unregistered go.mod", func(f map[string]string) { f["bin/p-z/go.mod"] = mod(modules.Root+"/bin/p-z", "1.26.0", "") }, "not in the registry"},

@@ -20,7 +20,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/client"
+	"github.com/warren-mesh/warren-mesh/sdk/go/client"
 )
 
 // A node of mesh "a" shares its binary store with a node of mesh "b" on the

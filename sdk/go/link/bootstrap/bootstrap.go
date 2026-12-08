@@ -29,7 +29,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/upgrade"
-	"github.com/warren-mesh/warren-mesh/sdk/store"
+	"github.com/warren-mesh/warren-mesh/sdk/go/store"
 )
 
 const (

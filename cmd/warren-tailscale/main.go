@@ -16,8 +16,8 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/cmd/warren-tailscale/internal/tailscale"
 	"github.com/warren-mesh/warren-mesh/cmd/warren-tailscale/internal/tslink"
-	"github.com/warren-mesh/warren-mesh/sdk/link"
-	"github.com/warren-mesh/warren-mesh/sdk/version"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

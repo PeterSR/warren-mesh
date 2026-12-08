@@ -13,8 +13,8 @@ import (
 	"syscall"
 
 	"github.com/warren-mesh/warren-mesh/cmd/warren-link-ssh/internal/sshlink"
-	"github.com/warren-mesh/warren-mesh/sdk/link"
-	"github.com/warren-mesh/warren-mesh/sdk/link/bootstrap"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link/bootstrap"
 )
 
 type config struct {

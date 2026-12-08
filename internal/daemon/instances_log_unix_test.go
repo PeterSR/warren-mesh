@@ -5,7 +5,7 @@ package daemon
 import (
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 // An ended report of another launch than the registered one is ignored, and

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/cmd/warren-tailscale/internal/tailscale"
-	"github.com/warren-mesh/warren-mesh/sdk/link"
+	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 )
 
 // Config is the plugin's settings.

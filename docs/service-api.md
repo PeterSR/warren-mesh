@@ -375,7 +375,7 @@ per remote member in each direction.
 
 ## The Go client
 
-`github.com/warren-mesh/warren-mesh/sdk/client` wraps the calls above. It sends
+`github.com/warren-mesh/warren-mesh/sdk/go/client` wraps the calls above. It sends
 `X-Warren-Instance` from `WARREN_INSTANCE` (`i1` when unset).
 
 ```go

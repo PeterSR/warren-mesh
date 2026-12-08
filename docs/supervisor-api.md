@@ -3,7 +3,7 @@
 The supervisor is a separate program. It starts Warren, makes Warren's desired
 Program set true, and owns process identity, adoption, logs, boot entries and
 Warren's self-update deadlines. The Go SDK is
-`github.com/warren-mesh/warren-mesh/sdk/supervisor`. Implement its `Backend` and
+`github.com/warren-mesh/warren-mesh/sdk/go/supervisor`. Implement its `Backend` and
 `Boot` interfaces to use the shared command, instance and update logic. The
 wire API also supports supervisors written in other languages: such a
 supervisor must report the status of running programs again every few
@@ -397,8 +397,8 @@ install so Warren reopens the same library at boot.
   truncated when it grows past 64 MiB and goes on with a line that says
   so; on Windows, where the log is opened for appending only, it is not.
 
-Both supervisors are built on [sdk/supervisor](../sdk/supervisor);
-`warren-exec` runs programs with [sdk/supervisor/process](../sdk/supervisor/process).
+Both supervisors are built on [sdk/go/supervisor](../sdk/go/supervisor);
+`warren-exec` runs programs with [sdk/go/supervisor/process](../sdk/go/supervisor/process).
 `warren-systemd` uses a systemd user boot entry. `warren-exec` uses a
 systemd user entry on Linux and a LaunchAgent on macOS. Its Windows install
 starts the supervisor and prints the Scheduled Task registration command.

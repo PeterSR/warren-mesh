@@ -10,7 +10,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/sdk/supervisor"
+	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
 const scriptRefusal = "is a script (#!); Warren runs only executables it can check by hash. Use the interpreter as the path and the script as an argument, for example path: /usr/bin/python3, args: [app.py]"
