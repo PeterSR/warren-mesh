@@ -31,7 +31,9 @@ func New() *Bind {
 // Sets is the table of candidate sets, for callers that hold plan peers.
 func (b *Bind) Sets() *Sets { return b.sets }
 
-// SetCandidates replaces the full and quiet lists of the set named key.
+// SetCandidates replaces the full and quiet lists of the set named key. The
+// caller (the planner) has already checked the addresses; the bind only
+// unmaps, drops invalid, port 0 and duplicate ones, and caps the lists.
 func (b *Bind) SetCandidates(key string, full, quiet []netip.AddrPort) {
 	b.sets.Set(key, full, quiet)
 }
@@ -84,15 +86,15 @@ func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		out[i] = func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 			for {
 				n, err := fn(packets, sizes, eps)
-				kept, dropped := filterBatch(packets, sizes, eps, n)
+				kept, dropped := filterBatch(packets, sizes, n)
 				if dropped > 0 {
 					b.dropped.Add(uint64(dropped))
 				}
-				// A batch of only dropped packets reads again: returning zero
-				// packets with no error is legal but wakes the device for
-				// nothing.
+				// Dropped packets keep their slots, with size 0. A batch of
+				// only dropped packets reads again, so the device is not woken
+				// for nothing.
 				if kept > 0 || err != nil {
-					return kept, err
+					return n, err
 				}
 			}
 		}
@@ -115,8 +117,9 @@ func (e *SetEndpoint) SrcIP() netip.Addr   { return netip.Addr{} }
 // DstToString is the endpoint's own text.
 func (e *SetEndpoint) DstToString() string { return SetPrefix + e.key }
 
-// DstToBytes is the first address's bytes, which WireGuard hashes into the
-// cookie of a handshake.
+// DstToBytes is the first address's bytes. WireGuard hashes the endpoint
+// into a cookie only for received packets, whose endpoints are never sets;
+// this is for completeness.
 func (e *SetEndpoint) DstToBytes() []byte {
 	if a := e.sets.Targets(e.key); len(a) > 0 {
 		b, _ := a[0].MarshalBinary()

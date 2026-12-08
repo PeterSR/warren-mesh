@@ -21,6 +21,8 @@ func aps(ss ...string) []netip.AddrPort {
 }
 
 func TestParseSetName(t *testing.T) {
+	hex64 := string(slices.Repeat([]byte("ab"), KeyHex/2))
+	upper := string(slices.Repeat([]byte("AB"), KeyHex/2))
 	for _, c := range []struct {
 		in    string
 		name  string
@@ -29,22 +31,20 @@ func TestParseSetName(t *testing.T) {
 	}{
 		{in: "192.0.2.1:51820"},
 		{in: "[2001:db8::1]:1"},
-		{in: "", isSet: false},
-		{in: "set:abcdef", name: "abcdef", isSet: true},
-		{in: "set:ABCDEF09", name: "abcdef09", isSet: true},
+		{in: ""},
+		{in: "set:" + hex64, name: hex64, isSet: true},
+		{in: "set:" + upper, name: hex64, isSet: true},
 		{in: "set:", isSet: true, bad: true},
-		{in: "set:xyz", isSet: true, bad: true},
-		{in: "set:ab cd", isSet: true, bad: true},
-		{in: "set:" + string(make([]byte, 65)), isSet: true, bad: true},
+		{in: "set:abcdef", isSet: true, bad: true},                    // hex, too short
+		{in: "set:" + hex64[:KeyHex-1], isSet: true, bad: true},       // 63
+		{in: "set:" + hex64 + "a", isSet: true, bad: true},            // 65 hex characters
+		{in: "set:" + hex64[:KeyHex-1] + "g", isSet: true, bad: true}, // 64, not hex
+		{in: "set:" + hex64[:KeyHex-1] + " ", isSet: true, bad: true}, // 64, a space
 	} {
 		name, isSet, err := ParseSetName(c.in)
 		if name != c.name || isSet != c.isSet || (err != nil) != c.bad {
 			t.Errorf("ParseSetName(%q) = %q %v %v", c.in, name, isSet, err)
 		}
-	}
-	long := "set:" + string(slices.Repeat([]byte("a"), MaxKeyHex))
-	if _, _, err := ParseSetName(long); err != nil {
-		t.Errorf("a full-length key is refused: %v", err)
 	}
 }
 
@@ -77,6 +77,18 @@ func TestSetsFullAndQuiet(t *testing.T) {
 	}
 }
 
+// UseQuiet on a key with no set must not leave a quiet choice behind for a
+// set that arrives later.
+func TestUseQuietOnUnknownKeyLeavesNothingBehind(t *testing.T) {
+	s := NewSets()
+	s.UseQuiet("nope", true)
+	full, quiet := aps("192.0.2.1:1", "192.0.2.2:2"), aps("192.0.2.2:2")
+	s.Set("nope", full, quiet)
+	if got := s.Targets("nope"); !slices.Equal(got, full) {
+		t.Fatalf("a later set started on the quiet list: %v", got)
+	}
+}
+
 func TestSetsReplaceKeepsQuietChoiceAndCopies(t *testing.T) {
 	s := NewSets()
 	in := aps("192.0.2.1:1", "192.0.2.2:2")
@@ -96,7 +108,8 @@ func TestSetsReplaceKeepsQuietChoiceAndCopies(t *testing.T) {
 func TestSetsClean(t *testing.T) {
 	s := NewSets()
 	in := []netip.AddrPort{
-		{}, // invalid
+		{},                // invalid
+		ap("192.0.2.1:0"), // port 0 is never a candidate
 		ap("[::ffff:192.0.2.1]:5"),
 		ap("192.0.2.1:5"), // the same once unmapped
 		ap("192.0.2.1:6"),
@@ -190,40 +203,62 @@ func TestIsWireGuardType(t *testing.T) {
 	}
 }
 
-func TestFilterBatch(t *testing.T) {
-	mk := func(first int) []byte {
-		b := make([]byte, 16)
-		b[0] = byte(first)
-		return b
+// batch is a device-shaped receive batch: wireguard-go keeps its own array of
+// buffers and reads packet i from bufsArrs[i], while the bind is handed
+// bufs, which alias it slot for slot.
+type batch struct {
+	bufsArrs [][]byte
+	bufs     [][]byte
+	sizes    []int
+}
+
+func newBatch(packets ...[]byte) *batch {
+	b := &batch{}
+	for _, p := range packets {
+		buf := make([]byte, 2048)
+		copy(buf, p)
+		b.bufsArrs = append(b.bufsArrs, buf)
+		b.bufs = append(b.bufs, buf)
+		b.sizes = append(b.sizes, len(p))
 	}
-	packets := [][]byte{mk(0), mk(1), mk(5), mk(2), mk(255), mk(4), mk(3)}
-	sizes := []int{16, 16, 16, 16, 16, 16, 0}
-	eps := []int{10, 11, 12, 13, 14, 15, 16}
-	// n is 6: the seventh slot is beyond the batch and must stay untouched.
-	kept, dropped := filterBatch(packets, sizes, eps, 6)
-	if kept != 3 || dropped != 3 {
+	return b
+}
+
+// view is what the device sees of slot i.
+func (b *batch) view(i int) []byte { return b.bufsArrs[i][:b.sizes[i]] }
+
+func TestFilterBatch(t *testing.T) {
+	b := newBatch([]byte{0, 9}, []byte{1, 1}, []byte{5, 9}, []byte{2, 2}, []byte{255}, []byte{4, 4}, []byte{3, 3, 3}, nil)
+	// n is 7: slot 7 is beyond the batch and must stay untouched.
+	b.sizes[7] = 5
+	kept, dropped := filterBatch(b.bufs, b.sizes, 7)
+	if kept != 4 || dropped != 3 {
 		t.Fatalf("kept %d dropped %d", kept, dropped)
 	}
-	for i, want := range []int{11, 13, 15} {
-		if eps[i] != want || int(packets[i][0]) != []int{1, 2, 4}[i] {
-			t.Errorf("slot %d: ep %d first byte %d", i, eps[i], packets[i][0])
+	wantSizes := []int{0, 2, 0, 2, 0, 2, 3, 5}
+	if !slices.Equal(b.sizes, wantSizes) {
+		t.Fatalf("sizes %v, want %v", b.sizes, wantSizes)
+	}
+	for i := range b.bufs {
+		if &b.bufs[i][0] != &b.bufsArrs[i][0] {
+			t.Fatalf("slot %d no longer aliases its array", i)
 		}
 	}
-	// Every buffer is still present exactly once.
-	seen := map[*byte]bool{}
-	for _, p := range packets {
-		seen[&p[0]] = true
+	for i, want := range map[int][]byte{1: {1, 1}, 3: {2, 2}, 5: {4, 4}, 6: {3, 3, 3}} {
+		if !slices.Equal(b.view(i), want) {
+			t.Errorf("device view of slot %d is %v, want %v", i, b.view(i), want)
+		}
 	}
-	if len(seen) != len(packets) {
-		t.Fatalf("buffers lost or duplicated: %d distinct", len(seen))
-	}
-	if eps[6] != 16 {
-		t.Fatal("slot beyond the batch moved")
+	// A later read into the same batch still lands where the device reads.
+	b.bufs[0][0], b.sizes[0] = 4, 1
+	kept, _ = filterBatch(b.bufs, b.sizes, 1)
+	if kept != 1 || !slices.Equal(b.view(0), []byte{4}) {
+		t.Fatalf("a later packet was lost: kept %d view %v", kept, b.view(0))
 	}
 
 	// A zero-length packet is dropped, and nothing indexes into it.
-	kept, dropped = filterBatch([][]byte{{}}, []int{0}, []int{0}, 1)
-	if kept != 0 || dropped != 1 {
+	e := newBatch(nil)
+	if kept, dropped := filterBatch(e.bufs, e.sizes, 1); kept != 0 || dropped != 1 {
 		t.Fatalf("empty packet: kept %d dropped %d", kept, dropped)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -69,9 +70,12 @@ func ports(t *testing.T, a, b *Node) (pa, pb uint16) {
 }
 
 // echo carries one request through the tunnel from a to b and back.
-func echo(t *testing.T, a, b *Node) {
+func echo(t *testing.T, a, b *Node) { echoOn(t, a, b, 7000) }
+
+// echoOn is echo on a given port of b.
+func echoOn(t *testing.T, a, b *Node, port uint16) {
 	t.Helper()
-	ln, err := b.Net.ListenTCPAddrPort(netip.AddrPortFrom(b.Addr, 7000))
+	ln, err := b.Net.ListenTCPAddrPort(netip.AddrPortFrom(b.Addr, port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +93,7 @@ func echo(t *testing.T, a, b *Node) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Timeout())
 	defer cancel()
-	c, err := a.Net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(b.Addr, 7000))
+	c, err := a.Net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(b.Addr, port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,31 +169,11 @@ func TestRoamingThroughCandidateSet(t *testing.T) {
 	})
 }
 
-// TestStreamThroughLossyForwarder carries streamBytes through a seeded
-// lossy relay between two devices that each know the other only by a
-// candidate set of the relay's face, and compares the digest of what
-// arrived. The relay is the only path, so a pass shows roaming pinned the
-// relay's addresses and that gVisor's TCP recovered from the drops.
-func TestStreamThroughLossyForwarder(t *testing.T) {
-	a, b := newPair(t)
-	pa, pb := ports(t, a, b)
-	seed := forwarderSeed(t)
-	f, err := newForwarder(loopback(pa), loopback(pb), seed, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	a.Bind.SetCandidates(b.Public, []netip.AddrPort{f.AddrA()}, nil)
-	b.Bind.SetCandidates(a.Public, []netip.AddrPort{f.AddrB()}, nil)
-	if err := a.AddPeer(b, wgbind.SetPrefix+b.Public); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.AddPeer(a, wgbind.SetPrefix+a.Public); err != nil {
-		t.Fatal(err)
-	}
-
-	ln, err := b.Net.ListenTCPAddrPort(netip.AddrPortFrom(b.Addr, 8000))
+// carryStream sends streamBytes of seeded data from a to b through the
+// tunnel and checks its length and digest.
+func carryStream(t *testing.T, a, b *Node, port uint16) {
+	t.Helper()
+	ln, err := b.Net.ListenTCPAddrPort(netip.AddrPortFrom(b.Addr, port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +201,7 @@ func TestStreamThroughLossyForwarder(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Timeout())
 	defer cancel()
-	c, err := a.Net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(b.Addr, 8000))
+	c, err := a.Net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(b.Addr, port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,6 +228,32 @@ func TestStreamThroughLossyForwarder(t *testing.T) {
 	if string(r.sum[:]) != string(want.Sum(nil)) {
 		t.Fatal("the stream arrived with the wrong content")
 	}
+}
+
+// TestStreamThroughLossyForwarder carries streamBytes through a seeded
+// lossy relay between two devices that each know the other only by a
+// candidate set of the relay's face, and compares the digest of what
+// arrived. The relay is the only path, so a pass shows roaming pinned the
+// relay's addresses and that gVisor's TCP recovered from the drops.
+func TestStreamThroughLossyForwarder(t *testing.T) {
+	a, b := newPair(t)
+	pa, pb := ports(t, a, b)
+	f, err := newForwarder(loopback(pa), loopback(pb), forwarderSeed(t), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	a.Bind.SetCandidates(b.Public, []netip.AddrPort{f.AddrA()}, nil)
+	b.Bind.SetCandidates(a.Public, []netip.AddrPort{f.AddrB()}, nil)
+	if err := a.AddPeer(b, wgbind.SetPrefix+b.Public); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddPeer(a, wgbind.SetPrefix+a.Public); err != nil {
+		t.Fatal(err)
+	}
+
+	carryStream(t, a, b, 8000)
 	if f.droppedCount(dirAtoB)+f.droppedCount(dirBtoA) == 0 {
 		t.Error("the forwarder dropped nothing; the loss path was not exercised")
 	}
@@ -301,9 +311,14 @@ func TestFanOutReachesEveryCandidateAndPinsTheAnswerer(t *testing.T) {
 	})
 }
 
-// TestLearnedEndpointSurvivesSetChangesAndRoams: once a packet has answered,
-// the endpoint is concrete and a change to the set does not touch it; a later
-// packet from another source moves it (roaming).
+// TestLearnedEndpointSurvivesSetChangesAndRoams: the forwarder is the only
+// path between the two devices, in both directions, from the start, so no
+// packet can reach either from the other's real address. Once the handshake
+// has completed and a has learned the forwarder's first a face, a change to
+// a's set does not touch the learned endpoint. Then the forwarder's own pump
+// moves b's traffic to a second a face; one echo makes a roam there, and
+// nothing can move it back because nothing is sent from the first face any
+// more.
 func TestLearnedEndpointSurvivesSetChangesAndRoams(t *testing.T) {
 	a, b := newPair(t)
 	pa, pb := ports(t, a, b)
@@ -313,6 +328,62 @@ func TestLearnedEndpointSurvivesSetChangesAndRoams(t *testing.T) {
 	}
 	defer f.Close()
 
+	a.Bind.SetCandidates(b.Public, []netip.AddrPort{f.AddrA()}, nil)
+	b.Bind.SetCandidates(a.Public, []netip.AddrPort{f.AddrB()}, nil)
+	if err := a.AddPeer(b, wgbind.SetPrefix+b.Public); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddPeer(a, wgbind.SetPrefix+a.Public); err != nil {
+		t.Fatal(err)
+	}
+	echo(t, a, b) // the handshake completes, and both sides carry data
+	testwait.For(t, "a to learn the forwarder's first face", func() bool {
+		ep, _ := a.PeerEndpoint(b)
+		return ep == f.AddrA().String()
+	})
+
+	// Changing the set does not move a learned endpoint.
+	a.Bind.SetCandidates(b.Public, []netip.AddrPort{loopback(pb)}, nil)
+	if ep, _ := a.PeerEndpoint(b); ep != f.AddrA().String() {
+		t.Fatalf("a set change moved the learned endpoint to %q", ep)
+	}
+
+	second := f.moveAFace()
+	echoOn(t, a, b, 7001) // b's replies now reach a from the second face
+	testwait.For(t, "a's endpoint to roam to the second face", func() bool {
+		ep, _ := a.PeerEndpoint(b)
+		return ep == second.String()
+	})
+}
+
+// TestResetToTheSet is the plugin's 180 s reset at the UAPI: a peer with a
+// concrete endpoint that never sends gets the set endpoint written again, and
+// reads it back. There is no traffic, so nothing can teach it an address in
+// between.
+func TestResetToTheSet(t *testing.T) {
+	a, b := newPair(t)
+	_, pb := ports(t, a, b)
+	if err := a.AddPeer(b, loopback(pb).String()); err != nil {
+		t.Fatal(err)
+	}
+	if ep, _ := a.PeerEndpoint(b); ep != loopback(pb).String() {
+		t.Fatalf("a holds %q", ep)
+	}
+	if err := a.Dev.IpcSet("public_key=" + b.Public + "\nendpoint=" + wgbind.SetPrefix + b.Public + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if ep, _ := a.PeerEndpoint(b); ep != wgbind.SetPrefix+b.Public {
+		t.Fatalf("after the reset a holds %q", ep)
+	}
+}
+
+// TestStreamSurvivesAJunkFlood sends a burst of datagrams that are not
+// WireGuard at b's port while 16 MiB goes through the tunnel: the stream must
+// arrive intact, and the junk is counted as dropped. (A receive filter that
+// moves packets between slots stalls the tunnel here.)
+func TestStreamSurvivesAJunkFlood(t *testing.T) {
+	a, b := newPair(t)
+	_, pb := ports(t, a, b)
 	a.Bind.SetCandidates(b.Public, []netip.AddrPort{loopback(pb)}, nil)
 	if err := a.AddPeer(b, wgbind.SetPrefix+b.Public); err != nil {
 		t.Fatal(err)
@@ -320,35 +391,27 @@ func TestLearnedEndpointSurvivesSetChangesAndRoams(t *testing.T) {
 	if err := b.AddPeer(a, ""); err != nil {
 		t.Fatal(err)
 	}
-	echo(t, a, b)
-	testwait.For(t, "a to learn b's address", func() bool {
-		ep, _ := a.PeerEndpoint(b)
-		return ep == loopback(pb).String()
-	})
-
-	// Changing the set does not move a learned endpoint.
-	a.Bind.SetCandidates(b.Public, []netip.AddrPort{f.AddrA()}, nil)
-	if ep, _ := a.PeerEndpoint(b); ep != loopback(pb).String() {
-		t.Fatalf("a set change moved the learned endpoint to %q", ep)
-	}
-
-	// b now sends through the forwarder, so a sees b's packets arrive from
-	// the forwarder's a face and its endpoint roams to it. A packet of a's
-	// still in flight (the close of the first echo) makes b roam back to a's
-	// real address, which would defeat a single attempt; so each poll puts
-	// b's endpoint back and has b send a keepalive (switching the keepalive
-	// off and on again sends one), until a has seen one from the forwarder.
-	key := "public_key=" + a.Public + "\n"
-	testwait.For(t, "a's endpoint to roam to the forwarder", func() bool {
-		for _, cfg := range []string{"endpoint=" + f.AddrB().String(), "persistent_keepalive_interval=0", "persistent_keepalive_interval=1"} {
-			if err := b.Dev.IpcSet(key + cfg + "\n"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		ep, _ := a.PeerEndpoint(b)
-		return ep == f.AddrA().String()
-	})
-	if err := b.Dev.IpcSet(key + "persistent_keepalive_interval=0\n"); err != nil {
+	junk, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(pb)})
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer junk.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < floodDatagrams; i++ {
+			junk.Write([]byte{0xff, byte(i), 0, 0})
+			if i%64 == 0 {
+				runtime.Gosched()
+			}
+		}
+	}()
+	carryStream(t, a, b, 8100)
+	testwait.Closed(t, done, "the flood to end")
+	if b.Bind.Dropped() == 0 {
+		t.Error("b dropped nothing; the flood did not reach it")
+	}
 }
+
+// floodDatagrams is the size of the junk burst.
+const floodDatagrams = 20000

@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,8 +76,8 @@ func TestParseEndpoint(t *testing.T) {
 		t.Fatalf("%T %q", ep, ep.DstToString())
 	}
 	// Upper case names the same set.
-	up, err := b.ParseEndpoint("set:ABCD")
-	if err != nil || up.DstToString() != "set:abcd" {
+	up, err := b.ParseEndpoint("set:" + strings.ToUpper(testKey))
+	if err != nil || up.DstToString() != "set:"+testKey {
 		t.Fatalf("%v %v", up, err)
 	}
 	// Anything else is the inner bind's.
@@ -229,24 +230,19 @@ func TestSendToOrdinaryEndpoint(t *testing.T) {
 	}
 }
 
-// TestSendSucceedsWithOneWorkingCandidate has a candidate the bind cannot
-// send to (an address family the host may lack is not needed: a port-zero
-// address is refused by the kernel) beside a good one.
+// TestSendSucceedsWithOneWorkingCandidate has an unreachable candidate beside
+// a good one. Whether the kernel refuses the send or not, the good one gets
+// it; the all-fail case is TestFanOut's.
 func TestSendSucceedsWithOneWorkingCandidate(t *testing.T) {
 	b, _ := openBind(t)
 	l := listen(t, "udp4", net.IPv4(127, 0, 0, 1))
-	bad := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), 0)
+	bad := ap("[fe80::1]:9")
 	b.SetCandidates(testKey, []netip.AddrPort{bad, l.addr()}, nil)
 	if err := b.Send([][]byte{[]byte("\x01ok")}, setEndpoint(t, b, testKey)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := l.read(t); got != "\x01ok" {
 		t.Fatalf("got %q", got)
-	}
-	// With only the bad one the send fails.
-	b.SetCandidates(testKey, []netip.AddrPort{bad}, nil)
-	if err := b.Send([][]byte{[]byte("\x01ok")}, setEndpoint(t, b, testKey)); err == nil {
-		t.Fatal("send to only a bad candidate succeeded")
 	}
 }
 
@@ -256,8 +252,10 @@ type received struct {
 }
 
 // TestReceiveFilter sends datagrams with every kind of first byte to the
-// bind's port and expects only WireGuard's types through, in order, with the
-// others counted.
+// bind's port and expects only WireGuard's types through, in order and read
+// as the device reads them, with the others counted. A zero-length datagram
+// is left out: wireguard-go's inner bind may lose the datagram after it (see
+// the build log).
 func TestReceiveFilter(t *testing.T) {
 	b := New()
 	fns, port, err := b.Open(0)
@@ -269,19 +267,27 @@ func TestReceiveFilter(t *testing.T) {
 	for _, fn := range fns {
 		go func() {
 			defer func() { done <- struct{}{} }()
-			packets := make([][]byte, b.BatchSize())
-			for i := range packets {
-				packets[i] = make([]byte, 2048)
+			// Read the batch the way wireguard-go does: its own array of
+			// buffers, aliased by the slice handed to the bind, and packet i
+			// is bufsArrs[i][:sizes[i]], skipped when empty.
+			bufsArrs := make([][]byte, b.BatchSize())
+			bufs := make([][]byte, len(bufsArrs))
+			for i := range bufsArrs {
+				bufsArrs[i] = make([]byte, 2048)
+				bufs[i] = bufsArrs[i]
 			}
-			sizes := make([]int, len(packets))
-			eps := make([]conn.Endpoint, len(packets))
+			sizes := make([]int, len(bufs))
+			eps := make([]conn.Endpoint, len(bufs))
 			for {
-				n, err := fn(packets, sizes, eps)
+				n, err := fn(bufs, sizes, eps)
 				if err != nil {
 					return
 				}
 				for i := 0; i < n; i++ {
-					got <- received{packets[i][0], netip.MustParseAddrPort(eps[i].DstToString())}
+					if sizes[i] == 0 {
+						continue
+					}
+					got <- received{bufsArrs[i][0], netip.MustParseAddrPort(eps[i].DstToString())}
 				}
 			}
 		}()

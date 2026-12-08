@@ -12,8 +12,8 @@ import (
 // SetPrefix starts the endpoint string that names a candidate set.
 const SetPrefix = "set:"
 
-// MaxKeyHex is the longest set name: a WireGuard public key in hex.
-const MaxKeyHex = 64
+// KeyHex is the length of a set name: a WireGuard public key in hex.
+const KeyHex = 64
 
 // ErrNoCandidates is the error of a send to a set with nothing in it.
 var ErrNoCandidates = errors.New("wgbind: candidate set is empty")
@@ -26,7 +26,7 @@ func ParseSetName(s string) (name string, isSet bool, err error) {
 	if !ok {
 		return "", false, nil
 	}
-	if h == "" || len(h) > MaxKeyHex {
+	if len(h) != KeyHex {
 		return "", true, errors.New("wgbind: bad candidate set name " + s)
 	}
 	for i := 0; i < len(h); i++ {
@@ -62,12 +62,12 @@ type Sets struct {
 // NewSets returns an empty table.
 func NewSets() *Sets { return &Sets{m: map[string]*set{}} }
 
-// clean copies addrs, unmapping IPv4-in-IPv6, dropping invalid and duplicate
-// addresses, and capping the list at wglink.MaxPeerCandidates.
+// clean copies addrs, unmapping IPv4-in-IPv6, dropping invalid, port 0 and
+// duplicate addresses, and capping the list at wglink.MaxPeerCandidates.
 func clean(addrs []netip.AddrPort) []netip.AddrPort {
 	out := make([]netip.AddrPort, 0, min(len(addrs), wglink.MaxPeerCandidates))
 	for _, a := range addrs {
-		if !a.IsValid() {
+		if !a.IsValid() || a.Port() == 0 {
 			continue
 		}
 		a = netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
@@ -164,20 +164,17 @@ func fanOut(targets []netip.AddrPort, send func(netip.AddrPort) error) error {
 // first bytes are reserved for v2 probes on the same port.
 func IsWireGuardType(b byte) bool { return b >= 1 && b <= 4 }
 
-// filterBatch compacts the first n received packets in place, keeping those
-// that are WireGuard messages, and returns how many it kept and dropped. The
-// buffers of dropped packets move behind the kept ones, so every buffer of
-// the batch stays distinct for the next read.
-func filterBatch[E any](packets [][]byte, sizes []int, eps []E, n int) (kept, dropped int) {
+// filterBatch marks the packets of the first n that are not WireGuard
+// messages as dropped, by setting their size to 0, and returns how many it
+// kept and dropped. It moves nothing: wireguard-go reads packet i from its
+// own buffer array i, not from packets[i], and skips a size below the
+// smallest message.
+func filterBatch(packets [][]byte, sizes []int, n int) (kept, dropped int) {
 	for i := 0; i < n; i++ {
 		if sizes[i] < 1 || !IsWireGuardType(packets[i][0]) {
+			sizes[i] = 0
 			dropped++
 			continue
-		}
-		if kept != i {
-			packets[kept], packets[i] = packets[i], packets[kept]
-			sizes[kept], sizes[i] = sizes[i], sizes[kept]
-			eps[kept], eps[i] = eps[i], eps[kept]
 		}
 		kept++
 	}
