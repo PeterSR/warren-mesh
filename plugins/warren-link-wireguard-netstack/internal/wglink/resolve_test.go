@@ -313,3 +313,238 @@ func TestResolverCancel(t *testing.T) {
 		t.Error("lookups still running")
 	}
 }
+
+func TestCacheFailureHoldKeepsOldAnswerOffLookups(t *testing.T) {
+	c := NewCache(testCheck)
+	n := []string{"a.example.org"}
+	c.Begin(t0, n)
+	c.Finish(t0, n[0], addrs("203.0.113.1"), nil)
+	due := t0.Add(AnswerTTL)
+	if got := c.Begin(due, n); len(got) != 1 {
+		t.Fatalf("not due at its time: %v", got)
+	}
+	c.Finish(due, n[0], nil, errors.New("timeout"))
+	if got := c.Begin(due.Add(FailureTTL-time.Second), n); len(got) != 0 {
+		t.Errorf("looked up again %v after a failure, inside the hold", got)
+	}
+	if got := c.Begin(due.Add(FailureTTL), n); len(got) != 1 {
+		t.Errorf("not looked up when the hold ended: %v", got)
+	}
+}
+
+func TestCacheEmptyAnswerHold(t *testing.T) {
+	c := NewCache(testCheck)
+	n := []string{"a.example.org"}
+	c.Begin(t0, n)
+	// Every address fails the check: held as empty for FailureTTL, not AnswerTTL and not at once.
+	c.Finish(t0, n[0], addrs("127.0.0.1", "224.0.0.1"), nil)
+	if got := c.Begin(t0.Add(FailureTTL-time.Second), n); len(got) != 0 {
+		t.Errorf("looked up inside the hold: %v", got)
+	}
+	if got := c.Begin(t0.Add(FailureTTL), n); len(got) != 1 {
+		t.Errorf("not looked up when the hold ended: %v", got)
+	}
+	// An answer with no addresses at all is held the same way.
+	c.Finish(t0.Add(FailureTTL), n[0], nil, nil)
+	if got := c.Begin(t0.Add(2*FailureTTL-time.Second), n); len(got) != 0 {
+		t.Errorf("looked up inside the hold: %v", got)
+	}
+	if got := c.Begin(t0.Add(2*FailureTTL), n); len(got) != 1 {
+		t.Errorf("not looked up when the hold ended: %v", got)
+	}
+}
+
+func TestCacheBoundedWorkOverTheCap(t *testing.T) {
+	c := NewCache(testCheck)
+	all := names(300)
+	lookups := 0
+	for round := 0; round < 100; round++ { // a frozen clock, answers at once
+		start := c.Begin(t0, all)
+		if len(start) == 0 {
+			break
+		}
+		for _, n := range start {
+			lookups++
+			c.Finish(t0, n, addrs("203.0.113.1"), nil)
+		}
+	}
+	if lookups != MaxNames {
+		t.Errorf("%d lookups for 300 names, want %d", lookups, MaxNames)
+	}
+	if c.Over() != 300-MaxNames {
+		t.Errorf("over %d", c.Over())
+	}
+	held := c.Resolved()
+	for _, n := range all[:MaxNames] {
+		if _, ok := held[n]; !ok {
+			t.Fatalf("wanted name %s was evicted", n)
+		}
+	}
+	// Once due, each wanted name is looked up exactly once more.
+	later := t0.Add(AnswerTTL)
+	again := 0
+	for round := 0; round < 100; round++ {
+		start := c.Begin(later, all)
+		if len(start) == 0 {
+			break
+		}
+		for _, n := range start {
+			again++
+			c.Finish(later, n, addrs("203.0.113.1"), nil)
+		}
+	}
+	if again != MaxNames {
+		t.Errorf("%d refreshes, want %d", again, MaxNames)
+	}
+}
+
+func TestCacheUnwantedGoBeforeWanted(t *testing.T) {
+	c := NewCache(testCheck)
+	old := names(MaxNames)
+	for _, n := range old {
+		c.Begin(t0, []string{n})
+		c.Finish(t0, n, addrs("203.0.113.1"), nil)
+	}
+	// A new plan wants a whole new set of 256 names: every old entry may go, no new one may.
+	fresh := make([]string, MaxNames)
+	for i := range fresh {
+		fresh[i] = fmt.Sprintf("n%03d.example.org", i)
+	}
+	for round := 0; round < 100; round++ {
+		start := c.Begin(t0, fresh)
+		if len(start) == 0 {
+			break
+		}
+		for _, n := range start {
+			c.Finish(t0, n, addrs("203.0.113.2"), nil)
+		}
+	}
+	held := c.Resolved()
+	if len(held) != MaxNames {
+		t.Fatalf("%d names held", len(held))
+	}
+	for _, n := range fresh {
+		if _, ok := held[n]; !ok {
+			t.Fatalf("wanted name %s is missing", n)
+		}
+	}
+}
+
+func TestResolverBoundedOverTheCap(t *testing.T) {
+	ns := names(300)
+	var calls atomic.Int32
+	instant := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		calls.Add(1)
+		return addrs("203.0.113.1"), nil
+	}
+	r := NewResolver(instant, func() time.Time { return t0 }, testCheck) // a frozen clock
+	r.Want(t.Context(), ns)
+	r.Wait()
+	if got := calls.Load(); got != MaxNames {
+		t.Errorf("%d lookups for 300 names, want %d", got, MaxNames)
+	}
+	r.Want(t.Context(), ns)
+	r.Refresh(t.Context())
+	r.Wait()
+	if got := calls.Load(); got != MaxNames {
+		t.Errorf("%d lookups after wanting them again, want %d", got, MaxNames)
+	}
+	if len(r.Resolved()) != MaxNames {
+		t.Errorf("%d names held", len(r.Resolved()))
+	}
+}
+
+func TestCacheNextDue(t *testing.T) {
+	c := NewCache(testCheck)
+	if _, ok := c.NextDue(); ok {
+		t.Error("an empty cache has a due time")
+	}
+	n := []string{"a.example.org", "b.example.org", "c.example.org"}
+	c.Begin(t0, n)
+	if _, ok := c.NextDue(); ok {
+		t.Error("names in flight have a due time")
+	}
+	c.Finish(t0.Add(10*time.Second), n[0], addrs("203.0.113.1"), nil)
+	c.Finish(t0, n[1], addrs("203.0.113.2"), nil)
+	if d, ok := c.NextDue(); !ok || !d.Equal(t0.Add(AnswerTTL)) {
+		t.Errorf("due %v %v", d, ok)
+	}
+	// A failure with no answer is due after the failure hold, and is the earliest.
+	c.Finish(t0, n[2], nil, errors.New("x"))
+	if d, ok := c.NextDue(); !ok || !d.Equal(t0.Add(FailureTTL)) {
+		t.Errorf("due %v %v", d, ok)
+	}
+	// Names no longer wanted do not count.
+	c.Begin(t0, n[:2])
+	if d, ok := c.NextDue(); !ok || !d.Equal(t0.Add(AnswerTTL)) {
+		t.Errorf("due %v %v", d, ok)
+	}
+	// Once due, Begin looks the name up and it has no due time while in flight.
+	if got := c.Begin(t0.Add(AnswerTTL), n[1:2]); len(got) != 1 {
+		t.Fatalf("started %v", got)
+	}
+	if _, ok := c.NextDue(); ok {
+		t.Error("a name in flight has a due time")
+	}
+}
+
+func TestResolverRefreshAtNextDue(t *testing.T) {
+	var clock atomic.Int64
+	now := func() time.Time { return t0.Add(time.Duration(clock.Load())) }
+	var calls atomic.Int32
+	r := NewResolver(func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return addrs(fmt.Sprintf("203.0.113.%d", calls.Add(1))), nil
+	}, now, testCheck)
+	ctx := t.Context()
+	n := []string{"a.example.org"}
+	r.Want(ctx, n)
+	r.Wait()
+	due, ok := r.NextDue()
+	if !ok || !due.Equal(t0.Add(AnswerTTL)) {
+		t.Fatalf("due %v %v", due, ok)
+	}
+	r.Refresh(ctx) // not due yet
+	r.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("%d lookups before the due time", calls.Load())
+	}
+	clock.Store(int64(AnswerTTL))
+	r.Refresh(ctx)
+	r.Wait()
+	if calls.Load() != 2 {
+		t.Fatalf("%d lookups at the due time", calls.Load())
+	}
+	if got := r.Resolved()[n[0]]; !reflect.DeepEqual(got, addrs("203.0.113.2")) {
+		t.Errorf("answer %v", got)
+	}
+}
+
+func TestNewCacheNeedsTunnelPrefix(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic")
+		}
+	}()
+	NewCache(AddrCheck{})
+}
+
+func TestCacheEvictsUnwantedEvenWhenMoreRecent(t *testing.T) {
+	c := NewCache(testCheck)
+	wanted := append(names(MaxNames-1), "new.example.org")
+	c.Begin(t0, wanted) // sets the wanted names; the lookups are finished by hand below
+	for _, n := range wanted[:MaxNames-1] {
+		c.Finish(t0, n, addrs("203.0.113.1"), nil)
+	}
+	// A late answer for a name the plan dropped is the most recently used entry.
+	c.Finish(t0, "late.example.org", addrs("203.0.113.2"), nil)
+	c.Finish(t0, "new.example.org", addrs("203.0.113.3"), nil)
+	held := c.Resolved()
+	if _, ok := held["late.example.org"]; ok {
+		t.Error("the unwanted name stayed")
+	}
+	for _, n := range wanted {
+		if _, ok := held[n]; !ok {
+			t.Fatalf("wanted name %s was evicted", n)
+		}
+	}
+}

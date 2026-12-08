@@ -7,6 +7,9 @@ import (
 	"sort"
 )
 
+// tunnelAddr is TunnelAddr, a variable so a test can force a collision.
+var tunnelAddr = TunnelAddr
+
 // Caps of the plan.
 const (
 	MaxPeers          = 1024 // Warren's route cap
@@ -26,16 +29,20 @@ type Peer struct {
 
 // Plan turns the adverts into the peers this node should have. It is a pure
 // function: names are resolved outside it, and it takes the resolver's cache
-// as a map keyed by lower-case host. A name that is not a key of resolved is
-// listed in missing (sorted); a name present with no addresses is not, since
-// it has been looked up. notes are messages for the log, in a fixed order.
+// as a map keyed by lower-case host (a name not in it contributes nothing yet).
+// names is every DNS name of the kept peers' adverts, sorted and without
+// duplicates, and is the only input the resolver's Want should get: it is what
+// is wanted, held names included, so held answers are refreshed and names of
+// peers left out are never looked up. notes are messages for the log, in a
+// fixed order.
 //
 // Self's own advert and any advert that carries self's key are skipped. A key
 // claimed by several node keys is contested: it keeps every claimant, the
 // learned endpoint first and then the claimants' candidates round robin. At
 // most MaxPeers peers are kept, uncontested keys first, so a contested key
-// never pushes out an uncontested one. missing covers only the kept peers.
-func Plan(self Self, ads []Advert, learned map[string]netip.AddrPort, resolved map[string][]netip.Addr) (peers []Peer, missing []string, notes []string) {
+// never pushes out an uncontested one. A peer whose tunnel address equals this
+// node's or that of an earlier peer is left out, with a note.
+func Plan(self Self, ads []Advert, learned map[string]netip.AddrPort, resolved map[string][]netip.Addr) (peers []Peer, names []string, notes []string) {
 	type claim struct {
 		node, name string
 		cands      []Candidate
@@ -76,10 +83,20 @@ func Plan(self Self, ads []Advert, learned map[string]netip.AddrPort, resolved m
 	}
 
 	need := map[string]bool{}
+	taken := map[netip.Addr]string{}
+	if a := self.Addr(); a.IsValid() {
+		taken[a] = "this node"
+	}
 	for _, k := range order {
 		cs := byKey[k]
 		pub, _ := DecodeKey(k)
-		p := Peer{Key: k, Contested: len(cs) > 1, Addr: TunnelAddr(self.Prefix, pub)}
+		p := Peer{Key: k, Contested: len(cs) > 1, Addr: tunnelAddr(self.Prefix, pub)}
+		if who, dup := taken[p.Addr]; dup {
+			notes = append(notes, fmt.Sprintf("key %s has the tunnel address of %s and is left out", k, who))
+			continue
+		}
+		taken[p.Addr] = "key " + k
+		local := map[string]bool{}
 		seen := map[netip.AddrPort]bool{}
 		add := func(ap netip.AddrPort) bool {
 			if seen[ap] || len(p.Candidates) >= MaxPeerCandidates {
@@ -116,7 +133,7 @@ func Plan(self Self, ads []Advert, learned map[string]netip.AddrPort, resolved m
 				if hp.ip.IsValid() {
 					aps = []netip.AddrPort{netip.AddrPortFrom(hp.ip.Unmap(), hp.port)}
 				} else {
-					need[hp.host] = true
+					local[hp.host] = true
 					for _, a := range resolved[hp.host] {
 						aps = append(aps, netip.AddrPortFrom(a.Unmap(), hp.port))
 					}
@@ -138,14 +155,15 @@ func Plan(self Self, ads []Advert, learned map[string]netip.AddrPort, resolved m
 			}
 		}
 		peers = append(peers, p)
-	}
-	for h := range need {
-		if _, ok := resolved[h]; !ok {
-			missing = append(missing, h)
+		for h := range local {
+			need[h] = true
 		}
 	}
-	sort.Strings(missing)
-	return peers, missing, notes
+	for h := range need {
+		names = append(names, h)
+	}
+	sort.Strings(names)
+	return peers, names, notes
 }
 
 func cmpString(a, b string) int {
@@ -156,23 +174,4 @@ func cmpString(a, b string) int {
 		return 1
 	}
 	return 0
-}
-
-// Names lists the DNS names of the adverts, sorted and without duplicates:
-// what a resolver should hold.
-func Names(ads []Advert) []string {
-	set := map[string]bool{}
-	for _, ad := range ads {
-		for _, c := range ad.Candidates {
-			if hp, err := splitHostPort(c.Addr); err == nil && hp.host != "" {
-				set[hp.host] = true
-			}
-		}
-	}
-	out := make([]string, 0, len(set))
-	for h := range set {
-		out = append(out, h)
-	}
-	sort.Strings(out)
-	return out
 }

@@ -26,7 +26,8 @@ const (
 // Limits a reader enforces. A body that breaks one is ignored whole.
 const (
 	advertVersion = 1
-	MaxCandidates = 8
+	MaxCandidates = 8  // known kinds only
+	MaxRawEntries = 32 // all entries, known or not: bounds the parsing work
 	MaxAddrLen    = 270
 	MaxNameLen    = 63
 	maxBodyLen    = 8192
@@ -112,21 +113,28 @@ func EncodeBody(key, name string, cands []Candidate) ([]byte, error) {
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
-// ParseBody validates the body of the advert node published. check is applied
-// to IP literals: a literal that fails drops that candidate only. Unknown
-// fields and candidate kinds are ignored, as are state and detail. An advert
-// of another version returns ErrVersion; any other limit broken returns an
-// error and the whole advert is to be ignored.
+// ParseBody validates the body of the advert node published. check must have
+// the mesh's tunnel prefix and is applied to IP literals: a literal that fails
+// drops that candidate only. Unknown fields and candidate kinds are ignored,
+// as are state and detail; an entry of an unknown kind is skipped unread, does
+// not count toward the 8, and is bounded only by MaxRawEntries. An advert of
+// another version returns ErrVersion; any other limit broken returns an error
+// and the whole advert is to be ignored. Like every Go decoder, this one
+// matches field names without regard to case and takes the last of a repeated
+// key; the author signs its own advert, so nothing depends on it.
 func ParseBody(node string, body []byte, check AddrCheck) (Advert, error) {
 	if len(body) > maxBodyLen {
 		return Advert{}, fmt.Errorf("advert body is over %d bytes", maxBodyLen)
 	}
+	if !check.Valid() {
+		return Advert{}, errors.New("address check has no tunnel prefix")
+	}
 	var raw struct {
 		WG *struct {
-			V          json.RawMessage `json:"v"`
-			Key        string          `json:"key"`
-			Name       string          `json:"name"`
-			Candidates []Candidate     `json:"candidates"`
+			V          json.RawMessage   `json:"v"`
+			Key        string            `json:"key"`
+			Name       string            `json:"name"`
+			Candidates []json.RawMessage `json:"candidates"`
 		} `json:"wg"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -144,17 +152,33 @@ func ParseBody(node string, body []byte, check AddrCheck) (Advert, error) {
 	if n := raw.WG.Name; len(n) > MaxNameLen || n != SanitizeName(n) {
 		return Advert{}, errors.New("advert name is not printable or is over 63 bytes")
 	}
-	if len(raw.WG.Candidates) > MaxCandidates {
-		return Advert{}, fmt.Errorf("advert has more than %d candidates", MaxCandidates)
+	if len(raw.WG.Candidates) > MaxRawEntries {
+		return Advert{}, fmt.Errorf("advert has more than %d candidate entries", MaxRawEntries)
 	}
 	ad := Advert{Node: node, Key: raw.WG.Key, Name: raw.WG.Name}
-	for _, c := range raw.WG.Candidates {
+	known := 0
+	for _, entry := range raw.WG.Candidates {
+		// An entry of a kind this reader does not know is skipped before
+		// anything else of it is read, so a later version can add kinds
+		// whose addr has another shape without breaking this reader.
+		var head struct {
+			Kind string          `json:"kind"`
+			Addr json.RawMessage `json:"addr"`
+		}
+		if json.Unmarshal(entry, &head) != nil || (head.Kind != KindConfig && head.Kind != KindLocal) {
+			continue
+		}
+		known++
+		if known > MaxCandidates {
+			return Advert{}, fmt.Errorf("advert has more than %d candidates", MaxCandidates)
+		}
+		var c Candidate
+		if err := json.Unmarshal(entry, &c); err != nil {
+			return Advert{}, fmt.Errorf("candidate is not valid: %w", err)
+		}
 		hp, err := splitHostPort(c.Addr)
 		if err != nil {
 			return Advert{}, fmt.Errorf("candidate %q: %w", c.Addr, err)
-		}
-		if c.Kind != KindConfig && c.Kind != KindLocal {
-			continue
 		}
 		if hp.ip.IsValid() && !check.Allowed(hp.ip) {
 			continue
@@ -170,6 +194,10 @@ type AddrCheck struct {
 	Tunnel        netip.Prefix // this mesh's tunnel /48
 	AllowLoopback bool
 }
+
+// Valid reports whether the check has the tunnel prefix it needs; without it
+// the tunnel /48 would silently go unchecked.
+func (c AddrCheck) Valid() bool { return c.Tunnel.IsValid() }
 
 // Allowed reports whether a may be a destination. An IPv4-mapped IPv6 address
 // is judged as the IPv4 address it stands for. Unspecified, multicast,

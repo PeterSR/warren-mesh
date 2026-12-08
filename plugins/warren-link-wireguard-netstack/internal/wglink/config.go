@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Defaults and limits of the Link's config section.
@@ -39,7 +40,7 @@ type ConfigError struct {
 }
 
 func (e *ConfigError) Error() string {
-	if e.Key == "" {
+	if e.Key == "" || strings.HasPrefix(e.Msg, e.Key) {
 		return e.Msg
 	}
 	return e.Key + ": " + e.Msg

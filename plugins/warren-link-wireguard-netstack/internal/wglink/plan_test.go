@@ -225,7 +225,7 @@ func TestPlanDeterministic(t *testing.T) {
 	}
 }
 
-func TestPlanMissingAndResolved(t *testing.T) {
+func TestPlanNamesAndResolved(t *testing.T) {
 	ads := []Advert{
 		ad("a", 2, "x", "b.example.org:7", "10.0.0.1:1", "A.example.org:8"),
 		ad("b", 3, "y", "a.example.org:9", "dead.example.org:1"),
@@ -234,9 +234,10 @@ func TestPlanMissingAndResolved(t *testing.T) {
 		"a.example.org":    {netip.MustParseAddr("203.0.113.1"), netip.MustParseAddr("::ffff:203.0.113.2")},
 		"dead.example.org": {},
 	}
-	peers, missing, _ := Plan(testSelf(), ads, nil, resolved)
-	if want := []string{"b.example.org"}; !reflect.DeepEqual(missing, want) {
-		t.Errorf("missing %v", missing)
+	peers, names, _ := Plan(testSelf(), ads, nil, resolved)
+	allNames := []string{"a.example.org", "b.example.org", "dead.example.org"}
+	if !reflect.DeepEqual(names, allNames) {
+		t.Errorf("names %v", names)
 	}
 	if want := []netip.AddrPort{ap("10.0.0.1:1"), ap("203.0.113.1:8"), ap("203.0.113.2:8")}; !reflect.DeepEqual(peers[0].Candidates, want) {
 		t.Errorf("candidates %v", peers[0].Candidates)
@@ -248,21 +249,23 @@ func TestPlanMissingAndResolved(t *testing.T) {
 	if want := []netip.AddrPort{ap("203.0.113.1:9")}; !reflect.DeepEqual(peers[1].Quiet, want) {
 		t.Errorf("quiet %v", peers[1].Quiet)
 	}
-	_, missing, _ = Plan(testSelf(), ads, nil, nil)
-	if want := []string{"a.example.org", "b.example.org", "dead.example.org"}; !reflect.DeepEqual(missing, want) {
-		t.Errorf("missing without a cache %v", missing)
+	// The names are wanted whether or not they are held: that is what keeps
+	// held answers refreshed.
+	_, names, _ = Plan(testSelf(), ads, nil, nil)
+	if !reflect.DeepEqual(names, allNames) {
+		t.Errorf("names without a cache %v", names)
 	}
 }
 
-func TestPlanMissingOnlyForKeptPeers(t *testing.T) {
+func TestPlanNamesOnlyForKeptPeers(t *testing.T) {
 	var ads []Advert
 	for i := 0; i < MaxPeers; i++ {
 		ads = append(ads, ad(fmt.Sprintf("n%d", i), 10+i, "x", "10.0.0.1:1"))
 	}
 	ads = append(ads, ad("late", 5000, "x", "left-out.example.org:1"))
-	_, missing, _ := Plan(testSelf(), ads, nil, nil)
-	if len(missing) != 0 {
-		t.Errorf("missing %v", missing)
+	_, names, _ := Plan(testSelf(), ads, nil, nil)
+	if len(names) != 0 {
+		t.Errorf("names %v", names)
 	}
 }
 
@@ -287,15 +290,91 @@ func TestPlanCandidateCap(t *testing.T) {
 			netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", i*4+1)), netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", i*4+2)),
 			netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", i*4+3)), netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", i*4+4))}
 	}
-	peers, missing, _ := Plan(testSelf(), []Advert{ad("a", 2, "x", big...)}, nil, resolved)
-	if len(missing) != 0 || len(peers[0].Candidates) != MaxPeerCandidates {
-		t.Errorf("%d candidates, missing %v", len(peers[0].Candidates), missing)
+	peers, _, _ = Plan(testSelf(), []Advert{ad("a", 2, "x", big...)}, nil, resolved)
+	if len(peers[0].Candidates) != MaxPeerCandidates {
+		t.Errorf("%d candidates", len(peers[0].Candidates))
 	}
 }
 
-func TestNames(t *testing.T) {
-	ads := []Advert{ad("a", 2, "x", "B.example.org:1", "10.0.0.1:1", "a.example.org:2"), ad("b", 3, "y", "b.example.org:3")}
-	if want := []string{"a.example.org", "b.example.org"}; !reflect.DeepEqual(Names(ads), want) {
-		t.Errorf("names %v", Names(ads))
+func TestPlanNamesSkipsSelfAndLeftOut(t *testing.T) {
+	self := testSelf()
+	ads := []Advert{
+		ad(self.Node, 2, "me", "own.example.org:1"),
+		ad("twin", 1, "twin", "twin.example.org:1"),
+		ad("a", 3, "x", "B.example.org:1", "10.0.0.1:1", "a.example.org:2"),
+		ad("b", 4, "y", "b.example.org:3"),
+	}
+	_, names, _ := Plan(self, ads, nil, nil)
+	if want := []string{"a.example.org", "b.example.org"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("names %v", names)
+	}
+}
+
+func TestPlanQuietInsideCandidatesAtCap(t *testing.T) {
+	var ads []Advert
+	for i := 0; i < 40; i++ {
+		ads = append(ads, ad(fmt.Sprintf("n%02d", i), 2, "x", fmt.Sprintf("10.0.%d.1:1", i), fmt.Sprintf("10.1.%d.1:1", i)))
+	}
+	peers, _, _ := Plan(testSelf(), ads, nil, nil)
+	p := peers[0]
+	if len(p.Candidates) != MaxPeerCandidates || len(p.Quiet) != MaxPeerCandidates {
+		t.Fatalf("%d candidates, %d quiet", len(p.Candidates), len(p.Quiet))
+	}
+	for _, q := range p.Quiet {
+		if !slices.Contains(p.Candidates, q) {
+			t.Errorf("quiet address %v is not a candidate", q)
+		}
+	}
+}
+
+func TestPlanMappedLiteralDedupes(t *testing.T) {
+	ads := []Advert{ad("a", 2, "x", "[::ffff:10.0.0.1]:1", "10.0.0.1:1", "10.0.0.2:1")}
+	peers, _, _ := Plan(testSelf(), ads, nil, nil)
+	if want := []netip.AddrPort{ap("10.0.0.1:1"), ap("10.0.0.2:1")}; !reflect.DeepEqual(peers[0].Candidates, want) {
+		t.Errorf("candidates %v", peers[0].Candidates)
+	}
+}
+
+func TestPlanIgnoresInvalidLearned(t *testing.T) {
+	ads := []Advert{ad("a", 2, "x", "10.0.0.1:1")}
+	peers, _, _ := Plan(testSelf(), ads, map[string]netip.AddrPort{key(2): {}}, nil)
+	if want := []netip.AddrPort{ap("10.0.0.1:1")}; !reflect.DeepEqual(peers[0].Candidates, want) || !reflect.DeepEqual(peers[0].Quiet, want) {
+		t.Errorf("candidates %v quiet %v", peers[0].Candidates, peers[0].Quiet)
+	}
+}
+
+func TestPlanTunnelAddressCollision(t *testing.T) {
+	self := testSelf()
+	selfAddr := self.Addr()
+	other := TunnelAddr(self.Prefix, [32]byte{9})
+	old := tunnelAddr
+	defer func() { tunnelAddr = old }()
+	tunnelAddr = func(p netip.Prefix, pub [32]byte) netip.Addr {
+		switch pub[31] {
+		case 2: // key(2): the address of this node
+			return selfAddr
+		case 3, 4: // key(3) and key(4) share one
+			return other
+		}
+		return old(p, pub)
+	}
+	ads := []Advert{ad("n2", 2, "a", "10.0.0.2:1"), ad("n3", 3, "b", "10.0.0.3:1"), ad("n4", 4, "c", "10.0.0.4:1"), ad("n5", 5, "d", "10.0.0.5:1")}
+	peers, names, notes := Plan(self, ads, nil, nil)
+	var keys []string
+	for _, p := range peers {
+		keys = append(keys, p.Key)
+	}
+	if want := []string{key(3), key(5)}; !reflect.DeepEqual(keys, want) {
+		t.Errorf("kept %v", keys)
+	}
+	want := []string{
+		fmt.Sprintf("key %s has the tunnel address of this node and is left out", key(2)),
+		fmt.Sprintf("key %s has the tunnel address of key %s and is left out", key(4), key(3)),
+	}
+	if !reflect.DeepEqual(notes, want) {
+		t.Errorf("notes %q", notes)
+	}
+	if len(names) != 0 {
+		t.Errorf("names %v", names)
 	}
 }

@@ -105,3 +105,20 @@ func TestSharedWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigErrorText(t *testing.T) {
+	tests := []struct{ raw, want string }{
+		{`{"mode":"tun"}`, "mode `tun` is warren-link-wireguard-tun, which is not built"},
+		{`{"mode":"x"}`, "mode `x` is not known; the only mode is netstack"},
+		{`{"key":"sealed"}`, "key: sealed needs a later version"},
+		{`{"key":"x"}`, "key `x` is not known; the only key mode is derived"},
+		{`{"mtu":1}`, "mtu: must be from 1280 to 1420"},
+		{`{"listenPort":"a"}`, "listenPort: has the wrong type"},
+	}
+	for _, tc := range tests {
+		_, _, err := ParseConfig([]byte(tc.raw))
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %v", tc.raw, err)
+		}
+	}
+}

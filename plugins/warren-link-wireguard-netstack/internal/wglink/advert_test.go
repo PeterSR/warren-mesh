@@ -77,7 +77,12 @@ func TestParseLimits(t *testing.T) {
 		}
 		return "[" + strings.Join(parts, ",") + "]"
 	}
-	long := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 63) + ".example:1"
+	// A zoned literal is the one host that can pass for 270 bytes: names stop at 253.
+	pad := func(total int) string { // an addr of exactly total bytes
+		head, tail := "[2001:db8::1%", "]:1"
+		return head + strings.Repeat("x", total-len(head)-len(tail)) + tail
+	}
+	long := pad(MaxAddrLen + 1)
 	k := `"key":"` + vecPub + `"`
 	tests := []struct {
 		name, wg string
@@ -100,7 +105,7 @@ func TestParseLimits(t *testing.T) {
 		{name: "no wg", raw: `{"state":"up"}`},
 		{name: "v missing", wg: `{` + k + `}`},
 		{name: "not json", raw: `{`},
-		{name: "too big", raw: `{"x":"` + strings.Repeat("a", 9000) + `"}`},
+		{name: "too big", raw: `{"x":"` + strings.Repeat("a", 9000) + `","wg":{"v":1,"key":"` + vecPub + `"}}`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,6 +118,10 @@ func TestParseLimits(t *testing.T) {
 				t.Errorf("error %v", err)
 			}
 		})
+	}
+	// An addr of exactly 270 bytes is within the limit (the zoned literal is then dropped by the address check).
+	if ad, err := ParseBody("n", body(`{"v":1,`+k+`,"candidates":[{"addr":"`+pad(MaxAddrLen)+`","kind":"local"}]}`), testCheck); err != nil || len(ad.Candidates) != 0 {
+		t.Errorf("270 byte addr: %+v, %v", ad, err)
 	}
 	// Eight candidates and a 63 byte name are within the limits.
 	if _, err := ParseBody("n", body(`{"v":1,`+k+`,"name":"`+strings.Repeat("a", 63)+`","candidates":`+cand(8)+`}`), testCheck); err != nil {
@@ -167,6 +176,7 @@ func TestAddressCheck(t *testing.T) {
 		{"169.254.1.1", false, false},
 		{"fe80::1", false, false},
 		{"fe80::1%eth0", false, false},
+		{"2001:db8::1%x", false, false},
 		{"127.0.0.1", false, false},
 		{"::1", false, false},
 		{"::ffff:127.0.0.1", false, false},
@@ -272,5 +282,53 @@ func TestSameBody(t *testing.T) {
 		if got := SameBody(tc.a, tc.b); got != tc.same {
 			t.Errorf("%s: %v", tc.name, got)
 		}
+	}
+}
+
+func TestParseUnknownKindsAreSkippedUnread(t *testing.T) {
+	k := `"key":"` + vecPub + `"`
+	local := `{"addr":"192.168.1.1:7782","kind":"local"}`
+	tests := []struct {
+		name, cands string
+		want        int
+	}{
+		{"relay with a node key as addr", `[` + local + `,{"addr":"ed25519:abc","kind":"relay"}]`, 1},
+		{"relay with an object addr", `[` + local + `,{"addr":{"via":"x"},"kind":"relay"}]`, 1},
+		{"kind not a string", `[` + local + `,{"addr":"x","kind":7}]`, 1},
+		{"entry not an object", `[` + local + `,"text",5,null]`, 1},
+		{"eight known plus one observed", `[` + strings.Repeat(local+",", 8) + `{"addr":"1.2.3.4:5","kind":"observed"}]`, 8},
+		{"eight known plus many unknown", `[` + strings.Repeat(local+",", 8) + strings.Repeat(`{"addr":"","kind":"observed"},`, 23) + `{"kind":"x"}]`, 8},
+		{"unknown kind without addr", `[{"kind":"observed"}]`, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ad, err := ParseBody("n", body(`{"v":1,`+k+`,"candidates":`+tc.cands+`}`), testCheck)
+			if err != nil || len(ad.Candidates) != tc.want {
+				t.Errorf("%d candidates, %v", len(ad.Candidates), err)
+			}
+		})
+	}
+	// Known kinds stay capped at 8, and the raw entries at 32.
+	for name, cands := range map[string]string{
+		"nine known":        `[` + strings.Repeat(local+",", 8) + local + `]`,
+		"33 entries":        `[` + strings.Repeat(`{"kind":"observed"},`, 32) + `{"kind":"observed"}]`,
+		"known addr is bad": `[{"addr":"nohost","kind":"local"}]`,
+		"known addr type":   `[{"addr":5,"kind":"local"}]`,
+	} {
+		if _, err := ParseBody("n", body(`{"v":1,`+k+`,"candidates":`+cands+`}`), testCheck); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if _, err := ParseBody("n", body(`{"v":1,`+k+`,"candidates":[`+strings.Repeat(`{"kind":"observed"},`, 31)+`{"kind":"observed"}]}`), testCheck); err != nil {
+		t.Errorf("32 raw entries refused: %v", err)
+	}
+}
+
+func TestParseNeedsTunnelPrefix(t *testing.T) {
+	if _, err := ParseBody("n", body(`{"v":1,"key":"`+vecPub+`"}`), AddrCheck{}); err == nil {
+		t.Error("an address check with no tunnel prefix was accepted")
+	}
+	if (AddrCheck{AllowLoopback: true}).Valid() || !testCheck.Valid() {
+		t.Error("Valid")
 	}
 }

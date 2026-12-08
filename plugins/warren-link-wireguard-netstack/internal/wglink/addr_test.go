@@ -54,6 +54,24 @@ func TestClampPrivateLength(t *testing.T) {
 	}
 }
 
+func TestClampBits(t *testing.T) {
+	zero, _ := ClampPrivate(make([]byte, 32))
+	ones := make([]byte, 32)
+	for i := range ones {
+		ones[i] = 0xff
+	}
+	full, _ := ClampPrivate(ones)
+	// Low three bits of byte 0 cleared, bit 255 cleared, bit 254 set.
+	if zero[0] != 0x00 || zero[31] != 0x40 || full[0] != 0xf8 || full[31] != 0x7f {
+		t.Errorf("zero gives %02x..%02x, ones give %02x..%02x", zero[0], zero[31], full[0], full[31])
+	}
+	for i := 1; i < 31; i++ {
+		if zero[i] != 0 || full[i] != 0xff {
+			t.Fatalf("byte %d changed", i)
+		}
+	}
+}
+
 func TestPrefixAndAddrDiffer(t *testing.T) {
 	if Prefix("a") == Prefix("b") {
 		t.Error("two meshes share a prefix")
