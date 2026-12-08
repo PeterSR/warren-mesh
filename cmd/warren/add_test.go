@@ -170,8 +170,10 @@ func TestAddPrintsRemoteReasonCleaned(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := runAdd(ctx, &client{sock: sock}, "peer", bin, &stdout, &stderr); err != nil {
-		t.Fatalf("add: %v (stderr %q)", err, stderr.String())
+	// An object that is not made fails the command, as it does for apply,
+	// and the error is as clean as the line.
+	if err := runAdd(ctx, &client{sock: sock}, "peer", bin, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "not made") {
+		t.Fatalf("add: %v (stderr %q), want a not made error", err, stderr.String())
 	}
 	if got, want := stdout.String(), "Service/web refused (bad]0;pwned fake line) generation 3\n"; got != want {
 		t.Fatalf("stdout %q, want %q", got, want)

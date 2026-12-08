@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"go.yaml.in/yaml/v3"
 	"os"
 	"path/filepath"
@@ -484,9 +485,10 @@ func TestNumbersAreNeverChanged(t *testing.T) {
 	if strings.Contains(string(y), "e+") {
 		t.Errorf("-o yaml has an exponent form:\n%s", y)
 	}
-	// An integer YAML cannot hold is refused, not rounded.
-	if _, err := toYAML([]byte(`{"n":123456789012345678901234567890}`)); err != nil && !errors.Is(err, errYAMLUnfaithful) {
-		t.Errorf("a huge integer: %v", err)
+	// An integer past 64 bits is a plain scalar, as received, with no tag.
+	y, err = toYAML([]byte(`{"n":123456789012345678901234567890,"f":1e400}`))
+	if err != nil || !strings.Contains(string(y), ": 123456789012345678901234567890\n") || !strings.Contains(string(y), "f: 1e400\n") || strings.Contains(string(y), "!!") {
+		t.Errorf("a huge integer: %v\n%s", err, y)
 	}
 }
 
@@ -506,7 +508,9 @@ func TestYAMLRefusesAnUnfaithfulDocument(t *testing.T) {
 // The stand-in for an escaped string cannot be forged by a string of the
 // answer, written with escapes or not.
 func TestYAMLTokenIsCollisionProof(t *testing.T) {
-	raw := []byte(`{"a":"wyesc0z","b":"\u200bx","c":"wyescx0z"}`)
+	// "a" is the stand-in's name written with an escaped first letter, so
+	// the raw bytes do not hold the prefix but the decoded string does.
+	raw := []byte(`{"a":"` + "\\" + `u0077yesc0z","b":"` + "\\" + `u200bx","c":"wyescx0z"}`)
 	y, err := toYAML(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -560,5 +564,94 @@ func TestNoHeadersRefusal(t *testing.T) {
 func TestYAMLQuotedEscapesBackslash(t *testing.T) {
 	if got := yamlQuoted("a\\\u200bb"); got != `"a\\\u200Bb"` {
 		t.Errorf("yamlQuoted: %q", got)
+	}
+}
+
+// get -o manifest | apply -f gives back the numbers it was given, byte for
+// byte, and the reader refuses what JSON cannot say.
+func TestManifestRoundTripKeepsNumbers(t *testing.T) {
+	nums := []string{"9007199254740993", "9007199254740993.0", "12345678901234567890", "123456789012345678901234567890", "1e400", "1.0", "-0", "1E3", "1.0e+2", "0.1", "268435456"}
+	spec := `{"path":"/bin/x","config":{`
+	for i, n := range nums {
+		if i > 0 {
+			spec += ","
+		}
+		spec += fmt.Sprintf(`"n%d":%s`, i, n)
+	}
+	spec += `}}`
+	obj := `{"apiVersion":"warren/v1","kind":"Program","metadata":{"name":"x"},"spec":` + spec + `}`
+	raw := []byte(`{"objects":[{"object":` + obj + `}]}`)
+	var buf bytes.Buffer
+	if err := views["get"](testArgs("get")).write(&buf, outputOpts{mode: modeManifest}, raw); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "m.yaml")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := readManifests(path, "")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, buf.String())
+	}
+	if len(ms) != 1 {
+		t.Fatalf("%d objects", len(ms))
+	}
+	for i, n := range nums {
+		if !strings.Contains(string(ms[0].Spec), fmt.Sprintf(`"n%d":%s`, i, n)) {
+			t.Errorf("%s did not come back as written: %s", n, ms[0].Spec)
+		}
+	}
+}
+
+func TestReadManifestsRefusesNumbersJSONCannotSay(t *testing.T) {
+	for _, n := range []string{".inf", "-.inf", ".nan", "0x1F", "0o17", "+1", "1_000", ".5", "1."} {
+		path := filepath.Join(t.TempDir(), "m.yaml")
+		doc := "kind: Program\nmetadata: {name: x}\nspec: {path: /bin/x, n: " + n + "}\n"
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readManifests(path, ""); err == nil {
+			t.Errorf("%s was accepted", n)
+		}
+	}
+	// Aliases and merge keys still work.
+	path := filepath.Join(t.TempDir(), "m.yaml")
+	doc := "kind: Program\nmetadata: {name: x}\nspec:\n  base: &b {a: 1, b: 2}\n  path: /bin/x\n  copy: *b\n  mixed:\n    <<: *b\n    b: 3\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := readManifests(path, "")
+	if err != nil || !strings.Contains(string(ms[0].Spec), `"mixed":{"a":1,"b":3}`) || !strings.Contains(string(ms[0].Spec), `"copy":{"a":1,"b":2}`) {
+		t.Errorf("aliases: %v %s", err, ms[0].Spec)
+	}
+}
+
+func TestDecodeJSONRefusesTrailingData(t *testing.T) {
+	for _, raw := range []string{`{"a":1}trailing`, `{"a":1} {"b":2}`} {
+		if _, err := decodeJSON([]byte(raw)); err == nil {
+			t.Errorf("%q was accepted", raw)
+		}
+	}
+}
+
+func TestEscapedPlaceholdersDiffer(t *testing.T) {
+	seen := map[string]string{}
+	for _, v := range []string{"<none>", `\<none>`, `\\<none>`, "<x>", `\<x>`} {
+		c := cell(v)
+		if prev, ok := seen[c]; ok {
+			t.Errorf("%q and %q both show as %q", prev, v, c)
+		}
+		seen[c] = v
+	}
+	if cell(`\path`) != `\path` {
+		t.Errorf("a backslash alone is escaped: %q", cell(`\path`))
+	}
+}
+
+func TestSameSpecComparesNumbersAsWritten(t *testing.T) {
+	a := map[string]json.RawMessage{"n": json.RawMessage(`9007199254740993`)}
+	b := map[string]json.RawMessage{"n": json.RawMessage(`9007199254740992`)}
+	if sameSpec(a, b) || !sameSpec(a, a) {
+		t.Error("sameSpec rounds numbers")
 	}
 }

@@ -189,22 +189,24 @@ func TestOutputModesAgainstAControlSocket(t *testing.T) {
 	// name names only the objects that took effect.
 	for _, oc := range []struct {
 		outcome string
+		guard   string
 		fails   bool
 		taken   bool
 	}{
-		{"committed", false, true}, {"staged", false, true}, {"unchanged", false, false},
-		{"not-accepted", true, false}, {"stale-base", true, false}, {"held", true, false},
+		{"committed", "", false, true}, {"staged", "", false, true}, {"dropped", "", false, true}, {"unchanged", "", false, false},
+		{"not-accepted", "", true, false}, {"stale-base", "", true, false}, {"held", "", true, false},
+		{"committed", "rolled-back", true, false},
 	} {
 		mu.Lock()
-		responses["POST /v1/control/apply"] = []byte(`{"changes":[{"kind":"Program","name":"p","outcome":"` + oc.outcome + `","reason":"why"}]}`)
+		responses["POST /v1/control/apply"] = []byte(`{"changes":[{"kind":"Program","name":"p","outcome":"` + oc.outcome + `","reason":"why","guard":"` + oc.guard + `"}]}`)
 		mu.Unlock()
 		for _, mode := range []string{modeText, modeWide, modeJSON, modeYAML, modeName} {
 			stdout, stderr, code := run("apply", "-f", manifest, "-o", mode)
 			if (code != 0) != oc.fails || (code != 0 && !strings.Contains(stderr, "not made")) {
-				t.Errorf("%s -o %s: exit %d, stderr %q", oc.outcome, mode, code, stderr)
+				t.Errorf("%s %s -o %s: exit %d, stderr %q", oc.outcome, oc.guard, mode, code, stderr)
 			}
 			if mode == modeName && (stdout == "program/p\n") != oc.taken {
-				t.Errorf("%s -o name: %q", oc.outcome, stdout)
+				t.Errorf("%s %s -o name: %q", oc.outcome, oc.guard, stdout)
 			}
 		}
 	}

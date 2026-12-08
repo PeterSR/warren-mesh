@@ -453,7 +453,7 @@ func main() {
 	outGiven, headersGiven := false, false
 	fs.Visit(func(f *flag.Flag) {
 		outGiven = outGiven || f.Name == "o" || f.Name == "output"
-		headersGiven = headersGiven || f.Name == "no-headers"
+		headersGiven = headersGiven || (f.Name == "no-headers" && *noHeaders)
 	})
 	if mkView, ok := views[cmd]; ok {
 		view := mkView(viewArgs{pos: pos})

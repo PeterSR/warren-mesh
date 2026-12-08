@@ -206,11 +206,16 @@ func cell(s string) string {
 	switch {
 	case s == "":
 		return "<none>"
-	case strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">"):
-		// A value written like a placeholder is not one.
+	case looksLikePlaceholder(strings.TrimLeft(s, `\`)):
+		// A value written like a placeholder is not one, and a value that
+		// is already escaped is escaped once more, so no two values show alike.
 		return `\` + s
 	}
 	return s
+}
+
+func looksLikePlaceholder(s string) bool {
+	return strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">")
 }
 
 // placeholderTag marks a value as one of the layer's own placeholders, which
@@ -449,6 +454,9 @@ func decodeJSON(raw []byte) (any, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, err
 	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("unexpected data after the JSON value")
+	}
 	return v, nil
 }
 
@@ -559,6 +567,9 @@ func nodeValue(n *yaml.Node) (any, bool) {
 	case yaml.ScalarNode:
 		switch n.ShortTag() {
 		case "!!str":
+			if plainNumber(n) {
+				return json.Number(n.Value), true
+			}
 			return n.Value, true
 		case "!!int", "!!float":
 			return json.Number(n.Value), true
@@ -576,11 +587,9 @@ func nodeValue(n *yaml.Node) (any, bool) {
 func tokenize(v any, token func(string) string) any {
 	switch x := v.(type) {
 	case json.Number:
-		tag := "!!int"
-		if strings.ContainsAny(string(x), ".eE") {
-			tag = "!!float"
-		}
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: string(x)}
+		// No tag: the number is a plain scalar as received, which apply -f
+		// reads back as it is.
+		return &yaml.Node{Kind: yaml.ScalarNode, Value: string(x)}
 	case string:
 		if needsQuoting(x) {
 			return token(x)
@@ -613,7 +622,20 @@ func needsQuoting(s string) bool {
 	}
 	b, err := yaml.Marshal(s)
 	var back string
-	return err != nil || yaml.Unmarshal(b, &back) != nil || back != s
+	if err != nil || yaml.Unmarshal(b, &back) != nil || back != s {
+		return true
+	}
+	// A string that reads as a number to a reader (such as "1e400", which
+	// the YAML library leaves plain because it is no float it can hold) is
+	// quoted, so a plain scalar like that is always the number.
+	return strings.TrimSpace(string(b)) == s && jsonNumber.MatchString(s)
+}
+
+// plainNumber is true for an unquoted scalar written as a JSON number, which
+// the YAML library may take for a string (1e400 is too big for a float64):
+// it is the number as written.
+func plainNumber(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Style == 0 && n.ShortTag() == "!!str" && jsonNumber.MatchString(n.Value)
 }
 
 // yamlQuoted writes s as a YAML double quoted scalar: ASCII as it is, the
@@ -739,6 +761,19 @@ func (c *client) change(cmd, path string, body any) {
 	if json.Unmarshal(raw, &res) != nil {
 		return
 	}
+	if err := changesError(res); err != nil {
+		die(err)
+	}
+}
+
+// changesError is what a change that was not made fails with: it stopped part
+// way, or an object was not made (not accepted, stale base, held, rolled back
+// by its guard, no decision). Nil when every object took effect or was
+// already so. Shared by every command that applies, `add` included.
+func changesError(res changesResponse) error {
+	if res.Stopped != "" {
+		return fmt.Errorf("stopped: %s", res.Stopped)
+	}
 	var failed []string
 	for _, ch := range res.Changes {
 		if ch.failed() {
@@ -749,10 +784,8 @@ func (c *client) change(cmd, path string, body any) {
 			failed = append(failed, line)
 		}
 	}
-	if res.Stopped != "" {
-		die(fmt.Errorf("stopped: %s", res.Stopped))
-	}
 	if len(failed) > 0 {
-		die(fmt.Errorf("not made: %s", strings.Join(failed, "; ")))
+		return fmt.Errorf("not made: %s", strings.Join(failed, "; "))
 	}
+	return nil
 }

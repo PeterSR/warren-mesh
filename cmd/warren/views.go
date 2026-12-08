@@ -508,9 +508,9 @@ type changeResult struct {
 }
 
 // tookEffect is true for a change that was made: committed (and not rolled
-// back by its guard) or staged.
+// back by its guard), staged, or an unreadable staged object dropped.
 func (c changeResult) tookEffect() bool {
-	return (c.Outcome == "committed" || c.Outcome == "staged") && c.Guard != "rolled-back"
+	return (c.Outcome == "committed" || c.Outcome == "staged" || c.Outcome == "dropped") && c.Guard != "rolled-back"
 }
 
 // failed is true for a change that was not made and is not simply already so.

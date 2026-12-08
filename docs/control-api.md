@@ -156,7 +156,7 @@ is a terminal, so a script that reads the answer passes `-o json`.
 | `name` | one `kind/name` per line (lower case kind), where that makes sense (`members`, `peers`, `get`, changes, `gc`, `init`, `join`, `peers label`, `endorse`, `rollout skip`) |
 | `manifest` | `get` only: one YAML document per object, as `apply -f` takes them |
 
-`--no-headers` leaves the column headers out of a table, and is refused where there is none. `-o name` on a change lists only the objects that took effect (committed or staged), and a change with an object that was not made (not accepted, stale base, held, rolled back) exits 1 in every mode after showing the answer. A mode a command does
+`--no-headers` leaves the column headers out of a table, and is refused where there is none. `-o name` on a change lists only the objects that took effect (committed or staged), and a change with an object that was not made (not accepted, stale base, held, rolled back; a dropped unreadable staged object counts as made) exits 1 in every mode after showing the answer. A mode a command does
 not take is refused before the command calls the node, so nothing changes
 when it is refused. Text from other nodes (names, labels, reasons) is cleaned
 of what a terminal would act on in every form, and a cell is always one line.

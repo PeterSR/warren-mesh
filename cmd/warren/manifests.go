@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -41,11 +42,15 @@ func readManifests(path, exe string) ([]daemon.Manifest, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	var out []daemon.Manifest
 	for i := 1; ; i++ {
-		var doc any
-		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+		var node yaml.Node
+		if err := dec.Decode(&node); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		doc, err := yamlToJSON(&node, 0)
+		if err != nil {
+			return nil, fmt.Errorf("%s: document %d: %w", path, i, err)
 		}
 		if doc == nil {
 			continue
@@ -393,9 +398,8 @@ func compactJSON(v any) (json.RawMessage, error) {
 // sameSpec compares two specs as JSON values.
 func sameSpec(a, b map[string]json.RawMessage) bool {
 	norm := func(m map[string]json.RawMessage) string {
-		var v any
 		raw, _ := json.Marshal(m)
-		_ = json.Unmarshal(raw, &v)
+		v, _ := decodeJSON(raw) // numbers as written
 		out, _ := json.Marshal(v)
 		return string(out)
 	}
@@ -458,21 +462,110 @@ func runAdd(ctx context.Context, c *client, node, exe string, stdout, stderr io.
 		return nil
 	}
 	warnSelectors(objs)
-	var res struct {
-		Changes []struct {
-			Kind, Name, Outcome, Reason string
-			Generation                  uint64
-		}
-		Stopped string
-	}
+	var res changesResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/control/apply", map[string]any{"node": node, "objects": objs}, &res); err != nil { // output:ok prints each change line of the answer through changeLine and the cleaned writer it is given
 		return err
 	}
 	for _, ch := range res.Changes {
 		fmt.Fprintln(stdout, changeLine(ch.Kind, ch.Name, ch.Outcome, ch.Reason, ch.Generation))
 	}
-	if res.Stopped != "" {
-		return fmt.Errorf("stopped: %s", res.Stopped)
+	return changesError(res)
+}
+
+// jsonNumber is what JSON accepts as a number, and so what a manifest may
+// hold as one: no leading +, no hex, octal or underscores, no .inf or .nan.
+var jsonNumber = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+
+// yamlToJSON reads a YAML node as a JSON value. A number is kept exactly as
+// it was written (9007199254740993.0 stays so, an integer past 64 bits stays
+// whole), and anything that is not a JSON number (.inf, 0x1F, +1, 1_000) is
+// refused rather than turned into some other value. Aliases and merge keys
+// are followed.
+func yamlToJSON(n *yaml.Node, depth int) (any, error) {
+	if depth > 64 {
+		return nil, errors.New("too deeply nested")
 	}
-	return nil
+	switch n.Kind {
+	case yaml.DocumentNode:
+		if len(n.Content) == 0 {
+			return nil, nil
+		}
+		return yamlToJSON(n.Content[0], depth+1)
+	case yaml.AliasNode:
+		return yamlToJSON(n.Alias, depth+1)
+	case yaml.SequenceNode:
+		out := make([]any, 0, len(n.Content))
+		for _, c := range n.Content {
+			v, err := yamlToJSON(c, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		}
+		return out, nil
+	case yaml.MappingNode:
+		out := map[string]any{}
+		var merges []*yaml.Node
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			if k.ShortTag() == "!!merge" {
+				merges = append(merges, v)
+				continue
+			}
+			if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
+				return nil, fmt.Errorf("line %d: a key must be a string", k.Line)
+			}
+			val, err := yamlToJSON(v, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out[k.Value] = val
+		}
+		// Merged mappings fill in what the mapping itself does not say.
+		for _, m := range merges {
+			for m.Kind == yaml.AliasNode {
+				m = m.Alias
+			}
+			srcs := []*yaml.Node{m}
+			if m.Kind == yaml.SequenceNode {
+				srcs = m.Content
+			}
+			for _, src := range srcs {
+				v, err := yamlToJSON(src, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				mm, ok := v.(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf("line %d: a merge takes mappings", src.Line)
+				}
+				for k, val := range mm {
+					if _, set := out[k]; !set {
+						out[k] = val
+					}
+				}
+			}
+		}
+		return out, nil
+	case yaml.ScalarNode:
+		switch n.ShortTag() {
+		case "!!int", "!!float":
+			if !jsonNumber.MatchString(n.Value) {
+				return nil, fmt.Errorf("line %d: %q is not a number JSON can say", n.Line, n.Value)
+			}
+			return json.Number(n.Value), nil
+		case "!!null":
+			return nil, nil
+		case "!!str":
+			if plainNumber(n) {
+				return json.Number(n.Value), nil
+			}
+		}
+		var v any
+		if err := n.Decode(&v); err != nil {
+			return nil, err
+		}
+		return v, nil
+	}
+	return nil, fmt.Errorf("line %d: unsupported YAML", n.Line)
 }
