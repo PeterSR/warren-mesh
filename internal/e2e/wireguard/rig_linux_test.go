@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -326,7 +325,6 @@ func programOf(s daemon.Status, name string) (daemon.ProgramStatus, bool) {
 // supervision is a node's supervisor, started the way a boot entry would
 // start it, once install has written its seed.
 type supervision struct {
-	cmd     *exec.Cmd
 	started chan *exec.Cmd
 	ended   chan error
 	cancel  context.CancelFunc
@@ -461,5 +459,3 @@ func pidOf(s daemon.Status, program string) int {
 	}
 	return 0
 }
-
-func itoa(n int) string { return strconv.Itoa(n) }
