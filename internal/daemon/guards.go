@@ -14,6 +14,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
+	"github.com/warren-mesh/warren-mesh/internal/supapi"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
@@ -81,8 +82,18 @@ func (d *Daemon) checkGuards() {
 
 // guardPluginsReady reports whether every plugin the guarded generation
 // replaced is ready: no role or object of it failed to reconcile, every
-// Link it touches is up unless the Program filling it is stopped, and every
-// managed Program filling a role it touches runs.
+// Link it touches is up, and every managed Program filling a role it
+// touches runs.
+//
+// A Program the generation stopped (or deleted) fills no Link any more, so
+// its Link is not waited for; whether it had gone down yet would be a race.
+// Instead the guard is ready only once the supervisor reports the
+// Program's process gone, because until then the Link still carries
+// sessions and the principal could confirm over the very route the change
+// removes. Ready says the process is gone. That the principal can still
+// reach the node some other way is proven only by its confirm over a fresh
+// channel: if the stopped Program was the last route, none arrives and the
+// guard rolls the change back.
 func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 	gen, err := d.node.Store().Generation(g.Gen)
 	if err != nil {
@@ -105,8 +116,27 @@ func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 	}
 	st := d.sup.Status()
 	links := d.node.Links()
+	// A Program deleted by the generation is stopped the same way.
+	for key := range changed {
+		if name, ok := strings.CutPrefix(key, object.KindProgram+"/"); ok {
+			if _, there := progs[name]; !there && supapi.IsLive(st[name]) {
+				return false
+			}
+		}
+	}
+	// fillers counts the enabled programs filling each Link.
+	fillers := map[string]int{}
+	for _, p := range progs {
+		for _, r := range p.Roles {
+			if id, ok := strings.CutPrefix(r, "link:"); ok && p.Enabled {
+				fillers[id]++
+			}
+		}
+	}
 	for name, p := range progs {
 		touched := changed[object.KindProgram+"/"+name] || changed[object.KindExternalProgram+"/"+name]
+		// An ExternalProgram is always built enabled (reconcile.go).
+		stopped := !p.Enabled
 		for _, r := range p.Roles {
 			kind, id, _ := strings.Cut(r, ":")
 			roleKind := map[string]string{"link": object.KindLink, "admission": object.KindAdmission,
@@ -114,11 +144,10 @@ func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 			if roleKind == "" || !(touched || changed[roleKind+"/"+id]) {
 				continue
 			}
-			// A stopped Program fills its Link no more: the Link is expected
-			// to be down, and whether it had gone down yet is a race. If
-			// that was the sender's last route, nothing confirms the change
-			// and the guard rolls it back.
-			if roleKind == object.KindLink && (p.External || p.Enabled) {
+			if stopped && supapi.IsLive(st[name]) {
+				return false
+			}
+			if roleKind == object.KindLink && !stopped {
 				srv := links[id]
 				if srv == nil {
 					return false
@@ -132,10 +161,15 @@ func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 			}
 		}
 	}
-	// A changed Link that no program fills is not ready either.
+	// A changed Link must be up if an enabled program fills it or none does.
+	// One whose fillers are all stopped is not waited for: the stopped ones
+	// are checked above.
 	for key := range changed {
 		if id, ok := strings.CutPrefix(key, object.KindLink+"/"); ok {
 			if v, err := d.committed(object.KindLink, id); err == nil && !v.Deleted {
+				if fillers[id] == 0 && linkFilled(progs, id) {
+					continue
+				}
 				if srv := links[id]; srv == nil {
 					return false
 				} else if _, up := srv.Up(); !up {
@@ -145,6 +179,16 @@ func (d *Daemon) guardPluginsReady(g *store.Guard) bool {
 		}
 	}
 	return true
+}
+
+// linkFilled says whether any program, enabled or not, fills the Link.
+func linkFilled(progs map[string]program, id string) bool {
+	for _, p := range progs {
+		if slices.Contains(p.Roles, "link:"+id) {
+			return true
+		}
+	}
+	return false
 }
 
 // commitOf is the keys a generation changed and the time it committed. A
