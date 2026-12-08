@@ -3,6 +3,7 @@ package peer
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -246,5 +247,36 @@ func TestGuardRollbackLeavesLocalChanges(t *testing.T) {
 	must(t, err)
 	if len(rows) != 1 || rows[0].State != store.GuardRolledBack {
 		t.Fatalf("guards: %+v", rows)
+	}
+}
+
+// A guard that misses its ready deadline names what the host says it was
+// waiting for, whichever path enforces the deadline: the host's own guard
+// check or the engine's periodic sweep.
+func TestGuardReadyDeadlineReasonNamesWhatWasWaited(t *testing.T) {
+	for name, enforce := range map[string]func(*testNode) error{
+		"check": func(n *testNode) error { return n.e.CheckGuards() },
+		"sweep": func(n *testNode) error { return n.e.Sweep() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, op, target := guardFixture(t)
+			var asked atomic.Int32
+			target.e.SetGuardExplainer(func(g *store.Guard) string { asked.Add(1); return "plug still stopping" })
+			original := committed(t, target, policyKey(target))
+			request, err := op.e.SubmitRequest(nodePolicy(target.fp(), []object.AcceptRule{
+				accessKeys("admin", []string{object.GrantAll}, []string{op.fp()}),
+				accessKeys("viewer", []string{object.GrantLogs}, []string{op.fp()}),
+			}, true), false, observedBase(original))
+			must(t, err)
+			outcome(t, op, target, request, store.OutcomeCommitted)
+			openGuard(t, target)
+			target.clock.elapsed.Add(int64(61 * time.Second))
+			must(t, enforce(target))
+			rows, err := target.db.Guards()
+			must(t, err)
+			if len(rows) != 1 || rows[0].State != store.GuardRolledBack || rows[0].Reason != "ready deadline passed: plug still stopping" || asked.Load() != 1 {
+				t.Fatalf("guards: %+v, asked %d", rows, asked.Load())
+			}
+		})
 	}
 }

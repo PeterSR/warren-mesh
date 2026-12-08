@@ -73,9 +73,9 @@ func (n *enode) wantApplied(t *testing.T, gen uint64) {
 
 // stubbornPlugin is a Program that ignores TERM until the test releases it,
 // so its stop drains for as long as the test wants.
-func stubbornPlugin(name string) Manifest {
+func stubbornPlugin(name string, extra ...string) Manifest {
 	return man(object.KindProgram, name, map[string]any{"path": "/bin/sh", "stopTimeout": "10m",
-		"args": []string{"-c", `trap '' TERM; while [ ! -e "$WARREN_PROGRAM_DIR/release" ]; do sleep 0.05; done`}})
+		"args": append([]string{"-c", `trap '' TERM; while [ ! -e "$WARREN_PROGRAM_DIR/release" ]; do sleep 0.05; done`, "sh"}, extra...)})
 }
 
 func (n *enode) release(t *testing.T, program string) {
@@ -310,5 +310,76 @@ func TestGuardReadyNeverForProgramThatCannotStart(t *testing.T) {
 	}
 	if n.pluginsReady(gen) {
 		t.Fatal("a Program that cannot start is ready")
+	}
+}
+
+// An edit of a Link filler stops its old process before the new spec starts,
+// so it drains like a stop, and a guard that waits on it says so.
+func TestGuardReadyExplainsDrainingOldSpec(t *testing.T) {
+	n := meshOf(t, "solo")[0]
+	apply(t, n.d, stubbornPlugin("plug"), man(object.KindLink, "plugl", map[string]any{"program": "plug"}))
+	n.wantState("plug", "running")
+	startPluginLink(t, n, "plug", "plugl")
+
+	res := apply(t, n.d, stubbornPlugin("plug", "edited"))
+	gen := res[0].Generation
+	n.wantApplied(t, gen)
+	n.wantSupState(t, "plug", supervisor.StateStopping)
+	for range 20 {
+		if n.pluginsReady(gen) {
+			t.Fatal("ready while the old process of the edited plugin still drains")
+		}
+	}
+	if why := n.d.explainGuard(&store.Guard{Gen: gen}); why != "plug old spec still stopping" {
+		t.Fatalf("the rollback reason is %q", why)
+	}
+	n.release(t, "plug")
+	// The new spec exits at once on the release file, so only the old
+	// process going away is asserted.
+	testwait.For(t, "the old process is gone", func() bool { return n.d.explainGuard(&store.Guard{Gen: gen}) == "" })
+}
+
+// A crash-looping filler reports "failed" between restarts. A supervisor pass
+// that has not seen the disable may still restart it, so that report does
+// not count as gone: the guard waits for a pass that saw the change.
+func TestGuardReadyCrashLoopingFillerNeedsFreshPass(t *testing.T) {
+	n := meshOf(t, "solo")[0]
+	apply(t, n.d, prog("plug", "/bin/false"), man(object.KindLink, "plugl", map[string]any{"program": "plug"}))
+	var thaw func()
+	testwait.For(t, "the supervisor reports the crash loop's failed state while frozen", func() bool {
+		thaw = n.freeze(t)
+		if n.d.sup.Status()["plug"].State == supervisor.StateFailed {
+			return true
+		}
+		thaw()
+		return false
+	})
+	changes, err := n.d.SetEnabled(context.Background(), "", "plug", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := changes[0].Generation
+	n.wantApplied(t, gen)
+	if n.pluginsReady(gen) {
+		t.Fatal("ready on a stale failed report that a pass before the disable made")
+	}
+	thaw()
+	testwait.For(t, "a pass that saw the disable reports it gone", func() bool { return n.pluginsReady(gen) })
+}
+
+// A deleted Program, or one replaced by an ExternalProgram of the same name,
+// is waited on while its process runs: it still serves the same sockets.
+func TestGuardDrainingProgramOfReplacedByExternal(t *testing.T) {
+	n := meshOf(t, "solo")[0]
+	apply(t, n.d, prog("plug", sleeperExe))
+	n.wantState("plug", "running")
+	changed := map[string]bool{object.KindProgram + "/plug": true}
+	external := map[string]program{"plug": {Name: "plug", External: true, Enabled: true}}
+	if got := n.d.drainingProgram(changed, external); got != "plug" {
+		t.Fatalf("a Program replaced by an ExternalProgram is not waited on: %q", got)
+	}
+	managed := map[string]program{"plug": {Name: "plug", Enabled: true}}
+	if got := n.d.drainingProgram(changed, managed); got != "" {
+		t.Fatalf("an enabled Program that is still there is waited on as draining: %q", got)
 	}
 }

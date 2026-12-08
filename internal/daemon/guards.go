@@ -55,7 +55,7 @@ func (d *Daemon) guardLoop(ctx context.Context) {
 // reconciler applied their generation and every replaced plugin is ready.
 func (d *Daemon) checkGuards() {
 	e := d.node.Engine()
-	if err := e.CheckGuardsExplained(d.explainGuard); err != nil {
+	if err := e.CheckGuards(); err != nil {
 		d.log.Warn("lockout guard", "err", err)
 	}
 	guards, err := e.OpenGuards()
@@ -168,16 +168,19 @@ func touchedRoles(p program, changed map[string]bool) []string {
 	return out
 }
 
-// drainingProgram names a Program that the generation stopped or deleted
-// whose process the supervisor still reports, or "". A stopped Program is
-// still in the programs view disabled; a deleted one is gone from it (or was
-// replaced by an ExternalProgram of the same name).
+// drainingProgram names a Program the generation stopped (still in the
+// programs view, disabled, with a touched role) or deleted (gone from it, or
+// replaced by an ExternalProgram of the same name) whose process the
+// supervisor still reports, or "".
 func (d *Daemon) drainingProgram(changed map[string]bool, progs map[string]program) string {
 	live := map[string]bool{}
 	for _, in := range d.sup.Instances() {
-		// A program with no instance has an entry that is only "stopped".
-		// An instance that "failed" is one the supervisor cannot inspect,
-		// so its process may be alive.
+		// A disabled or removed program with nothing left has an entry that
+		// is only "stopped". An entry that is "failed" counts as live on
+		// purpose: it is either an instance the supervisor cannot inspect
+		// (its process may be alive) or a crash-loop backoff of a pass that
+		// ran before it saw the change, which may still restart it. The
+		// first pass that saw the change replaces it with "stopped".
 		if in.State != supervisor.StateStopped {
 			live[in.ID] = true
 		}
@@ -215,6 +218,24 @@ func (d *Daemon) explainGuard(g *store.Guard) string {
 	d.mu.Unlock()
 	if name := d.drainingProgram(changed, progs); name != "" {
 		return name + " still stopping"
+	}
+	// An edited filler is stopped before its new spec starts, and drains
+	// under its stopTimeout the same way.
+	if name := d.oldSpecProgram(changed, progs); name != "" {
+		return name + " old spec still stopping"
+	}
+	return ""
+}
+
+// oldSpecProgram names an enabled Program the generation touched that the
+// supervisor still reports an instance of under another spec, or "".
+func (d *Daemon) oldSpecProgram(changed map[string]bool, progs map[string]program) string {
+	for _, in := range d.sup.Instances() {
+		p, ok := progs[in.ID]
+		if ok && p.Enabled && !p.External && p.Digest != "" && in.State != supervisor.StateStopped &&
+			in.Spec != p.Digest && len(touchedRoles(p, changed)) > 0 {
+			return in.ID
+		}
 	}
 	return ""
 }

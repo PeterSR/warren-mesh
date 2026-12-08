@@ -246,6 +246,7 @@ func Start(ctx context.Context, cfg Config) (*Daemon, error) {
 		}
 	}
 	d.sup = supapi.New(supConfig)
+	n.Engine().SetGuardExplainer(d.explainGuard)
 	// Work out what should run before a supervisor can ask: an empty set
 	// would make it stop everything.
 	if err := d.flushStaged(); err != nil {

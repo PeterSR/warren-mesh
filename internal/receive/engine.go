@@ -118,6 +118,7 @@ type Engine struct {
 	// open and when its candidate became ready.
 	guardOpts   GuardOptions
 	direct      func(string) bool
+	explain     func(*store.Guard) string // see SetGuardExplainer
 	guardClocks map[string]*guardClock
 	coreOpen    bool
 	coreReady   time.Duration

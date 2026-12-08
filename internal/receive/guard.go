@@ -109,6 +109,15 @@ func (e *Engine) SetDirectChannel(f func(key string) bool) {
 	e.mu.Unlock()
 }
 
+// SetGuardExplainer tells the engine how to say what a guard that missed its
+// ready deadline was waiting for; the text goes after the reason. The function
+// runs under the engine's lock and must not call into the engine.
+func (e *Engine) SetGuardExplainer(f func(*store.Guard) string) {
+	e.mu.Lock()
+	e.explain = f
+	e.mu.Unlock()
+}
+
 func (e *Engine) hasDirect(key string) bool {
 	return e.direct != nil && e.direct(key)
 }
@@ -276,20 +285,13 @@ func (e *Engine) GuardReady(attempt string) (string, time.Duration, error) {
 }
 
 // CheckGuards enforces the guard deadlines on the monotonic clock.
-func (e *Engine) CheckGuards() error { return e.CheckGuardsExplained(nil) }
-
-// CheckGuardsExplained is CheckGuards where a guard that missed its ready
-// deadline says what it was waiting for, as explain tells (it runs under
-// the engine's lock and asks the engine nothing).
-func (e *Engine) CheckGuardsExplained(explain func(*store.Guard) string) error {
+func (e *Engine) CheckGuards() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.checkGuardsWith(explain)
+	return e.checkGuards()
 }
 
-func (e *Engine) checkGuards() error { return e.checkGuardsWith(nil) }
-
-func (e *Engine) checkGuardsWith(explain func(*store.Guard) string) error {
+func (e *Engine) checkGuards() error {
 	if e.fault != nil || len(e.guardClocks) == 0 {
 		return e.fault
 	}
@@ -305,8 +307,8 @@ func (e *Engine) checkGuardsWith(explain func(*store.Guard) string) error {
 			delete(e.guardClocks, attempt)
 		case !c.isReady && now-c.committed >= ready:
 			reason := "ready deadline passed"
-			if explain != nil {
-				if why := explain(g); why != "" {
+			if e.explain != nil {
+				if why := e.explain(g); why != "" {
 					reason += ": " + why
 				}
 			}
