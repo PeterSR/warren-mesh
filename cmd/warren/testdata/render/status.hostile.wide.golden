@@ -1,0 +1,24 @@
+NODE:        lapa[2J[31mfake forged: line
+KEY:         ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM
+MESH:        jmvrog2qyvqdjlkr2y2pk2dobzvvxdmf
+STATE:       active
+DETAIL:      da[2J[31mfake forged: line
+MEMBERS:     3
+GENERATION:  42
+SUPERVISOR:  systemd
+STORE:       1.2 MiB of 256.0 MiB, 14 versions, 0 parked
+
+LINKS
+NAME   PROGRAM                 UP    ADDRESS                            CAPABILITIES   ME       NOTE
+tcp    warren-link-tcp         yes   1.2.3.4a[2J[31mfake forged: line   dial,listen    laptop   na[2J[31mfake forged: line
+wg     warren-link-wireguard   no    <none>                             <none>         <none>   config differs from the sponsor's
+
+PEERS
+NAME                             ACTIVE   UP    CLOCK     LAST SEEN   LABELS                                                  KEY                                                   OFFSET   RTT
+agenta[2J[31mfake forged: line   yes      yes   ok        12s         ka[2J[31mfake forged: line=va[2J[31mfake forged: line   ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI   12ms     3ms
+homeserver2                      yes      no    warning   5m          <none>                                                  ed25519:7hJfA2cPq9LwXs0YdE5mVnB8rTgUk1ZoIy3QvCaWxHM   3s       40ms
+
+PROGRAMS
+NAME                            STATE                AGE   PID      RESTARTS   DETAIL
+proga[2J[31mfake forged: line   running              3h    4242     1          <none>
+web                             stopped (disabled)   2d    <none>   0          stopped by the operator

@@ -1,0 +1,5 @@
+KIND      NAME                             NODE     SEQ      AGE
+Program   bencha[2J[31mfake forged: line   laptop   7        2d
+Service   東京                             laptop   8        1m
+Program   web                              agent    3        3h
+Program   staged                           <none>   <none>   5m

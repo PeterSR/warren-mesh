@@ -1,0 +1,28 @@
+{
+  "peers": [
+    {
+      "key": "ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI",
+      "name": "agenta\u001b[2J\u001b[31mfake\u202e\u009b\nforged: line",
+      "active": true,
+      "up": true,
+      "labels": {
+        "enva\u001b[2J\u001b[31mfake\u202e\u009b\nforged: line": "pa\u001b[2J\u001b[31mfake\u202e\u009b\nforged: line"
+      },
+      "offset": "12ms",
+      "rtt": "3ms",
+      "lastSeen": "2026-12-08T11:59:48Z",
+      "clock": "ok"
+    },
+    {
+      "key": "ed25519:7hJfA2cPq9LwXs0YdE5mVnB8rTgUk1ZoIy3QvCaWxHM",
+      "name": "\u6771\u4eac\u30b5\u30fc\u30d0",
+      "active": true,
+      "up": false,
+      "labels": {},
+      "offset": "3s",
+      "rtt": "40ms",
+      "lastSeen": "2026-12-08T11:55:00Z",
+      "clock": "warning"
+    }
+  ]
+}

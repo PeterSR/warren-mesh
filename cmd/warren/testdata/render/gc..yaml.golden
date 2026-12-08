@@ -1,0 +1,7 @@
+artifacts:
+    - sha256:cc
+bundles:
+    - sha256:aa
+    - sha256:bb
+bytes: 1.258291e+06
+kept: 5

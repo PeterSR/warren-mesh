@@ -1,0 +1,2 @@
+agent         yes   yes   ok        12s   env=prod,role=worker
+homeserver2   yes   no    warning   5m    <none>

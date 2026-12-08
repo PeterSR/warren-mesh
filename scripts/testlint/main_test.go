@@ -314,7 +314,9 @@ func TestProdLintTerminalText(t *testing.T) {
 		"\tio.Copy(os.Stdout, r)%[1]s\n" +
 		"\tfmt.Fprintf(io.Discard, \"fine\")\n}\n"
 	write(t, root, "cmd/warren/bad.go", fmt.Sprintf(body, ""))
-	write(t, root, "cmd/warren/ok.go", fmt.Sprintf(body, " // termsafe:ok by design"))
+	// The JSON and YAML of an API response belong to the output layer
+	// (TestProdLintOutputLayer), whatever the annotation says.
+	write(t, root, "cmd/warren/ok.go", fmt.Sprintf(strings.Replace(body, "\tjson.MarshalIndent(v, \"\", \" \")%[1]s\n", "", 1), " // termsafe:ok by design"))
 	write(t, root, "cmd/other/ok.go", fmt.Sprintf(body, ""))
 	write(t, root, "cmd/warren/bad_test.go", fmt.Sprintf(body, ""))
 	got, err := lint(root)
@@ -341,6 +343,31 @@ func TestProdLintTerminalText(t *testing.T) {
 	if len(got) != 6 {
 		t.Errorf("got %d findings %v, want 6", len(got), got)
 	}
+}
+
+// JSON and YAML of an API response are written by cmd/warren/render.go only.
+func TestProdLintOutputLayer(t *testing.T) {
+	body := "package main\n\nimport (\n\t\"encoding/json\"\n\t\"go.yaml.in/yaml/v3\"\n)\n\nfunc f(v any) {\n" +
+		"\tjson.MarshalIndent(v, \"\", \" \") // termsafe:ok not enough\n" +
+		"\tyaml.Marshal(v)\n" +
+		"\t_ = renderJSON(v)\n" +
+		"\t_, _ = toYAML(nil)\n}\n"
+	got := lintRoot(t, map[string]string{
+		"cmd/warren/bad.go":    body,
+		"cmd/warren/render.go": strings.ReplaceAll(body, "yaml.Marshal(v)", "_ = 0"),
+		"cmd/other/ok.go":      body,
+	})
+	var lines []string
+	for _, g := range got {
+		if !strings.Contains(g, "cmd/warren/bad.go:") || !strings.Contains(g, "output layer") && !strings.Contains(g, "outside render.go") {
+			t.Fatalf("unexpected finding %q in %v", g, got)
+		}
+		lines = append(lines, g[strings.Index(g, "bad.go:"):strings.Index(g, "bad.go:")+10])
+	}
+	if len(got) != 4 {
+		t.Fatalf("got %v, want one finding for each of the four calls in bad.go and none in render.go", got)
+	}
+	_ = lines
 }
 
 func TestTmpLiteral(t *testing.T) {

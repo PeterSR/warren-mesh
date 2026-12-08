@@ -1,0 +1,423 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/warren-mesh/warren-mesh/internal/termsafe"
+)
+
+// The output layer. Every command that prints a control API response gives
+// its response to an outView, and the outView says how it reads in each mode. The
+// layer owns what is the same for all of them: the -o flag, JSON and YAML
+// (written once, from the raw response), the tables (aligned by display
+// width, upper case headers, <none> for empty, ages like 5m) and the
+// cleaning of text another host chose. A testlint rule keeps renderJSON,
+// toYAML, json.MarshalIndent and yaml.Marshal in this file.
+
+// The -o modes.
+const (
+	modeText     = "text"
+	modeWide     = "wide"
+	modeJSON     = "json"
+	modeYAML     = "yaml"
+	modeName     = "name"
+	modeManifest = "manifest"
+)
+
+// outputOpts is what -o and --no-headers asked for.
+type outputOpts struct {
+	mode      string
+	noHeaders bool
+}
+
+// now is the clock of ages, a variable so a test can fix it.
+var now = time.Now
+
+// viewArgs is what an outView may need beyond the response: the positional
+// arguments of the command, and (for get) a way to ask the node for member
+// names, called only by the renderers that show them.
+type viewArgs struct {
+	pos   []string
+	nodes func() map[string]string
+}
+
+// outView is how one command's response is shown.
+type outView struct {
+	// text writes the text form; d.wide says the wide one is asked for.
+	text func(d *doc, raw []byte) error
+	// name lists one kind/name per line; nil when the command has none.
+	name func(raw []byte) ([]string, error)
+	// modes adds modes (manifest) or replaces the generic yaml of a
+	// command that shows it another way.
+	modes map[string]func(w io.Writer, raw []byte) error
+}
+
+// allowed lists the modes the outView takes, in the order they are told.
+func (v outView) allowed() []string {
+	out := []string{modeText, modeWide, modeJSON, modeYAML}
+	if v.name != nil {
+		out = append(out, modeName)
+	}
+	for m := range v.modes {
+		if !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	slices.Sort(out[4:])
+	return out
+}
+
+// check refuses a mode the command does not take. It runs before any call, so
+// a refused mode never performs a change.
+func (v outView) check(cmd, mode string) error {
+	if slices.Contains(v.allowed(), mode) {
+		return nil
+	}
+	if !slices.Contains([]string{modeText, modeWide, modeJSON, modeYAML, modeName, modeManifest}, mode) {
+		return fmt.Errorf("unknown output mode %q (use %s)", mode, strings.Join(v.allowed(), ", "))
+	}
+	return fmt.Errorf("-o %s is not available for %s (use %s)", mode, cmd, strings.Join(v.allowed(), ", "))
+}
+
+// write shows raw, the response, in the asked mode. What it writes is clean
+// whatever the response held.
+func (v outView) write(w io.Writer, o outputOpts, raw []byte) error {
+	if f, ok := v.modes[o.mode]; ok {
+		return f(w, raw)
+	}
+	switch o.mode {
+	case modeText, modeWide:
+		d := &doc{wide: o.mode == modeWide, noHeaders: o.noHeaders}
+		if err := v.text(d, raw); err != nil {
+			return err
+		}
+		_, err := io.WriteString(w, termsafe.Clean(d.buf.String()))
+		return err
+	case modeJSON:
+		var x any
+		if err := json.Unmarshal(raw, &x); err != nil {
+			return err
+		}
+		if x == nil {
+			return nil
+		}
+		_, err := io.WriteString(w, renderJSON(x)+"\n")
+		return err
+	case modeYAML:
+		y, err := toYAML(raw)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(y)
+		return err
+	case modeName:
+		if v.name == nil {
+			return errors.New("no name output")
+		}
+		lines, err := v.name(raw)
+		if err != nil {
+			return err
+		}
+		var b strings.Builder
+		for _, l := range lines {
+			b.WriteString(termsafe.Line(l) + "\n")
+		}
+		_, err = io.WriteString(w, b.String())
+		return err
+	}
+	return fmt.Errorf("unknown output mode %q", o.mode)
+}
+
+// textOf makes the text renderer of a response of type T.
+func textOf[T any](f func(d *doc, v T)) func(d *doc, raw []byte) error {
+	return func(d *doc, raw []byte) error {
+		var v T
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return err
+		}
+		f(d, v)
+		return nil
+	}
+}
+
+// namesOf makes the name renderer of a response of type T.
+func namesOf[T any](f func(v T) []string) func(raw []byte) ([]string, error) {
+	return func(raw []byte) ([]string, error) {
+		var v T
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, err
+		}
+		return f(v), nil
+	}
+}
+
+// doc builds the text of one response.
+type doc struct {
+	wide, noHeaders bool
+	buf             bytes.Buffer
+	kvs             []kvPair
+}
+
+type kvPair struct{ key, value string }
+
+// col is a table column. A wide column shows only with -o wide.
+type col struct {
+	head string
+	wide bool
+}
+
+// cell makes a value one clean line, or <none>.
+func cell(s string) string {
+	s = strings.TrimSpace(termsafe.Line(s))
+	if s == "" {
+		return "<none>"
+	}
+	return s
+}
+
+// kv adds a line to the key and value block, which is written by flush (or
+// by the next section or table).
+func (d *doc) kv(key, value string) { d.kvs = append(d.kvs, kvPair{key, cell(value)}) }
+
+// wideKV is kv for a line only -o wide shows.
+func (d *doc) wideKV(key, value string) {
+	if d.wide {
+		d.kv(key, value)
+	}
+}
+
+// flush writes the pending key and value lines, the values aligned.
+func (d *doc) flush() {
+	w := 0
+	for _, p := range d.kvs {
+		w = max(w, displayWidth(p.key)+1)
+	}
+	for _, p := range d.kvs {
+		d.buf.WriteString(p.key + ":" + strings.Repeat(" ", w-displayWidth(p.key)-1+2) + p.value + "\n")
+	}
+	d.kvs = nil
+}
+
+// section starts a titled part: a blank line (unless first) and the title.
+func (d *doc) section(title string) {
+	d.flush()
+	if d.buf.Len() > 0 {
+		d.buf.WriteByte('\n')
+	}
+	d.buf.WriteString(termsafe.Line(title) + "\n")
+}
+
+// line writes one line of text as it is told.
+func (d *doc) line(s string) {
+	d.flush()
+	d.buf.WriteString(termsafe.Line(s) + "\n")
+}
+
+// table writes rows (one value per column, wide ones too) under the headers
+// of the columns shown. Columns are aligned by display width with three
+// spaces between them; the last has no padding.
+func (d *doc) table(cols []col, rows [][]string) {
+	d.flush()
+	var show []int
+	for i, c := range cols {
+		if !c.wide || d.wide {
+			show = append(show, i)
+		}
+	}
+	var grid [][]string
+	if !d.noHeaders {
+		var h []string
+		for _, i := range show {
+			h = append(h, cols[i].head)
+		}
+		grid = append(grid, h)
+	}
+	for _, r := range rows {
+		var line []string
+		for _, i := range show {
+			line = append(line, cell(r[i]))
+		}
+		grid = append(grid, line)
+	}
+	widths := make([]int, len(show))
+	for _, r := range grid {
+		for i, c := range r {
+			widths[i] = max(widths[i], displayWidth(c))
+		}
+	}
+	for _, r := range grid {
+		var b strings.Builder
+		for i, c := range r {
+			b.WriteString(c)
+			if i < len(r)-1 {
+				b.WriteString(strings.Repeat(" ", widths[i]-displayWidth(c)+3))
+			}
+		}
+		d.buf.WriteString(b.String() + "\n")
+	}
+}
+
+// displayWidth is how many terminal columns s takes: wide (East Asian and
+// emoji) characters take two, combining marks none.
+func displayWidth(s string) int {
+	n := 0
+	for _, r := range s {
+		switch {
+		case unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf):
+		case wideRune(r):
+			n += 2
+		default:
+			n++
+		}
+	}
+	return n
+}
+
+func wideRune(r rune) bool {
+	switch {
+	case r >= 0x1100 && r <= 0x115F,
+		r >= 0x2E80 && r <= 0x303E,
+		r >= 0x3041 && r <= 0xA4CF,
+		r >= 0xAC00 && r <= 0xD7A3,
+		r >= 0xF900 && r <= 0xFAFF,
+		r >= 0xFE30 && r <= 0xFE6F,
+		r >= 0xFF00 && r <= 0xFF60,
+		r >= 0xFFE0 && r <= 0xFFE6,
+		r >= 0x1F300 && r <= 0x1F64F,
+		r >= 0x1F900 && r <= 0x1F9FF,
+		r >= 0x20000 && r <= 0x3FFFD:
+		return true
+	}
+	return false
+}
+
+// relAge words how long ago t was: 12s, 5m, 3h, 2d. A time in the future (a
+// clock that differs) is 0s.
+func relAge(t time.Time) string {
+	d := now().Sub(t)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", max(0, int(d/time.Second)))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+}
+
+// ageOf is relAge of an RFC 3339 time, "" when there is none or it is unreadable.
+func ageOf(rfc3339 string) string {
+	t, err := time.Parse(time.RFC3339, rfc3339)
+	if err != nil {
+		return ""
+	}
+	return relAge(t)
+}
+
+// humanBytes words a size: 512 B, 1.5 KiB, 3.0 MiB.
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	f, i := float64(n)/unit, 0
+	for f >= unit && i < 3 {
+		f /= unit
+		i++
+	}
+	return fmt.Sprintf("%.1f %ciB", f, "KMGT"[i])
+}
+
+// yesNo is how a table shows a boolean.
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+// labelText is sorted k=v pairs, comma separated.
+func labelText(m map[string]string) string {
+	var out []string
+	for k, v := range m {
+		out = append(out, k+"="+v)
+	}
+	slices.Sort(out)
+	return strings.Join(out, ",")
+}
+
+// plural words a count: "1 object", "3 objects".
+func plural(n int, one string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", one)
+	}
+	return fmt.Sprintf("%d %ss", n, one)
+}
+
+// renderJSON indents v for the terminal. JSON escapes the C0 controls but
+// not C1 or bidi characters, and the values may come from a remote host: they
+// are written as \u escapes, so the output still parses to the same value.
+func renderJSON(v any) string {
+	b, _ := json.MarshalIndent(v, "", "  ") // termsafe:ok escaped on the next line
+	return termsafe.EscapeJSON(string(b))
+}
+
+// toYAML renders a JSON object as a YAML document for the terminal. YAML
+// writes bidi and some other format characters as they are, and objects
+// may come from another node, so the text is cleaned of control and format
+// characters.
+func toYAML(raw json.RawMessage) ([]byte, error) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, err
+	}
+	b, err := yaml.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(termsafe.Clean(string(b))), nil
+}
+
+// objectDocs writes each object of a get response as a YAML document, as a
+// manifest (what apply -f takes) when manifest is set.
+func objectDocs(w io.Writer, raw []byte, manifest bool) error {
+	var res struct {
+		Objects []struct {
+			Object json.RawMessage `json:"object"`
+		} `json:"objects"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return err
+	}
+	for _, o := range res.Objects {
+		obj := o.Object
+		if manifest {
+			m, err := manifestOf(obj)
+			if err != nil {
+				return err
+			}
+			if obj, err = json.Marshal(m); err != nil {
+				return err
+			}
+		}
+		y, err := toYAML(obj)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "---\n%s", y); err != nil {
+			return err
+		}
+	}
+	return nil
+}

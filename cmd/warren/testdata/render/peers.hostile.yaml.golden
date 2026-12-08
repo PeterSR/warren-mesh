@@ -1,0 +1,21 @@
+peers:
+    - active: true
+      clock: ok
+      key: ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI
+      labels:
+        ? "enva\e[2J\e[31mfake\x9B\nforged: line"
+        : "pa\e[2J\e[31mfake\x9B\nforged: line"
+      lastSeen: "2026-12-08T11:59:48Z"
+      name: "agenta\e[2J\e[31mfake\x9B\nforged: line"
+      offset: 12ms
+      rtt: 3ms
+      up: true
+    - active: true
+      clock: warning
+      key: ed25519:7hJfA2cPq9LwXs0YdE5mVnB8rTgUk1ZoIy3QvCaWxHM
+      labels: {}
+      lastSeen: "2026-12-08T11:55:00Z"
+      name: 東京サーバ
+      offset: 3s
+      rtt: 40ms
+      up: false

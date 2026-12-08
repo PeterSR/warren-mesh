@@ -1,0 +1,24 @@
+---
+apiVersion: warren/v1
+kind: Program
+metadata:
+    created: 01796558400000000000/00000
+    name: bench
+    scope: ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM
+    uid: u-bench
+spec:
+    args:
+        - serve
+        - --x
+    enabled: true
+    path: /usr/local/bin/warren-bench
+---
+apiVersion: warren/v1
+kind: Program
+metadata:
+    created: 01796720400000000000/00000
+    name: web
+    scope: ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI
+    uid: u-web
+spec:
+    path: /usr/bin/web

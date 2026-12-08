@@ -1,0 +1,4 @@
+key: ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI
+labels:
+    env: prod
+    tier: "1"

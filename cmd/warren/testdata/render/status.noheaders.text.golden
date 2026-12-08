@@ -1,0 +1,18 @@
+NODE:        laptop
+MESH:        jmvrog2qyvqdjlkr2y2pk2dobzvvxdmf
+STATE:       active
+MEMBERS:     3
+GENERATION:  42
+SUPERVISOR:  systemd
+
+LINKS
+tcp   warren-link-tcp         yes   10.0.0.1:7000
+wg    warren-link-wireguard   no    <none>
+
+PEERS
+agent         yes   yes   ok        12s
+homeserver2   yes   no    warning   5m
+
+PROGRAMS
+bench   running              3h
+web     stopped (disabled)   2d

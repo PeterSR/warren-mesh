@@ -16,7 +16,6 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
 	"github.com/warren-mesh/warren-mesh/internal/object"
-	"github.com/warren-mesh/warren-mesh/internal/termsafe"
 	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )
 
@@ -126,22 +125,6 @@ func expand(in []daemon.Manifest, exe string) ([]daemon.Manifest, error) {
 		out = append(out, m)
 	}
 	return out, nil
-}
-
-// toYAML renders a JSON object as a YAML document for the terminal. YAML
-// writes bidi and some other format characters as they are, and objects
-// may come from another node, so the text is cleaned of control and format
-// characters.
-func toYAML(raw json.RawMessage) ([]byte, error) {
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return nil, err
-	}
-	b, err := yaml.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	return []byte(termsafe.Clean(string(b))), nil
 }
 
 func warnSelectors(manifests []daemon.Manifest) {

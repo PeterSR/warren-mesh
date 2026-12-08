@@ -1,0 +1,30 @@
+---
+apiVersion: warren/v1
+kind: Program
+metadata:
+    name: bench
+spec:
+    path: /usr/local/bin/warren-bench
+---
+apiVersion: warren/v1
+kind: Service
+metadata:
+    name: bench
+spec:
+    program: bench
+    protocols:
+        - bench/1
+---
+apiVersion: warren/v1
+kind: Program
+metadata:
+    name: web
+spec:
+    path: /usr/bin/web
+---
+apiVersion: warren/v1
+kind: Program
+metadata:
+    name: staged
+spec:
+    path: /x

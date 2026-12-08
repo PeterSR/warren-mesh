@@ -937,3 +937,34 @@ func TestFitStatusResultAlwaysChecks(t *testing.T) {
 		t.Fatal("a body that signs over the limit was left as it was")
 	}
 }
+
+// Every kind says how it is named and shown on a command line, and no name
+// is taken by two kinds.
+func TestEveryKindHasPrinting(t *testing.T) {
+	seen := map[string]string{}
+	for _, k := range Kinds() {
+		p, ok := PrintOf(k)
+		if !ok {
+			t.Errorf("%s has no printing", k)
+			continue
+		}
+		names := append([]string{strings.ToLower(k), p.Plural, p.Singular}, p.Short...)
+		for _, n := range names {
+			if other, dup := seen[n]; dup && other != k {
+				t.Errorf("%q names %s and %s", n, other, k)
+			}
+			seen[n] = k
+			if got, ok := ResolveKind(n); !ok || got != k {
+				t.Errorf("%q resolves to %q, want %s", n, got, k)
+			}
+		}
+		for _, c := range p.Columns {
+			if c.Header == "" || !strings.HasPrefix(c.Path, ".spec.") && !strings.HasPrefix(c.Path, ".body.") {
+				t.Errorf("%s column %+v", k, c)
+			}
+		}
+	}
+	if len(printing) != len(Kinds()) {
+		t.Errorf("printing names %d kinds, %d are registered", len(printing), len(Kinds()))
+	}
+}

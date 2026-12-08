@@ -1,0 +1,11 @@
+{
+  "artifacts": [
+    "sha256:cc"
+  ],
+  "bundles": [
+    "sha256:aa",
+    "sha256:bb"
+  ],
+  "bytes": 1258291,
+  "kept": 5
+}

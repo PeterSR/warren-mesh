@@ -1,0 +1,81 @@
+{
+  "objects": [
+    {
+      "object": {
+        "apiVersion": "warren/v1",
+        "kind": "Program",
+        "metadata": {
+          "name": "bench",
+          "scope": "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM",
+          "created": "01796558400000000000/00000",
+          "uid": "u-bench"
+        },
+        "spec": {
+          "path": "/usr/local/bin/warren-bench"
+        }
+      },
+      "digest": "sha256:0123456789abcdef0123456789abcdef",
+      "signer": "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM",
+      "seq": 7,
+      "local": true
+    },
+    {
+      "object": {
+        "apiVersion": "warren/v1",
+        "kind": "Service",
+        "metadata": {
+          "name": "bench",
+          "scope": "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM",
+          "created": "01796731140000000000/00000",
+          "uid": "u-bench"
+        },
+        "spec": {
+          "program": "bench",
+          "protocols": [
+            "bench/1"
+          ]
+        }
+      },
+      "digest": "sha256:fedcba9876543210fedcba9876543210",
+      "signer": "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM",
+      "seq": 8,
+      "local": true
+    },
+    {
+      "object": {
+        "apiVersion": "warren/v1",
+        "kind": "Program",
+        "metadata": {
+          "name": "web",
+          "scope": "ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI",
+          "created": "01796720400000000000/00000",
+          "uid": "u-web"
+        },
+        "spec": {
+          "path": "/usr/bin/web"
+        }
+      },
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "signer": "ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI",
+      "seq": 3,
+      "request": true
+    },
+    {
+      "object": {
+        "apiVersion": "warren/v1",
+        "kind": "Program",
+        "metadata": {
+          "name": "staged",
+          "scope": "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM",
+          "created": "01796730900000000000/00000",
+          "uid": "u-staged"
+        },
+        "spec": {
+          "path": "/x"
+        }
+      },
+      "staged": true,
+      "local": true
+    }
+  ]
+}

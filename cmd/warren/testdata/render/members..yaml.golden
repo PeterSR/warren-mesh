@@ -1,0 +1,13 @@
+members:
+    - active: true
+      key: ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM
+      left: false
+      name: laptop
+    - active: true
+      key: ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI
+      left: false
+      name: agent
+    - active: false
+      key: ed25519:7hJfA2cPq9LwXs0YdE5mVnB8rTgUk1ZoIy3QvCaWxHM
+      left: true
+      name: old-box

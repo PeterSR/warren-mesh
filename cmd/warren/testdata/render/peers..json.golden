@@ -1,0 +1,29 @@
+{
+  "peers": [
+    {
+      "active": true,
+      "clock": "ok",
+      "key": "ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI",
+      "labels": {
+        "env": "prod",
+        "role": "worker"
+      },
+      "lastSeen": "2026-12-08T11:59:48Z",
+      "name": "agent",
+      "offset": "12ms",
+      "rtt": "3ms",
+      "up": true
+    },
+    {
+      "active": true,
+      "clock": "warning",
+      "key": "ed25519:7hJfA2cPq9LwXs0YdE5mVnB8rTgUk1ZoIy3QvCaWxHM",
+      "labels": {},
+      "lastSeen": "2026-12-08T11:55:00Z",
+      "name": "homeserver2",
+      "offset": "3s",
+      "rtt": "40ms",
+      "up": false
+    }
+  ]
+}

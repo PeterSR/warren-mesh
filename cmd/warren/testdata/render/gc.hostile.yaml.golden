@@ -1,0 +1,5 @@
+artifacts: []
+bundles:
+    - "ba\e[2J\e[31mfake\x9B\nforged: line"
+bytes: 10
+kept: 0

@@ -1,0 +1,18 @@
+{
+  "changes": [
+    {
+      "kind": "Program",
+      "name": "bench",
+      "outcome": "committed",
+      "digest": "sha256:abc",
+      "generation": 8
+    },
+    {
+      "kind": "Service",
+      "name": "bench",
+      "outcome": "not-accepted",
+      "reason": "policy says no",
+      "guard": "rolled-back"
+    }
+  ]
+}

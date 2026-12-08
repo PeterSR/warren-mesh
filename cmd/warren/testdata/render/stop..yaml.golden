@@ -1,0 +1,11 @@
+changes:
+    - digest: sha256:abc
+      generation: 8
+      kind: Program
+      name: bench
+      outcome: committed
+    - guard: rolled-back
+      kind: Service
+      name: bench
+      outcome: not-accepted
+      reason: policy says no

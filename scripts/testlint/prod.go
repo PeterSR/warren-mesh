@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,10 @@ const fsutilAnnotation = "fsutil:ok"
 // termsafeAnnotation allows a flagged print in cmd/warren; a reason must
 // follow.
 const termsafeAnnotation = "termsafe:ok"
+
+// outputLayerFile is the one file of cmd/warren that writes JSON and YAML of
+// an API response.
+const outputLayerFile = "render.go"
 
 // prodSkipDirs are the directories that may make the raw calls: the
 // primitives themselves and the repository's own tooling.
@@ -49,6 +54,10 @@ func importPaths(f *ast.File) map[string]string {
 	for _, imp := range f.Imports {
 		path := strings.Trim(imp.Path.Value, "\"`")
 		name := path[strings.LastIndex(path, "/")+1:]
+		if rest, ok := strings.CutSuffix(path, "/"+name); ok && len(name) > 1 && name[0] == 'v' && strings.Trim(name[1:], "0123456789") == "" {
+			// a major version suffix is not the package's name
+			name = rest[strings.LastIndex(rest, "/")+1:]
+		}
 		if imp.Name != nil {
 			name = imp.Name.Name
 		}
@@ -113,6 +122,7 @@ func checkProdFile(path, rel string) ([]finding, error) {
 	r := newReporter(fset, f, rel, allowedLines(fset, f, fsutilAnnotation))
 	termAllowed := allowedLines(fset, f, termsafeAnnotation)
 	inCLI := rel == "cmd/warren" || strings.HasPrefix(rel, "cmd/warren/")
+	inOutputLayer := inCLI && filepath.Base(path) == outputLayerFile
 	// flagHard is a finding no annotation silences: what the rule protects
 	// has one owner, and a reason written at the call site cannot change that.
 	flagHard := func(pos token.Pos, what string) {
@@ -201,6 +211,10 @@ func checkProdFile(path, rel string) ([]finding, error) {
 		switch n := n.(type) {
 		case *ast.CallExpr:
 			pkg, name := pkgCall(n)
+			local := "" // the name of a function of this package that is called
+			if id, ok := n.Fun.(*ast.Ident); ok {
+				local = id.Name
+			}
 			switch {
 			case pkg == "net" && (name == "ListenUnix" || name == "ListenUnixgram"):
 				flag(n.Pos(), "net."+name+": a raw Unix listener")
@@ -218,6 +232,11 @@ func checkProdFile(path, rel string) ([]finding, error) {
 				flagHard(n.Pos(), name+": a descriptor is taken off a socket only by sdk/go/lib/handover.Receive")
 			case inCore && !(inHandover && name == "FileConn") && unixDial(n, pkg, name):
 				flag(n.Pos(), name+" of a unix socket, or of a descriptor that may be one: a plain read on macOS keeps the descriptors the peer attaches, so Warren reads every unix connection through fsutil.DialUnix or fsutil.ListenUnix")
+			case inCLI && !inOutputLayer && ((local == "renderJSON" || local == "toYAML") || (pkg == "go.yaml.in/yaml/v3" && name == "Marshal") || (pkg == "encoding/json" && name == "MarshalIndent")):
+				// What a command shows of an API response is the output
+				// layer's: JSON and YAML are written once, from the raw
+				// response, and a command gives it a text renderer.
+				r.flagIn(nil, "outputlayer", r.enclosing(n.Pos()), n.Pos(), fmt.Sprintf("%s: JSON or YAML of an API response written outside %s (give the command a view in cmd/warren/views.go; not suppressible)", types.ExprString(n.Fun), outputLayerFile))
 			case inCLI && ((pkg == "encoding/json" && name == "MarshalIndent") || (pkg == "fmt" && (name == "Print" || name == "Printf" || name == "Println"))):
 				// JSON from a remote host, or text printed straight past
 				// the CLI's output helpers (outf, outln, termOut, termErr),

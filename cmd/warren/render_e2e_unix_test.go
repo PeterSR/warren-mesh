@@ -1,0 +1,178 @@
+//go:build !windows
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// The built command, against a fake control socket, in every mode of every
+// command that shows a response: a mode the command takes shows the
+// response, a mode it does not take (or no mode at all) is refused before
+// any call is made, so a change is never made and then refused.
+func TestOutputModesAgainstAControlSocket(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "warren")
+	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("cannot build the command: %v\n%s", err, out)
+	}
+	work := t.TempDir()
+	runtimeBase, stateBase := filepath.Join(work, "r"), filepath.Join(work, "s")
+	sockDir := filepath.Join(runtimeBase, "default")
+	for _, d := range []string{runtimeBase, sockDir, filepath.Join(stateBase, "default")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := filepath.Join(work, "m.yaml")
+	if err := os.WriteFile(manifest, []byte("kind: Program\nmetadata: {name: x}\nspec: {path: /bin/x}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(work, "v")
+	if err := os.WriteFile(secretFile, []byte("v"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fx := fixtures(t)
+	cases := []struct {
+		key    string
+		args   []string
+		path   string
+		method string
+		reads  int // calls of a text mode: get asks for the member names too
+	}{
+		{"status", []string{"status"}, "/v1/control/status", "GET", 1},
+		{"members", []string{"members"}, "/v1/control/members", "GET", 1},
+		{"peers", []string{"peers"}, "/v1/control/peers", "GET", 1},
+		{"get", []string{"get", "programs"}, "/v1/control/objects", "GET", 2},
+		{"init", []string{"init"}, "/v1/control/init", "POST", 1},
+		{"join", []string{"join"}, "/v1/control/join", "POST", 1},
+		{"leave", []string{"leave"}, "/v1/control/leave", "POST", 1},
+		{"clock reset", []string{"clock", "reset"}, "/v1/control/clock/reset", "POST", 1},
+		{"peers label", []string{"peers", "label", "agent", "env=prod"}, "/v1/control/peers/agent/labels", "PUT", 1},
+		{"endorse", []string{"endorse", "agent", "service:db"}, "/v1/control/endorse", "POST", 1},
+		{"rollout skip", []string{"rollout", "skip", "r1", "agent"}, "/v1/control/rollout/skip", "POST", 1},
+		{"gc", []string{"gc"}, "/v1/control/gc", "POST", 1},
+		{"invite", []string{"invite", "--link", "tcp"}, "/v1/control/invites", "POST", 1},
+		{"secret reveal", []string{"secret", "reveal", "db"}, "/v1/control/secrets/reveal", "POST", 1},
+		{"apply", []string{"apply", "-f", manifest}, "/v1/control/apply", "POST", 1},
+		{"delete", []string{"delete", "Program", "x"}, "/v1/control/delete", "POST", 1},
+		{"stop", []string{"stop", "x"}, "/v1/control/enabled", "POST", 1},
+		{"start", []string{"start", "x"}, "/v1/control/enabled", "POST", 1},
+		{"secret create", []string{"secret", "create", "db", "--from-file", "v=" + secretFile}, "/v1/control/secrets", "POST", 1},
+	}
+	responses := map[string][]byte{}
+	for _, c := range cases {
+		key := c.key
+		raw := fx[key][""]
+		if key == "get" {
+			raw = fx[key]["programs"]
+		}
+		if key == "secret reveal" {
+			raw = []byte(`{"name":"db","from":"laptop","epoch":"e1","data":{"password":"aHVudGVyMg=="}}`)
+		}
+		responses[c.method+" "+c.path] = raw
+	}
+	responses["GET /v1/control/members"] = fx["members"][""]
+
+	var mu sync.Mutex
+	var calls []string
+	ln, err := net.Listen("unix", filepath.Join(sockDir, "control.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if strings.HasPrefix(p, "/v1/control/peers/") {
+			p = "/v1/control/peers/agent/labels"
+		}
+		mu.Lock()
+		calls = append(calls, r.Method+" "+p)
+		mu.Unlock()
+		raw, ok := responses[r.Method+" "+p]
+		if !ok {
+			http.Error(w, "unexpected "+r.Method+" "+p, 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	})}
+	go srv.Serve(ln) // testwait:ok closed by the cleanup below
+	t.Cleanup(func() { _ = srv.Close() })
+
+	run := func(args ...string) (stdout, stderr string, code int) {
+		mu.Lock()
+		calls = nil
+		mu.Unlock()
+		cmd := exec.Command(exe, args...)
+		cmd.Env = append(os.Environ(), "WARREN_RUNTIME_DIR="+runtimeBase, "WARREN_STATE_DIR="+stateBase, "WARREN_MESH=default")
+		var so, se bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &so, &se
+		err := cmd.Run()
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return so.String(), se.String(), code
+	}
+
+	for _, c := range cases {
+		allowed := views[c.key](testArgs(c.key)).allowed()
+		for _, mode := range allModes {
+			args := append(slices.Clone(c.args), "-o", mode)
+			stdout, stderr, code := run(args...)
+			mu.Lock()
+			n := len(calls)
+			mu.Unlock()
+			if !slices.Contains(allowed, mode) {
+				if code == 0 || n != 0 || !strings.Contains(stderr, "-o") && !strings.Contains(stderr, "output mode") {
+					t.Errorf("%v: refused mode ran: exit %d, %d calls, stderr %q", args, code, n, stderr)
+				}
+				continue
+			}
+			want := 1
+			if mode == modeText || mode == modeWide {
+				want = c.reads
+			}
+			if c.key == "get" && (mode == modeYAML || mode == modeManifest) {
+				want = 1
+			}
+			if code != 0 || stderr != "" || n != want || stdout == "" {
+				t.Errorf("%v: exit %d, %d calls (want %d), stdout %q, stderr %q", args, code, n, want, stdout, stderr)
+			}
+			if mode == modeJSON {
+				var got any
+				if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+					t.Errorf("%v: not JSON: %v", args, err)
+				}
+			}
+		}
+		// The default is text, whether or not standard output is a terminal.
+		stdout, _, code := run(c.args...)
+		if code != 0 || stdout == "" || strings.HasPrefix(stdout, "{") {
+			t.Errorf("%v: default output %q (exit %d)", c.args, stdout, code)
+		}
+	}
+	// --output is -o, and --no-headers takes the headers off.
+	out, _, code := run("members", "--output", "text", "--no-headers")
+	if code != 0 || strings.Contains(out, "ACTIVE") || !strings.Contains(out, "laptop") {
+		t.Errorf("--output text --no-headers: %q", out)
+	}
+	// A command that is not in the layer refuses -o.
+	if _, stderr, code := run("preset", "keys", "-o", "json"); code == 0 || !strings.Contains(stderr, "-o is not available") {
+		t.Errorf("-o on a command outside the layer: exit %d, %q", code, stderr)
+	}
+}

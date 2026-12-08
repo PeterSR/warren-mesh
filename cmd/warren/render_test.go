@@ -1,0 +1,304 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden files of testdata/render")
+
+// fixedNow is the clock of every golden file: the fixtures' times are
+// relative to it.
+var fixedNow = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+func useFixedClock(t *testing.T) {
+	t.Helper()
+	old := now
+	now = func() time.Time { return fixedNow }
+	t.Cleanup(func() { now = old })
+}
+
+// fixtures are the API responses of testdata/render, as key -> variant ->
+// raw JSON. "peers label.hostile.json" is the key "peers label", variant
+// "hostile"; "status.json" is the variant "".
+func fixtures(t *testing.T) map[string]map[string][]byte {
+	t.Helper()
+	files, err := filepath.Glob("testdata/render/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no fixtures: %v", err)
+	}
+	out := map[string]map[string][]byte{}
+	for _, f := range files {
+		base := strings.TrimSuffix(filepath.Base(f), ".json")
+		key, variant := base, ""
+		if _, ok := views[base]; !ok {
+			i := strings.LastIndex(base, ".")
+			key, variant = base[:i], base[i+1:]
+		}
+		if _, ok := views[key]; !ok {
+			t.Fatalf("fixture %s is for no command in views", f)
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out[key] == nil {
+			out[key] = map[string][]byte{}
+		}
+		out[key][variant] = raw
+	}
+	return out
+}
+
+// testArgs are the arguments the views of some commands read.
+func testArgs(key string) viewArgs {
+	a := viewArgs{nodes: func() map[string]string {
+		return map[string]string{
+			"ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM": "laptop",
+			"ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI": "agent",
+		}
+	}}
+	switch key {
+	case "peers label":
+		a.pos = []string{"agent", "env=prod"}
+	case "endorse":
+		a.pos = []string{"agent", "service:db"}
+	case "rollout skip":
+		a.pos = []string{"r1", "agent"}
+	}
+	return a
+}
+
+var allModes = []string{modeText, modeWide, modeJSON, modeYAML, modeName, modeManifest, "bogus"}
+
+func golden(t *testing.T, name string, got []byte) {
+	t.Helper()
+	path := filepath.Join("testdata", "render", name+".golden")
+	if *update {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v (run go test ./cmd/warren -run TestRender -update)", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("%s differs:\n--- got\n%s\n--- want\n%s", name, got, want)
+	}
+}
+
+// forbidden is what a terminal would act on: C0 other than newline, DEL,
+// C1, bidi controls and format characters.
+var forbidden = regexp.MustCompile("[\x00-\x09\x0b-\x1f\x7f\u0080-\u009f​-‏‪-‮⁦-⁩]")
+
+// Every command has a view and a fixture, every mode it takes shows the
+// fixture as golden text, and every mode it does not take is refused. What a
+// hostile fixture writes holds nothing a terminal acts on, and no line it did
+// not write.
+func TestRenderEveryModeOfEveryCommand(t *testing.T) {
+	useFixedClock(t)
+	fx := fixtures(t)
+	for key := range views {
+		if fx[key][""] == nil {
+			t.Errorf("command %q has no fixture", key)
+		}
+	}
+	for key, variants := range fx {
+		v := views[key](testArgs(key))
+		allowed := v.allowed()
+		for variant, raw := range variants {
+			for _, mode := range allModes {
+				name := strings.ReplaceAll(key, " ", "_") + "." + variant + "." + mode
+				var buf bytes.Buffer
+				cmd := key
+				err := v.check(cmd, mode)
+				if !slices.Contains(allowed, mode) {
+					if err == nil {
+						t.Errorf("%s: -o %s accepted", name, mode)
+					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("%s: %v", name, err)
+					continue
+				}
+				if err := v.write(&buf, outputOpts{mode: mode}, raw); err != nil {
+					t.Errorf("%s: %v", name, err)
+					continue
+				}
+				golden(t, name, buf.Bytes())
+				if forbidden.Match(buf.Bytes()) {
+					t.Errorf("%s: a terminal control reached the output: %q", name, buf.String())
+				}
+				if mode == modeJSON && !json.Valid(buf.Bytes()) {
+					t.Errorf("%s: -o json is not JSON: %q", name, buf.String())
+				}
+				if variant == "hostile" && mode != modeJSON && mode != modeYAML && mode != modeManifest {
+					// the injected "\nforged: line" must not start a line
+					for _, l := range strings.Split(buf.String(), "\n") {
+						if strings.HasPrefix(l, "forged:") {
+							t.Errorf("%s: remote text forged a line: %q", name, l)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// -o json is the API response, whatever it holds: it parses back to the
+// same value, with what a terminal acts on escaped.
+func TestRenderJSONKeepsTheResponse(t *testing.T) {
+	for key, variants := range fixtures(t) {
+		for variant, raw := range variants {
+			var buf bytes.Buffer
+			if err := views[key](testArgs(key)).write(&buf, outputOpts{mode: modeJSON}, raw); err != nil {
+				t.Fatal(err)
+			}
+			var got, want any
+			if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+				t.Fatalf("%s.%s: %v", key, variant, err)
+			}
+			_ = json.Unmarshal(raw, &want)
+			a, _ := json.Marshal(got)
+			b, _ := json.Marshal(want)
+			if !bytes.Equal(a, b) {
+				t.Errorf("%s.%s: -o json changed the response", key, variant)
+			}
+		}
+	}
+}
+
+// --no-headers leaves the column headers out of text and wide, nothing else.
+func TestRenderNoHeaders(t *testing.T) {
+	useFixedClock(t)
+	fx := fixtures(t)
+	for _, key := range []string{"members", "peers", "get", "status"} {
+		v := views[key](testArgs(key))
+		for _, mode := range []string{modeText, modeWide} {
+			var with, without bytes.Buffer
+			if err := v.write(&with, outputOpts{mode: mode}, fx[key][""]); err != nil {
+				t.Fatal(err)
+			}
+			if err := v.write(&without, outputOpts{mode: mode, noHeaders: true}, fx[key][""]); err != nil {
+				t.Fatal(err)
+			}
+			golden(t, strings.ReplaceAll(key, " ", "_")+".noheaders."+mode, without.Bytes())
+			if without.Len() >= with.Len() || strings.Contains(without.String(), "ACTIVE ") && key != "status" {
+				t.Errorf("%s %s: headers still there:\n%s", key, mode, without.String())
+			}
+		}
+	}
+}
+
+// Columns line up by display width: a wide (East Asian) character takes two
+// columns and a combining mark none.
+func TestTableAlignsWideCharacters(t *testing.T) {
+	d := &doc{}
+	d.table([]col{{"NAME", false}, {"STATE", false}, {"LAST", false}}, [][]string{
+		{"plain", "ok", "1"},
+		{"東京サーバ", "ok", "2"},
+		{"café", "ok", "3"},
+		{"\U0001F600 smile", "", "4"},
+	})
+	lines := strings.Split(strings.TrimRight(d.buf.String(), "\n"), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("%q", lines)
+	}
+	// The second column starts at the same display column on every line.
+	want := -1
+	for _, l := range lines {
+		i := strings.Index(l, "ok")
+		if strings.HasPrefix(l, "NAME") {
+			i = strings.Index(l, "STATE")
+		}
+		if strings.Contains(l, "<none>") {
+			i = strings.Index(l, "<none>")
+		}
+		col := displayWidth(l[:i])
+		if want < 0 {
+			want = col
+		}
+		if col != want {
+			t.Errorf("column at %d, want %d in %q", col, want, l)
+		}
+	}
+	if displayWidth("東京") != 4 || displayWidth("é") != 1 || displayWidth("\U0001F600") != 2 {
+		t.Error("display widths")
+	}
+}
+
+func TestAgeAndSizes(t *testing.T) {
+	useFixedClock(t)
+	for d, want := range map[time.Duration]string{-time.Hour: "0s", 12 * time.Second: "12s", 59 * time.Second: "59s", 5 * time.Minute: "5m",
+		3 * time.Hour: "3h", 47 * time.Hour: "1d", 49 * time.Hour: "2d"} {
+		if got := relAge(fixedNow.Add(-d)); got != want {
+			t.Errorf("%v: %s, want %s", d, got, want)
+		}
+	}
+	for n, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1536: "1.5 KiB", 3 << 20: "3.0 MiB"} {
+		if got := humanBytes(n); got != want {
+			t.Errorf("%d: %s, want %s", n, got, want)
+		}
+	}
+	if cell("  ") != "<none>" || cell("a\nb") != "a b" {
+		t.Error("cell")
+	}
+}
+
+// get understands the plural, singular and short names of a kind, and a
+// listing of one kind shows that kind's columns.
+func TestGetUsesTheKindRegistry(t *testing.T) {
+	useFixedClock(t)
+	fx := fixtures(t)
+	var buf bytes.Buffer
+	v := views["get"](testArgs("get"))
+	if err := v.write(&buf, outputOpts{mode: modeText}, fx["get"]["programs"]); err != nil {
+		t.Fatal(err)
+	}
+	head := strings.SplitN(buf.String(), "\n", 2)[0]
+	if !strings.Contains(head, "PATH") || strings.Contains(head, "KIND") {
+		t.Errorf("a single kind lacks its columns or shows KIND: %q", head)
+	}
+	buf.Reset()
+	if err := v.write(&buf, outputOpts{mode: modeText}, fx["get"][""]); err != nil {
+		t.Fatal(err)
+	}
+	if head := strings.SplitN(buf.String(), "\n", 2)[0]; !strings.HasPrefix(head, "KIND") || strings.Contains(head, "PATH") {
+		t.Errorf("several kinds: %q", head)
+	}
+}
+
+// Every command of main.go that shows a response through the layer is a key
+// of views, so no command is left out of the mode tests above.
+func TestMainShowsOnlyListedViews(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`ctl\.(?:show|render|checkMode|change)\("([^"]+)"`)
+	found := map[string]bool{}
+	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
+		found[m[1]] = true
+		if _, ok := views[m[1]]; !ok {
+			t.Errorf("main.go shows %q, which is not in views", m[1])
+		}
+	}
+	// stop and start pass the command word.
+	found["stop"], found["start"] = true, true
+	for key := range views {
+		if !found[key] && key != "version" {
+			t.Errorf("views has %q, which main.go does not show", key)
+		}
+	}
+}

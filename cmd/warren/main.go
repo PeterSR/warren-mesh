@@ -21,7 +21,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/warren-mesh/warren-mesh/internal/artifact"
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
@@ -34,7 +33,6 @@ import (
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/platform"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
-	"github.com/warren-mesh/warren-mesh/sdk/go/version"
 )
 
 func usage(w io.Writer) {
@@ -419,7 +417,9 @@ func main() {
 	presetName := fs.String("name", "", "")
 	presetVersion := fs.String("version", "", "")
 	presetPlatform := fs.String("platform", "", "")
-	out := fs.String("o", "json", "")
+	outMode := fs.String("o", modeText, "")
+	fs.StringVar(outMode, "output", modeText, "")
+	noHeaders := fs.Bool("no-headers", false, "do not print table column headers")
 	force := fs.Bool("force", false, "uninstall: do not refuse a node that is still in a mesh")
 	noBackup := fs.Bool("no-backup", false, "uninstall: do not archive the state first")
 	dryRun := fs.Bool("dry-run", false, "uninstall: print what would be done and change nothing")
@@ -443,8 +443,13 @@ func main() {
 		}
 	}
 	pos = append(pos, afterDashes...)
+	outGiven := false
+	fs.Visit(func(f *flag.Flag) { outGiven = outGiven || f.Name == "o" || f.Name == "output" })
+	if _, ok := views[cmd]; !ok && outGiven {
+		die(fmt.Errorf("-o is not available for %s", cmd))
+	}
 	if cmd == "version" {
-		outln(version.Version)
+		(&client{out: outputOpts{mode: *outMode, noHeaders: *noHeaders}}).render("version", viewArgs{}, versionJSON())
 		return
 	}
 	var offStore *artifact.Store
@@ -535,7 +540,7 @@ func main() {
 			die(errors.New(msg))
 		}
 	}
-	ctl := &client{sock: filepath.Join(runtimeDir, "control.sock")}
+	ctl := &client{sock: filepath.Join(runtimeDir, "control.sock"), out: outputOpts{mode: *outMode, noHeaders: *noHeaders}}
 	switch cmd {
 	case "install", "burrow":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -700,8 +705,9 @@ func main() {
 		if len(pos) != 0 {
 			die(fmt.Errorf("init takes no argument: the local mesh name is --mesh, the mesh id is made by init"))
 		}
-		ctl.print("POST", "/v1/control/init", map[string]string{"node": *node})
+		ctl.show("init", viewArgs{}, "POST", "/v1/control/init", map[string]string{"node": *node})
 	case "invite":
+		ctl.checkMode("invite", viewArgs{})
 		var res struct{ Code string }
 		ictx, icancel := context.WithTimeout(context.Background(), 6*time.Minute)
 		err := ctl.call(ictx, "POST", "/v1/control/invites", map[string]string{"node": *node, "ttl": *ttl, "link": *link}, &res)
@@ -715,11 +721,14 @@ func main() {
 			}
 			die(err)
 		}
-		if *output == "" {
-			outln(res.Code)
-		} else if err := fsutil.WriteAtomic(*output, []byte(res.Code+"\n"), 0600); err != nil {
-			die(err)
+		if *output != "" {
+			if err := fsutil.WriteAtomic(*output, []byte(res.Code+"\n"), 0600); err != nil {
+				die(err)
+			}
+			return
 		}
+		raw, _ := json.Marshal(map[string]string{"code": res.Code})
+		ctl.render("invite", viewArgs{}, raw)
 	case "join":
 		if len(pos) != 0 {
 			die(errors.New("join accepts invites through --join-file"))
@@ -732,17 +741,17 @@ func main() {
 			}
 			body["code"], body["keepRoute"] = strings.TrimSpace(string(raw)), true
 		}
-		ctl.print("POST", "/v1/control/join", body)
+		ctl.show("join", viewArgs{}, "POST", "/v1/control/join", body)
 	case "status":
 		if *node == "" {
-			ctl.print("GET", "/v1/control/status", nil)
+			ctl.show("status", viewArgs{}, "GET", "/v1/control/status", nil)
 		} else {
-			ctl.print("GET", "/v1/control/manage/status?node="+url.QueryEscape(*node), nil)
+			ctl.show("status", viewArgs{}, "GET", "/v1/control/manage/status?node="+url.QueryEscape(*node), nil)
 		}
 	case "members":
-		ctl.print("GET", "/v1/control/members", nil)
+		ctl.show("members", viewArgs{}, "GET", "/v1/control/members", nil)
 	case "peers":
-		ctl.print("GET", "/v1/control/peers", nil)
+		ctl.show("peers", viewArgs{}, "GET", "/v1/control/peers", nil)
 	case "peers label":
 		if len(pos) < 1 {
 			die(fmt.Errorf("peers label needs the member (name or key) and its labels"))
@@ -755,21 +764,21 @@ func main() {
 			}
 			labels[k] = v
 		}
-		ctl.print("PUT", "/v1/control/peers/"+url.PathEscape(pos[0])+"/labels", map[string]any{"labels": labels})
+		ctl.show("peers label", viewArgs{pos: pos}, "PUT", "/v1/control/peers/"+url.PathEscape(pos[0])+"/labels", map[string]any{"labels": labels})
 	case "leave":
-		ctl.print("POST", "/v1/control/leave", nil)
+		ctl.show("leave", viewArgs{}, "POST", "/v1/control/leave", nil)
 	case "clock reset":
-		ctl.print("POST", "/v1/control/clock/reset", nil)
+		ctl.show("clock reset", viewArgs{}, "POST", "/v1/control/clock/reset", nil)
 	case "rollout skip":
 		if len(pos) != 2 {
 			die(fmt.Errorf("rollout skip needs the Rollout and the node to skip"))
 		}
-		ctl.print("POST", "/v1/control/rollout/skip", map[string]any{"rollout": pos[0], "node": pos[1]})
+		ctl.show("rollout skip", viewArgs{pos: pos}, "POST", "/v1/control/rollout/skip", map[string]any{"rollout": pos[0], "node": pos[1]})
 	case "endorse":
 		if len(pos) < 2 || len(pos) > 3 || (len(pos) == 3 && pos[2] != "revoke") {
 			die(fmt.Errorf("endorse needs a node and a claim, optionally followed by revoke"))
 		}
-		ctl.print("POST", "/v1/control/endorse", map[string]any{"subject": pos[0], "claim": pos[1], "revoke": len(pos) == 3})
+		ctl.show("endorse", viewArgs{pos: pos}, "POST", "/v1/control/endorse", map[string]any{"subject": pos[0], "claim": pos[1], "revoke": len(pos) == 3})
 	case "apply":
 		if err := checkTargetNode(cmd, *node); err != nil {
 			die(err)
@@ -782,7 +791,7 @@ func main() {
 			die(err)
 		}
 		warnSelectors(objs)
-		ctl.change("/v1/control/apply", map[string]any{"node": *node, "objects": objs})
+		ctl.change("apply", "/v1/control/apply", map[string]any{"node": *node, "objects": objs})
 	case "add":
 		if len(pos) != 1 {
 			die(fmt.Errorf("add needs the binary"))
@@ -803,7 +812,12 @@ func main() {
 	case "get":
 		q := url.Values{}
 		if len(pos) > 0 {
-			q.Set("kind", pos[0])
+			// programs, program, prog and Program all name the kind.
+			kind, ok := object.ResolveKind(pos[0])
+			if !ok {
+				kind = pos[0]
+			}
+			q.Set("kind", kind)
 		}
 		if len(pos) > 1 {
 			q.Set("name", pos[1])
@@ -811,33 +825,7 @@ func main() {
 		if *node != "" {
 			q.Set("node", *node)
 		}
-		var res struct {
-			Objects []struct {
-				Object json.RawMessage `json:"object"`
-			} `json:"objects"`
-		}
-		if *out != "yaml" && *out != "manifest" {
-			ctl.print("GET", "/v1/control/objects?"+q.Encode(), nil)
-			return
-		}
-		ctl.do("GET", "/v1/control/objects?"+q.Encode(), nil, &res)
-		for _, o := range res.Objects {
-			raw := o.Object
-			if *out == "manifest" {
-				m, err := manifestOf(raw)
-				if err != nil {
-					die(err)
-				}
-				if raw, err = json.Marshal(m); err != nil {
-					die(err)
-				}
-			}
-			y, err := toYAML(raw)
-			if err != nil {
-				die(err)
-			}
-			outf("---\n%s", y)
-		}
+		ctl.show("get", viewArgs{pos: pos, nodes: ctl.memberNames}, "GET", "/v1/control/objects?"+q.Encode(), nil)
 	case "delete":
 		req := map[string]any{"node": *node}
 		switch {
@@ -861,9 +849,9 @@ func main() {
 		if *orphan {
 			req["orphan"] = true
 		}
-		ctl.change("/v1/control/delete", req)
+		ctl.change("delete", "/v1/control/delete", req)
 	case "gc":
-		ctl.print("POST", "/v1/control/gc", nil)
+		ctl.show("gc", viewArgs{}, "POST", "/v1/control/gc", nil)
 	case "secret create":
 		if len(pos) != 1 {
 			die(fmt.Errorf("secret create needs the Secret's name"))
@@ -882,7 +870,7 @@ func main() {
 			}
 			req["data"] = data
 		}
-		ctl.change("/v1/control/secrets", req)
+		ctl.change("secret create", "/v1/control/secrets", req)
 	case "secret reveal":
 		if len(pos) < 1 || len(pos) > 2 {
 			die(fmt.Errorf("secret reveal needs the Secret's name and optionally one value name"))
@@ -890,6 +878,9 @@ func main() {
 		var res struct {
 			Name, From, Epoch string
 			Data              map[string][]byte
+		}
+		if len(pos) == 1 {
+			ctl.checkMode("secret reveal", viewArgs{})
 		}
 		ctl.do("POST", "/v1/control/secrets/reveal", map[string]string{"name": pos[0], "from": *secretFrom}, &res)
 		if len(pos) == 2 {
@@ -904,28 +895,12 @@ func main() {
 			}
 			return
 		}
-		out := map[string]any{"name": res.Name, "from": res.From, "epoch": res.Epoch}
-		text, binary := map[string]string{}, map[string][]byte{}
-		for k, v := range res.Data {
-			if utf8.Valid(v) {
-				text[k] = string(v)
-			} else {
-				binary[k] = v
-			}
-		}
-		out["data"] = text
-		if len(binary) > 0 {
-			out["binary"] = binary
-		}
-		// The values were written by another member: escape what a
-		// terminal would act on, keeping the JSON the same value.
-		b, _ := json.MarshalIndent(out, "", "  ") // termsafe:ok escaped on the next line
-		outln(termsafe.EscapeJSON(string(b)))
+		ctl.render("secret reveal", viewArgs{}, revealJSON(res.Name, res.From, res.Epoch, res.Data))
 	case "stop", "start":
 		if len(pos) != 1 {
 			die(fmt.Errorf("%s needs the program", cmd))
 		}
-		ctl.change("/v1/control/enabled", map[string]any{"node": *node, "program": pos[0], "enabled": cmd == "start"})
+		ctl.change(cmd, "/v1/control/enabled", map[string]any{"node": *node, "program": pos[0], "enabled": cmd == "start"})
 	default:
 		usage(termErr())
 		os.Exit(2)
@@ -953,14 +928,11 @@ func die(err error) {
 // that looks like Warren's own.
 func fatalText(err error) string { return termsafe.Line("warren: " + err.Error()) }
 
-// renderJSON indents v for the terminal. JSON escapes the C0 controls but
-// not C1 or bidi characters, and the values may come from a remote host.
-func renderJSON(v any) string {
-	b, _ := json.MarshalIndent(v, "", "  ") // termsafe:ok cleaned on the next line
-	return termsafe.Clean(string(b))
+type client struct {
+	sock string
+	out  outputOpts
+	w    io.Writer // standard output, cleaned, when nil
 }
-
-type client struct{ sock string }
 
 func (c *client) open(ctx context.Context, method, path string, body any) (*http.Response, error) {
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -1028,30 +1000,61 @@ func explain(err error) error {
 	return err
 }
 
-func (c *client) print(method, path string, body any) {
-	var v any
-	c.do(method, path, body, &v)
-	if v == nil {
-		return
-	}
-	outln(renderJSON(v))
+// show makes the call and shows its response through the command's view.
+// A mode the view does not take is refused before the call is made.
+func (c *client) show(cmd string, a viewArgs, method, path string, body any) []byte {
+	c.checkMode(cmd, a)
+	var raw json.RawMessage
+	c.do(method, path, body, &raw)
+	c.render(cmd, a, raw)
+	return raw
 }
 
-// change sends a change and prints what each object came to. A change that
-// stopped part way prints what committed and exits 1.
-func (c *client) change(path string, body any) {
-	var res struct {
-		Changes []struct {
-			Kind, Name, Outcome, Reason string
-			Generation                  uint64
+// checkMode refuses a mode the command's view does not take. Commands that
+// change something call it before they do.
+func (c *client) checkMode(cmd string, a viewArgs) {
+	if err := views[cmd](a).check(cmd, c.out.mode); err != nil {
+		die(err)
+	}
+}
+
+// render shows a response through the command's view, on standard output
+// (or the client's writer, for a test).
+func (c *client) render(cmd string, a viewArgs, raw []byte) {
+	v := views[cmd](a)
+	w := c.w
+	if w == nil {
+		w = termOut()
+	}
+	if err := v.write(w, c.out, raw); err != nil {
+		die(err)
+	}
+}
+
+// memberNames maps member keys to names, for the tables that show a node.
+// It is best effort: a table falls back to short keys.
+func (c *client) memberNames() map[string]string {
+	var res membersResponse
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if c.call(ctx, "GET", "/v1/control/members", nil, &res) != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, m := range res.Members {
+		if m.Name != "" {
+			out[m.Key] = m.Name
 		}
-		Stopped string
 	}
-	c.do("POST", path, body, &res)
-	for _, ch := range res.Changes {
-		outln(changeLine(ch.Kind, ch.Name, ch.Outcome, ch.Reason, ch.Generation))
-	}
-	if res.Stopped != "" {
+	return out
+}
+
+// change sends a change and shows what each object came to. A change that
+// stopped part way shows what committed and exits 1.
+func (c *client) change(cmd, path string, body any) {
+	var res changesResponse
+	raw := c.show(cmd, viewArgs{}, "POST", path, body)
+	if json.Unmarshal(raw, &res) == nil && res.Stopped != "" {
 		die(fmt.Errorf("stopped: %s", res.Stopped))
 	}
 }

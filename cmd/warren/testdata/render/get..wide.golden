@@ -1,0 +1,5 @@
+KIND      NAME     NODE     SEQ      AGE   SIGNER                                                DIGEST         FLAGS
+Program   bench    laptop   7        2d    ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   0123456789ab   local
+Service   bench    laptop   8        1m    ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM   fedcba987654   local
+Program   web      agent    3        3h    ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI   aaaaaaaaaaaa   request
+Program   staged   <none>   <none>   5m    <none>                                                <none>         staged,local

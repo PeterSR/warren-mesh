@@ -1,0 +1,7 @@
+{
+  "kind": "Endorsement",
+  "name": "agent.claim",
+  "outcome": "committed",
+  "digest": "sha256:abc",
+  "generation": 5
+}

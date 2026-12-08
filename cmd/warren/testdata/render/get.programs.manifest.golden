@@ -1,0 +1,18 @@
+---
+apiVersion: warren/v1
+kind: Program
+metadata:
+    name: bench
+spec:
+    args:
+        - serve
+        - --x
+    enabled: true
+    path: /usr/local/bin/warren-bench
+---
+apiVersion: warren/v1
+kind: Program
+metadata:
+    name: web
+spec:
+    path: /usr/bin/web

@@ -1,0 +1,7 @@
+{
+  "kind": "Rollout",
+  "name": "r1",
+  "outcome": "committed",
+  "digest": "sha256:abc",
+  "generation": 6
+}

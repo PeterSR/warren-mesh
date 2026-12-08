@@ -1,0 +1,66 @@
+detail: "da\e[2J\e[31mfake\x9B\nforged: line"
+generation: 42
+key: ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM
+links:
+    tcp:
+        address: "1.2.3.4a\e[2J\e[31mfake\x9B\nforged: line"
+        capabilities:
+            - dial
+            - listen
+        name: laptop
+        note: "na\e[2J\e[31mfake\x9B\nforged: line"
+        program: warren-link-tcp
+        up: true
+    wg:
+        note: config differs from the sponsor's
+        program: warren-link-wireguard
+        up: false
+members: 3
+mesh: jmvrog2qyvqdjlkr2y2pk2dobzvvxdmf
+node: "lapa\e[2J\e[31mfake\x9B\nforged: line"
+peers:
+    - active: true
+      clock: ok
+      key: ed25519:Qm9iJ1xYtq8cH5oV3k2pEw7nL0aFdRzS4uGyT6bXvMI
+      labels:
+        ? "ka\e[2J\e[31mfake\x9B\nforged: line"
+        : "va\e[2J\e[31mfake\x9B\nforged: line"
+      lastSeen: "2026-12-08T11:59:48Z"
+      name: "agenta\e[2J\e[31mfake\x9B\nforged: line"
+      offset: 12ms
+      rtt: 3ms
+      up: true
+    - active: true
+      clock: warning
+      key: ed25519:7hJfA2cPq9LwXs0YdE5mVnB8rTgUk1ZoIy3QvCaWxHM
+      labels: {}
+      lastSeen: "2026-12-08T11:55:00Z"
+      name: homeserver2
+      offset: 3s
+      rtt: 40ms
+      up: false
+programs:
+    - enabled: true
+      instances: []
+      name: "proga\e[2J\e[31mfake\x9B\nforged: line"
+      pid: 4242
+      restarts: 1
+      since: "2026-12-08T09:00:00Z"
+      state: running
+    - detail: stopped by the operator
+      enabled: false
+      instances: []
+      name: web
+      since: "2026-12-06T12:00:00Z"
+      state: stopped
+routes: []
+secrets: []
+staged: 0
+staleBy: []
+state: active
+store:
+    bytes: 1.258291e+06
+    limit: 2.68435456e+08
+    parked: 0
+    versions: 14
+supervisor: systemd
