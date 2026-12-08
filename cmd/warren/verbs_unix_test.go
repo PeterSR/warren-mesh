@@ -892,6 +892,7 @@ func TestNoArgsAfterFlags(t *testing.T) {
 	}{
 		{[]string{"node", "run", "extra"}, "node run takes no argument"},
 		{[]string{"node", "run", "--debug", "extra"}, "node run takes no argument"},
+		{[]string{"node", "run", "--", "extra"}, "node run takes no argument"},
 		{[]string{"peers", "-o", "json", "extra"}, "peers takes no argument"},
 		{[]string{"api-resources", "--mesh", "default", "extra"}, "api-resources takes no argument"},
 		{[]string{"status", "extra"}, "status takes no argument"},

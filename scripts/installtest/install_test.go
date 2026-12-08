@@ -55,7 +55,15 @@ func install(t *testing.T, args ...string) (tmp, ran string) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("sh", append([]string{script}, args...)...)
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, "HOME="+dir, "WARREN_BIN_DIR="+filepath.Join(dir, "bin"),
+	// The caller's XDG_* variables would send the script's state outside the
+	// scratch directory, so they are dropped, as the command tests do.
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "XDG_") {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = append(env, "TMPDIR="+tmp, "HOME="+dir, "WARREN_BIN_DIR="+filepath.Join(dir, "bin"),
 		"WARREN_BASE_URL=file://"+release, "WARREN_REQUIRE_SIGNATURE=")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("install.sh: %v\n%s", err, b)
