@@ -225,7 +225,7 @@ func swap(tmp, dir string, replace bool) error {
 		return err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
-		os.Rename(old, dir)
+		_ = os.Rename(old, dir) // best effort: put the old output back
 		os.RemoveAll(aside)
 		return err
 	}
