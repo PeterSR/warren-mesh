@@ -496,7 +496,8 @@ func main() {
 		die(fmt.Errorf("-o and --no-headers are not available for %s", cmd))
 	}
 	if err := checkNoArgs(cmd, pos); err != nil {
-		die(err)
+		fmt.Fprintln(termErr(), "warren:", err)
+		os.Exit(2)
 	}
 	// The words of describe and edit are checked before anything is looked
 	// up, the mesh included.

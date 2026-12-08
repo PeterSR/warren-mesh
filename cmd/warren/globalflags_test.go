@@ -74,18 +74,18 @@ func TestMeshFlagBeforeCommand(t *testing.T) {
 	if out := run("--mesh", "x", "apply", "-f"); !strings.Contains(out, "needs an argument") {
 		t.Fatalf("a missing -f value was not reported (the mesh flag swallowed?): %q", out)
 	}
-	after := run("status", "--mesh", "Bad_Name")
-	before := run("--mesh", "Bad_Name", "status")
+	after := run("get", "--mesh", "Bad_Name")
+	before := run("--mesh", "Bad_Name", "get")
 	if !strings.Contains(after, "not a lower case DNS label") {
 		t.Fatalf("the mesh name was not checked after the command: %q", after)
 	}
 	// Flags after a bare -- are positional: they neither override the mesh nor
 	// are they parsed as flags.
-	dashes := run("--mesh", "Bad_Name", "status", "--", "x", "--mesh", "good")
+	dashes := run("--mesh", "Bad_Name", "get", "--", "x", "--mesh", "good")
 	if dashes != after {
 		t.Fatalf("a flag after -- changed the mesh:\n%q\nwant %q", dashes, after)
 	}
-	if out := run("status", "--", "a", "-b"); strings.Contains(out, "not defined") {
+	if out := run("get", "--", "a", "-b"); strings.Contains(out, "not defined") {
 		t.Fatalf("a flag after -- was parsed: %q", out)
 	}
 	if out := run("--mesh", "aa", "--", "status"); !strings.Contains(out, "usage") {

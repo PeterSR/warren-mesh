@@ -451,7 +451,7 @@ func checkTargetNode(cmd, node string) error {
 	if node == "*" {
 		what := "changes one node"
 		if cmd == "describe" {
-			what = "describes one node's copy"
+			what = "reads one node's copy"
 		}
 		return fmt.Errorf("%s %s: --node takes a member's name or key, not \"*\"", cmd, what)
 	}

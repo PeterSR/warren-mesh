@@ -829,53 +829,85 @@ func TestLogsPathCheck(t *testing.T) {
 }
 
 // A command that takes no word refuses one wherever it stands among the
-// flags. The words left after the flags are what is checked.
+// flags. The words left after the flags are what is checked, and the refusal
+// names the command as it is typed.
 func TestNoArgsCommands(t *testing.T) {
-	for _, canon := range []string{"run", "peers", "api-resources"} {
-		if err := checkNoArgs(canon, nil); err != nil {
-			t.Errorf("%s with no word: %v", canon, err)
+	for _, tc := range []struct {
+		args []string
+		path string
+	}{{[]string{"node", "run"}, "node run"}, {[]string{"peers"}, "peers"}, {[]string{"api-resources"}, "api-resources"},
+		{[]string{"version"}, "version"}, {[]string{"status"}, "status"}, {[]string{"members"}, "members"}} {
+		cmd, rest, err := resolveCommand(tc.args)
+		if err != nil {
+			t.Fatalf("%v: %v", tc.args, err)
 		}
-		if err := checkNoArgs(canon, []string{"extra"}); err == nil {
-			t.Errorf("%s took a word", canon)
+		if err := checkNoArgs(cmd, rest); err != nil {
+			t.Errorf("%s with no word: %v", tc.path, err)
+		}
+		err = checkNoArgs(cmd, []string{"extra"})
+		if err == nil || err.Error() != tc.path+" takes no argument" {
+			t.Errorf("%s took a word, or named itself wrongly: %v", tc.path, err)
 		}
 	}
 	if err := checkNoArgs("get", []string{"programs"}); err != nil {
 		t.Errorf("get: %v", err)
 	}
-	for _, args := range [][]string{{"node", "run", "extra"}, {"peers", "extra"}, {"api-resources", "extra"}} {
-		if cmd, _, err := resolveCommand(args); err == nil && cmd != "" {
-			t.Errorf("%v resolves to %q", args, cmd)
-		}
+	// A word straight after the command reaches the check as a word.
+	cmd, rest, err := resolveCommand([]string{"node", "run", "extra"})
+	if err != nil || checkNoArgs(cmd, rest) == nil {
+		t.Errorf("node run extra: %q %v %v", cmd, rest, err)
 	}
 }
 
-// The built command, with a flag between the command and the stray word. The
-// binary runs under scratch directories with no mesh, a deadline and a
-// process group that is killed with it, so even a command that wrongly
-// started would end with the test and find no mesh to run.
+// The built command, with a flag between the command and the stray word, or
+// none. A stray word is the same answer and the same exit code however it
+// is written. `node run` is the one that would act if the check regressed
+// (it creates a mesh and runs a node), so every run is under scratch
+// directories, a deadline and a process group that is killed with it.
 func TestNoArgsAfterFlags(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "warren")
 	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
 		t.Fatalf("cannot build the command: %v\n%s", err, out)
 	}
 	work := t.TempDir()
-	for _, args := range [][]string{{"node", "run", "--debug", "extra"}, {"peers", "-o", "json", "extra"}, {"api-resources", "--mesh", "default", "extra"}} {
+	run := func(args ...string) (string, int) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
 		cmd := exec.CommandContext(ctx, exe, args...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 		cmd.Env = scratchEnv(work, "WARREN_RUNTIME_DIR="+filepath.Join(work, "r"), "WARREN_STATE_DIR="+filepath.Join(work, "s"))
 		out, err := cmd.CombinedOutput()
-		cancel()
-		if err == nil || !strings.Contains(string(out), "takes no argument") {
-			t.Errorf("%v: %v %q", args, err, out)
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return string(out), code
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"node", "run", "extra"}, "node run takes no argument"},
+		{[]string{"node", "run", "--debug", "extra"}, "node run takes no argument"},
+		{[]string{"peers", "-o", "json", "extra"}, "peers takes no argument"},
+		{[]string{"api-resources", "--mesh", "default", "extra"}, "api-resources takes no argument"},
+		{[]string{"status", "extra"}, "status takes no argument"},
+		{[]string{"members", "-o", "json", "extra"}, "members takes no argument"},
+		{[]string{"version", "extra"}, "version takes no argument"},
+	} {
+		if out, code := run(tc.args...); code != 2 || !strings.Contains(out, tc.want) {
+			t.Errorf("%v: exit %d, %q (want exit 2 and %q)", tc.args, code, out, tc.want)
 		}
 	}
-	// The words of describe are checked before any mesh is looked for.
-	cmd := exec.Command(exe, "describe", "program")
-	cmd.Env = scratchEnv(work, "WARREN_RUNTIME_DIR="+filepath.Join(work, "r"), "WARREN_STATE_DIR="+filepath.Join(work, "s"))
-	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "needs a kind and a name") {
-		t.Errorf("describe program with no mesh: %v %q", err, out)
+	// The words of describe are checked before any mesh is picked: a mesh
+	// name that cannot be one is not what is reported.
+	for _, args := range [][]string{{"describe", "program"}, {"describe", "program", "--mesh", "Bad!"}} {
+		if out, code := run(args...); code != 1 || !strings.Contains(out, "needs a kind and a name") {
+			t.Errorf("%v: exit %d, %q", args, code, out)
+		}
 	}
 }
 

@@ -49,7 +49,7 @@ func TestOldNamesAreGone(t *testing.T) {
 			t.Errorf("%s still runs as %q", old, cmd)
 		}
 	}
-	for _, bad := range [][]string{{"node", "frobnicate"}, {"mesh", "run"}, {"peers", "x"}} {
+	for _, bad := range [][]string{{"node", "frobnicate"}, {"mesh", "run"}} {
 		if cmd, _, err := resolveCommand(bad); err == nil && cmd != "" {
 			t.Errorf("%v resolves to %q", bad, cmd)
 		}

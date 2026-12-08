@@ -26,8 +26,8 @@ var spellings = []spelling{
 	{path: "mesh init", canon: "init"},
 	{path: "mesh invite", canon: "invite"},
 	{path: "mesh join", canon: "join"},
-	{path: "status", canon: "status"},
-	{path: "members", canon: "members"},
+	{path: "status", canon: "status", noArgs: true},
+	{path: "members", canon: "members", noArgs: true},
 	{path: "peers", canon: "peers", noArgs: true},
 	{path: "peers label", canon: "peers label"},
 	{path: "mesh endorse", canon: "endorse"},
@@ -55,24 +55,19 @@ var spellings = []spelling{
 	{path: "logs", canon: "logs"},
 	{path: "mesh leave", canon: "leave"},
 	{path: "node clock reset", canon: "clock reset"},
-	{path: "version", canon: "version"},
-}
-
-// takesNoArgs is whether a command takes no word after its flags.
-func takesNoArgs(canon string) bool {
-	for _, s := range spellings {
-		if s.canon == canon && s.noArgs {
-			return true
-		}
-	}
-	return false
+	{path: "version", canon: "version", noArgs: true},
 }
 
 // checkNoArgs refuses words left over after the flags for a command that
 // takes none, whatever came between the command and the word.
 func checkNoArgs(canon string, pos []string) error {
-	if takesNoArgs(canon) && len(pos) != 0 {
-		return fmt.Errorf("%s takes no argument", canon)
+	if len(pos) == 0 {
+		return nil
+	}
+	for _, s := range spellings {
+		if s.canon == canon && s.noArgs {
+			return fmt.Errorf("%s takes no argument", s.path)
+		}
 	}
 	return nil
 }
@@ -97,9 +92,6 @@ func resolveCommand(args []string) (cmd string, rest []string, err error) {
 		for _, s := range spellings {
 			if s.path != path {
 				continue
-			}
-			if s.noArgs && len(args) > n && !strings.HasPrefix(args[n], "-") {
-				return "", nil, fmt.Errorf("unknown command %q", path+" "+args[n])
 			}
 			return s.canon, args[n:], nil
 		}

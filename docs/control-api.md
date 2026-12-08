@@ -228,7 +228,7 @@ list.
 (`get`, `describe`, `edit`, `delete`) takes `kind/name` as well as `<kind> <name>`, and `delete`
 takes several `kind/name` words, so
 `warren get programs -o name | xargs -r warren delete` works (`-r` so an empty list runs nothing). `member/` and `peer/` are views
-and go back into `get` and `describe`; `mesh/`, `bundle/` and `artifact/` are
+and go back into `describe` only (`get peers` takes no name); `mesh/`, `bundle/` and `artifact/` are
 names for reading, and are refused as kinds. An unknown kind is refused before the call. `get` shows `GENERATION`
 (the `generation` of the object list, left out for a request and a staged
 object); `-o wide` adds `SEQ`, the signer's sequence number. A text value that
