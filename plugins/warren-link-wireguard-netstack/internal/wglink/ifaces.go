@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"path"
 	"slices"
+	"strconv"
 )
 
 // MaxLocalCandidates is the cap on the candidates of one advert.
@@ -42,6 +43,20 @@ func skippedName(name string) bool {
 	return false
 }
 
+// dedupeKey is what two candidate strings must share to be one: an IP literal
+// is compared as the netip.AddrPort it names (so a non-canonical IPv6 spelling
+// equals the canonical one), a name as its lower-case host and port.
+func dedupeKey(addr string) string {
+	hp, err := splitHostPort(addr)
+	switch {
+	case err != nil:
+		return addr
+	case hp.ip.IsValid():
+		return netip.AddrPortFrom(hp.ip.WithZone("").Unmap(), hp.port).String()
+	}
+	return hp.host + ":" + strconv.Itoa(int(hp.port))
+}
+
 // LocalCandidates is the candidate list a node advertises: the config
 // endpoints first, in config order, then, if auto is set, one IPv6 address
 // per interface (the lowest global one that is not temporary), then the IPv4
@@ -53,8 +68,9 @@ func LocalCandidates(endpoints []string, auto bool, ifs []Iface, port uint16) []
 	var out []Candidate
 	seen := map[string]bool{}
 	push := func(addr, kind string) {
-		if len(out) < MaxLocalCandidates && !seen[addr] {
-			seen[addr] = true
+		k := dedupeKey(addr)
+		if len(out) < MaxLocalCandidates && !seen[k] {
+			seen[k] = true
 			out = append(out, Candidate{Addr: addr, Kind: kind})
 		}
 	}

@@ -124,7 +124,8 @@ walk:
 // then every second name, and so on, in peer order. It is the only input the
 // resolver's Want should get: it is what is wanted, held names included, so
 // held answers are refreshed, names of peers left out are never looked up, and
-// the resolver's cut to MaxNames takes no more from one member than another.
+// the resolver's cut to MaxNames takes no more from one peer than another (a
+// contested key is one peer, so its holder gets less).
 // notes are messages for the log, in a fixed order.
 //
 // Self's own advert and any advert that carries self's key are skipped. A key
@@ -196,7 +197,7 @@ func Plan(self Self, ads []Advert, learned map[string]netip.AddrPort, resolved m
 		perPeer = append(perPeer, pnames)
 	}
 	// Priority order: every kept peer's first name, then every second name,
-	// and so on, so no member gets more of the resolver's room than another.
+	// and so on, so no peer gets more of the resolver's room than another.
 	have := map[string]bool{}
 	for rank := 0; ; rank++ {
 		more := false

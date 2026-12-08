@@ -606,3 +606,24 @@ func TestPlanUnresolvedNamesHoldASlot(t *testing.T) {
 		t.Errorf("%d names, last %q", len(names), names[len(names)-1])
 	}
 }
+
+func TestPlanQuietSkipsAnUnresolvedFirstName(t *testing.T) {
+	// The ordinary home case: a dynamic-DNS name first, interface addresses after, and the name is down.
+	ads := []Advert{ad("a", 2, "x", "down.example.org:1", "10.0.0.1:1", "10.0.0.2:1")}
+	peers, names, _ := Plan(testSelf(), ads, nil, nil)
+	p := peers[0]
+	if want := []netip.AddrPort{ap("10.0.0.1:1")}; !reflect.DeepEqual(p.Quiet, want) {
+		t.Errorf("quiet %v, want the claimant's first usable address", p.Quiet)
+	}
+	if want := []netip.AddrPort{ap("10.0.0.1:1"), ap("10.0.0.2:1")}; !reflect.DeepEqual(p.Candidates, want) {
+		t.Errorf("candidates %v", p.Candidates)
+	}
+	if !reflect.DeepEqual(names, []string{"down.example.org"}) {
+		t.Errorf("names %v", names)
+	}
+	// Once the name answers, it is the claimant's first address.
+	peers, _, _ = Plan(testSelf(), ads, nil, map[string][]netip.Addr{"down.example.org": addrs("203.0.113.1")})
+	if want := []netip.AddrPort{ap("203.0.113.1:1")}; !reflect.DeepEqual(peers[0].Quiet, want) {
+		t.Errorf("quiet %v", peers[0].Quiet)
+	}
+}

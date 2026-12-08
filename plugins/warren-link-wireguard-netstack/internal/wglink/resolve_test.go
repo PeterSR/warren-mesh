@@ -414,7 +414,7 @@ func TestCacheUnwantedGoBeforeWanted(t *testing.T) {
 		c.Begin(t0, []string{n})
 		c.Finish(t0, n, addrs("203.0.113.1"), nil)
 	}
-	// A new plan wants a whole new set of 256 names: every old entry may go, no new one may.
+	// A new plan wants a whole new set of MaxNames names: every old entry may go, no new one may.
 	fresh := make([]string, MaxNames)
 	for i := range fresh {
 		fresh[i] = fmt.Sprintf("n%03d.example.org", i)
@@ -594,7 +594,7 @@ func TestCacheLongestWaitingFirst(t *testing.T) {
 	c.Finish(t0.Add(3*time.Second), "c.example.org", addrs("203.0.113.1"), nil)
 	c.Finish(t0.Add(1*time.Second), "d.example.org", addrs("203.0.113.1"), nil)
 	c.Finish(t0.Add(2*time.Second), "b.example.org", addrs("203.0.113.1"), nil)
-	// e and f have no answer, a has none either: those first, by name; then by due time, then by name.
+	// e and f have no answer, a has none either: those first, all waiting since t0, in the order given; then by due time.
 	c.Finish(t0, "a.example.org", nil, errors.New("x")) // held empty until t0+FailureTTL, due first of all held
 	now := t0.Add(AnswerTTL + 10*time.Second)
 	got := c.Begin(now, ns)
