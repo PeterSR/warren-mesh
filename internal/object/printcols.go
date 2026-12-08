@@ -36,7 +36,9 @@ type KindPrint struct {
 	Columns  []PrinterColumn
 }
 
-func col(header, path string, t ColumnType) PrinterColumn { return PrinterColumn{header, path, t, false} }
+func col(header, path string, t ColumnType) PrinterColumn {
+	return PrinterColumn{header, path, t, false}
+}
 func wide(header, path string, t ColumnType) PrinterColumn {
 	return PrinterColumn{header, path, t, true}
 }
