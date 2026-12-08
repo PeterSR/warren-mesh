@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,13 +18,14 @@ import (
 // kind's printer columns show, how it is doing, what refers to it and the
 // rest of its spec. A peer or member is described from the views.
 func runDescribe(c *client, w io.Writer, word, name, node string) error {
-	if p, ok := pseudoKind(word); ok {
-		return describeMember(c, w, p, name)
-	}
-	kind, err := resolveWord(word)
+	r, err := resourceFor(word, verbDescribe)
 	if err != nil {
 		return err
 	}
+	if r.isView() {
+		return describeViewItem(c, w, r, name)
+	}
+	kind := r.Name
 	res, err := fetchObjects(c, kind, name, node)
 	if err != nil {
 		return err
@@ -74,29 +76,22 @@ func runDescribe(c *client, w io.Writer, word, name, node string) error {
 		describeProgramState(c, d, head.Metadata.Name, node)
 	}
 	describeRelated(c, d, kind, head.Metadata.Name, node)
-	if !object.IsFact(kind) {
-		m, err := manifestOf(o.Object)
-		if err != nil {
-			return err
+	var parts struct {
+		Spec json.RawMessage `json:"spec"`
+		Body json.RawMessage `json:"body"`
+	}
+	_ = json.Unmarshal(o.Object, &parts)
+	for _, sec := range []struct {
+		title string
+		raw   json.RawMessage
+	}{{"SPEC", parts.Spec}, {"BODY", parts.Body}} {
+		if len(sec.raw) == 0 {
+			continue
 		}
-		if spec, ok := m["spec"]; ok {
-			if y, err := yamlOf(spec); err == nil && strings.TrimSpace(string(y)) != "{}" {
-				d.section("SPEC")
-				for _, l := range strings.Split(strings.TrimRight(string(y), "\n"), "\n") {
-					d.line("  " + l)
-				}
-			}
-		}
-	} else if len(o.Object) > 0 {
-		var b struct {
-			Body json.RawMessage `json:"body"`
-		}
-		if json.Unmarshal(o.Object, &b) == nil && len(b.Body) > 0 {
-			if y, err := yamlOf(b.Body); err == nil {
-				d.section("BODY")
-				for _, l := range strings.Split(strings.TrimRight(string(y), "\n"), "\n") {
-					d.line("  " + l)
-				}
+		if y, err := objectYAML(sec.raw, false); err == nil && strings.TrimSpace(string(y)) != "{}" {
+			d.section(sec.title)
+			for _, l := range strings.Split(strings.TrimRight(string(y), "\n"), "\n") {
+				d.line("  " + l)
 			}
 		}
 	}
@@ -124,7 +119,7 @@ func describeProgramState(c *client, d *doc, name, node string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if c.call(ctx, "GET", path, nil, &st) != nil {
+	if c.call(ctx, "GET", path, nil, &st) != nil { // output:ok read to describe one object, written by describe
 		return
 	}
 	for _, p := range st.Programs {
@@ -155,7 +150,7 @@ func describeRelated(c *client, d *doc, kind, name, node string) {
 	var res objectsResponse
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if c.call(ctx, "GET", "/v1/control/objects?"+q.Encode(), nil, &res) != nil {
+	if c.call(ctx, "GET", "/v1/control/objects?"+q.Encode(), nil, &res) != nil { // output:ok read for the objects that refer to this one
 		return
 	}
 	var rel []string
@@ -178,51 +173,59 @@ func describeRelated(c *client, d *doc, kind, name, node string) {
 	}
 }
 
-// describeMember describes one member or peer, from the views.
-func describeMember(c *client, w io.Writer, view, name string) error {
-	if view == pseudoMembers {
-		var res membersResponse
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := c.call(ctx, "GET", "/v1/control/members", nil, &res); err != nil {
-			return explain(err)
-		}
-		for _, m := range res.Members {
-			if m.Name == name || m.Key == name {
-				d := &doc{}
-				d.kv("Name", m.Name)
-				d.kv("Key", m.Key)
-				d.kv("Active", yesNo(m.Active))
-				d.kv("Left", yesNo(m.Left))
-				d.flush()
-				_, err := io.WriteString(w, d.buf.String())
-				return err
-			}
-		}
-		return fmt.Errorf("no member named %q", name)
-	}
-	var res peersResponse
+// describeViewItem describes one item of a view: every field the endpoint
+// reports for it, found by name or key. The view is data (its endpoint and
+// the keys of its list and names), so this has no case for peers or members.
+func describeViewItem(c *client, w io.Writer, r resource, name string) error {
+	var raw map[string]json.RawMessage
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := c.call(ctx, "GET", "/v1/control/peers", nil, &res); err != nil {
+	if err := c.call(ctx, "GET", r.Endpoint, nil, &raw); err != nil { // output:ok read for a summary, shown below
 		return explain(err)
 	}
-	for _, p := range res.Peers {
-		if p.Name == name || p.Key == name {
-			d := &doc{}
-			d.kv("Name", p.Name)
-			d.kv("Key", p.Key)
-			d.kv("Active", yesNo(p.Active))
-			d.kv("Up", yesNo(p.Up))
-			d.kv("Clock", p.Clock)
-			d.kv("Offset", p.Offset)
-			d.kv("RTT", p.RTT)
-			d.kv("Last seen", p.LastSeen)
-			d.kv("Labels", labelText(p.Labels))
-			d.flush()
-			_, err := io.WriteString(w, d.buf.String())
-			return err
-		}
+	var items []map[string]any
+	if err := json.Unmarshal(raw[r.ListKey], &items); err != nil {
+		return err
 	}
-	return fmt.Errorf("no peer named %q", name)
+	for _, it := range items {
+		if it[r.NameKey] != name && it["key"] != name {
+			continue
+		}
+		keys := make([]string, 0, len(it))
+		for k := range it {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		d := &doc{}
+		for _, k := range keys {
+			d.kv(strings.ToUpper(k[:1])+k[1:], viewValue(it[k]))
+		}
+		d.flush()
+		_, err := io.WriteString(w, d.buf.String())
+		return err
+	}
+	return fmt.Errorf("no %s named %q", r.Singular, name)
+}
+
+// viewValue shows one reported field on a line.
+func viewValue(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case bool:
+		return yesNo(x)
+	case map[string]any:
+		m := map[string]string{}
+		for k, e := range x {
+			m[k] = fmt.Sprint(e)
+		}
+		return labelText(m)
+	case []any:
+		var out []string
+		for _, e := range x {
+			out = append(out, fmt.Sprint(e))
+		}
+		return strings.Join(out, ",")
+	}
+	return fmt.Sprint(v)
 }

@@ -34,6 +34,7 @@ var spellings = []spelling{
 	{path: "node add", canon: "add"},
 	{path: "get", canon: "get"},
 	{path: "describe", canon: "describe"},
+	{path: "api-resources", canon: "api-resources", noArgs: true},
 	{path: "edit", canon: "edit"},
 	{path: "delete", canon: "delete"},
 	{path: "node gc", canon: "gc"},

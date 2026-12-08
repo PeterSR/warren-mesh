@@ -77,6 +77,8 @@ func usage(w io.Writer) {
                                kind/name works too; -o manifest prints them as
                                apply -f takes them back. peers and members are
                                read-only views.
+  api-resources                list what get, describe, edit, apply, delete, logs, stop
+                               and start take: names, short names and verbs of each
   describe <kind> <name> [--node n]
                                a summary of one object: signer, columns, state, what
                                refers to it and its spec (also: describe peer <name>)
@@ -468,6 +470,17 @@ func main() {
 		if err := view.checkHeaders(cmd, *outMode, *noHeaders); err != nil {
 			die(err)
 		}
+		// get of a view is shown by that view, with its modes.
+		if cmd == "get" {
+			if r, _, err := resourceArgs(pos, verbGet); err == nil && r.isView() {
+				if err := views[r.View](viewArgs{}).check(r.View, *outMode); err != nil {
+					die(err)
+				}
+				if err := views[r.View](viewArgs{}).checkHeaders(r.View, *outMode, *noHeaders); err != nil {
+					die(err)
+				}
+			}
+		}
 		if cmd == "secret reveal" && len(pos) == 2 && (outGiven || headersGiven) {
 			die(errors.New("secret reveal with a value name writes the value raw: -o and --no-headers do not apply"))
 		}
@@ -476,6 +489,15 @@ func main() {
 		}
 	} else if outGiven || headersGiven {
 		die(fmt.Errorf("-o and --no-headers are not available for %s", cmd))
+	}
+	if cmd == "api-resources" {
+		if len(pos) != 0 {
+			die(errors.New("api-resources takes no argument"))
+		}
+		if err := runAPIResources(termOut()); err != nil {
+			die(err)
+		}
+		return
 	}
 	if cmd == "version" {
 		(&client{out: outputOpts{mode: *outMode, noHeaders: *noHeaders}}).render("version", viewArgs{}, versionJSON())
@@ -656,7 +678,7 @@ func main() {
 		if len(pos) == 1 {
 			var name string
 			var err error
-			if logsOf, name, err = resolveRunnable(ctl, pos[0], *node); err != nil {
+			if logsOf, name, err = resolveRunnable(ctl, pos[0], *node, verbLogs); err != nil {
 				die(err)
 			}
 			q.Set(logsOf.Field, name)
@@ -849,23 +871,21 @@ func main() {
 			die(err)
 		}
 	case "get":
-		if len(pos) > 0 {
-			if view, ok := pseudoKind(pos[0]); ok {
-				if len(pos) > 1 {
-					die(fmt.Errorf("get %s takes no name: describe %s <name> shows one", pos[0], pos[0]))
-				}
-				ctl.show(view, viewArgs{}, "GET", "/v1/control/"+view, nil)
-				return
-			}
-		}
-		q := url.Values{}
 		// programs, program, prog, Program and program/name all name the kind.
-		kind, name, err := kindArgs(pos)
+		res, name, err := resourceArgs(pos, verbGet)
 		if err != nil {
 			die(err)
 		}
-		if kind != "" {
-			q.Set("kind", kind)
+		if res.isView() {
+			if name != "" {
+				die(fmt.Errorf("get %s takes no name: describe %s <name> shows one", pos[0], pos[0]))
+			}
+			ctl.show(res.View, viewArgs{}, "GET", res.Endpoint, nil)
+			return
+		}
+		q := url.Values{}
+		if res.Name != "" {
+			q.Set("kind", res.Name)
 		}
 		if name != "" {
 			q.Set("name", name)
@@ -964,7 +984,7 @@ func main() {
 		if len(pos) != 1 {
 			die(fmt.Errorf("%s needs what to %s", cmd, cmd))
 		}
-		r, name, err := resolveRunnable(ctl, pos[0], *node)
+		r, name, err := resolveRunnable(ctl, pos[0], *node, verb(cmd))
 		if err != nil {
 			die(err)
 		}

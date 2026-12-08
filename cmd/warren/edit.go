@@ -15,8 +15,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/warren-mesh/warren-mesh/internal/object"
 )
 
 // stdinIsTerminal reports whether standard input is a terminal. A variable
@@ -52,19 +50,11 @@ type refusal struct{ error }
 // of its own, and removed on every way out; SIGTERM and SIGHUP end the
 // editor and the edit.
 func runEdit(c *client, w io.Writer, word, name, node string) error {
-	if _, ok := pseudoKind(word); ok {
-		return fmt.Errorf("%s is a read-only view: peers label changes a peer's labels", word)
-	}
-	kind, err := resolveWord(word)
+	r, err := resourceFor(word, verbEdit)
 	if err != nil {
 		return err
 	}
-	if object.IsFact(kind) {
-		return fmt.Errorf("%s is a fact its author wrote: it cannot be edited", kind)
-	}
-	if kind == object.KindSecret {
-		return errors.New("a Secret's values are never shown or edited as a manifest: use secret create")
-	}
+	kind := r.Name
 	if !stdinIsTerminal() || !stdoutIsTerminal() {
 		return errors.New("edit needs a terminal: use get -o manifest, change the file and apply -f")
 	}
@@ -79,7 +69,7 @@ func runEdit(c *client, w io.Writer, word, name, node string) error {
 		return fmt.Errorf("%s/%s is held for several signers: pass --node <name>", kind, name)
 	}
 	first := res.Objects[0]
-	text, err := manifestYAML(first.Object)
+	text, err := objectYAML(first.Object, true)
 	if err != nil {
 		return err
 	}
@@ -214,7 +204,7 @@ func applyEdited(ctx context.Context, c *client, w io.Writer, kind, name, node, 
 	var res changesResponse
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
-	if err := c.call(cctx, "POST", "/v1/control/apply", map[string]any{"node": node, "objects": objs}, &res); err != nil {
+	if err := c.call(cctx, "POST", "/v1/control/apply", map[string]any{"node": node, "objects": objs}, &res); err != nil { // output:ok the change is shown by the edit as apply shows it
 		var dial *net.OpError
 		if errors.As(err, &dial) {
 			return explain(err)

@@ -264,7 +264,8 @@ func getView(a viewArgs) outView {
 			}
 			// The columns are those of the kind asked for; a listing of
 			// every kind, or of a kind with no entry, has the common ones.
-			asked, _, _ := kindArgs(a.pos)
+			res, _, _ := resourceArgs(a.pos, verbGet)
+			asked := res.Name
 			if asked == "" && len(kinds) == 1 {
 				asked = heads[0].Kind
 			}
@@ -716,61 +717,26 @@ func revealJSON(name, from, epoch string, data map[string][]byte) []byte {
 	raw, _ := json.Marshal(out)
 	return bytes.TrimSpace(raw)
 }
-
-// kindArgs reads the kind and name words of get and delete: a kind (any
-// spelling the registry knows), then a name, or kind/name in one word. A
-// kind word nobody knows is an error, not a query that finds nothing.
-func kindArgs(pos []string) (kind, name string, err error) {
-	if len(pos) == 0 {
-		return "", "", nil
-	}
-	word := pos[0]
-	rest := pos[1:]
-	if w, n, ok := strings.Cut(word, "/"); ok {
-		if n == "" {
-			return "", "", fmt.Errorf("%q: kind/name needs a name", word)
-		}
-		if len(rest) > 0 {
-			return "", "", fmt.Errorf("%q is kind/name: give nothing after it", word)
-		}
-		word, rest = w, []string{n}
-	}
-	if len(rest) > 1 {
-		return "", "", fmt.Errorf("too many arguments: a kind and a name")
-	}
-	kind, ok := object.ResolveKind(word)
-	if !ok {
-		return "", "", fmt.Errorf("unknown kind %q (programs, services, links, nodes, secrets, ...: see warren --help)", word)
-	}
-	if len(rest) == 1 {
-		name = rest[0]
-	}
-	return kind, name, nil
-}
-
 // deleteRefs reads what delete is given: a kind and a name, or one or more
 // kind/name words.
 func deleteRefs(pos []string) ([]map[string]string, error) {
 	var refs []map[string]string
 	if len(pos) > 0 && strings.Contains(pos[0], "/") {
 		for _, w := range pos {
-			kind, name, err := kindArgs([]string{w})
+			r, name, err := resourceArgs([]string{w}, verbDelete)
 			if err != nil {
 				return nil, err
 			}
-			if name == "" {
-				return nil, fmt.Errorf("%q: kind/name needs a name", w)
-			}
-			refs = append(refs, map[string]string{"kind": kind, "name": name})
+			refs = append(refs, map[string]string{"kind": r.Name, "name": name})
 		}
 		return refs, nil
 	}
-	kind, name, err := kindArgs(pos)
+	r, name, err := resourceArgs(pos, verbDelete)
 	if err != nil {
 		return nil, err
 	}
-	if kind == "" || name == "" {
+	if r.Name == "" || name == "" {
 		return nil, fmt.Errorf("delete needs <kind> <name>, <kind>/<name>..., -f <file> or --by <key>")
 	}
-	return []map[string]string{{"kind": kind, "name": name}}, nil
+	return []map[string]string{{"kind": r.Name, "name": name}}, nil
 }

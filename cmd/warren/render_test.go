@@ -343,7 +343,7 @@ func TestGetNodeFallbackAndDefaults(t *testing.T) {
 }
 
 // get and delete read the kind the same way, and refuse a word nobody knows.
-func TestKindArgs(t *testing.T) {
+func TestResourceArgs(t *testing.T) {
 	for _, tc := range []struct {
 		pos        []string
 		kind, name string
@@ -360,7 +360,8 @@ func TestKindArgs(t *testing.T) {
 		{[]string{"program/"}, "", "", true},
 		{[]string{"program", "x", "y"}, "", "", true},
 	} {
-		kind, name, err := kindArgs(tc.pos)
+		res, name, err := resourceArgs(tc.pos, verbGet)
+		kind := res.Name
 		if (err != nil) != tc.bad || kind != tc.kind || name != tc.name {
 			t.Errorf("%v: %q %q %v", tc.pos, kind, name, err)
 		}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,10 +24,11 @@ type fakeNode struct {
 	mu      sync.Mutex
 	objects map[string][]string // kind to objects, as JSON
 	applied []string
-	refuse  int    // refuse this many applies
-	digest  string // the digest every object has
-	lists   int    // listings answered
-	stable  int    // when not 0, listings after this many have another digest
+	refuse  int               // refuse this many applies
+	digest  string            // the digest every object has
+	extra   map[string]string // other paths, to their answers
+	lists   int               // listings answered
+	stable  int               // when not 0, listings after this many have another digest
 }
 
 func newFakeNode(t *testing.T) (*client, *fakeNode) {
@@ -91,6 +93,10 @@ func (f *fakeNode) serve(w http.ResponseWriter, r *http.Request) {
 		f.applied = append(f.applied, string(body))
 		_, _ = io.WriteString(w, `{"changes":[{"kind":"Program","name":"web","outcome":"committed","generation":5}]}`)
 	default:
+		if raw, ok := f.extra[r.URL.Path]; ok {
+			_, _ = io.WriteString(w, raw)
+			return
+		}
 		http.Error(w, "unexpected "+r.URL.Path, 500)
 	}
 }
@@ -237,37 +243,148 @@ func TestEdit(t *testing.T) {
 // name found nowhere is said so.
 func TestRunnableResolution(t *testing.T) {
 	c, f := newFakeNode(t)
-	old := runnableKinds
-	runnableKinds = func() map[string]object.Runnable {
+	old := runnableOf
+	runnableOf = func() map[string]object.Runnable {
 		m := old()
 		m["Distribution"] = object.Runnable{Field: "dist", Enable: "/v1/control/dist-enabled"}
 		return m
 	}
-	t.Cleanup(func() { runnableKinds = old })
+	t.Cleanup(func() { runnableOf = old })
 	f.objects["Program"] = []string{program("web"), program("api")}
 	f.objects["Distribution"] = []string{`{"kind":"Distribution","metadata":{"name":"web"}}`, `{"kind":"Distribution","metadata":{"name":"rel"}}`}
 
-	r, name, err := resolveRunnable(c, "api", "")
+	r, name, err := resolveRunnable(c, "api", "", verbStop)
 	if err != nil || name != "api" || r.Field != "program" || r.Enable != "/v1/control/enabled" {
 		t.Errorf("api: %v %q %v", r, name, err)
 	}
-	if r, name, err = resolveRunnable(c, "rel", ""); err != nil || r.Field != "dist" || name != "rel" {
+	if r, name, err = resolveRunnable(c, "rel", "", verbStop); err != nil || r.Field != "dist" || name != "rel" {
 		t.Errorf("rel: %v %q %v", r, name, err)
 	}
-	if _, _, err = resolveRunnable(c, "web", ""); err == nil || !strings.Contains(err.Error(), "program/web") || !strings.Contains(err.Error(), "distribution/web") {
+	if _, _, err = resolveRunnable(c, "web", "", verbStop); err == nil || !strings.Contains(err.Error(), "program/web") || !strings.Contains(err.Error(), "distribution/web") {
 		t.Errorf("web is ambiguous: %v", err)
 	}
-	if r, name, err = resolveRunnable(c, "program/web", ""); err != nil || r.Field != "program" || name != "web" {
+	if r, name, err = resolveRunnable(c, "program/web", "", verbStart); err != nil || r.Field != "program" || name != "web" {
 		t.Errorf("program/web: %v %q %v", r, name, err)
 	}
-	if r, name, err = resolveRunnable(c, "dist/web", ""); err != nil || r.Field != "dist" || name != "web" {
+	if r, name, err = resolveRunnable(c, "dist/web", "", verbStop); err != nil || r.Field != "dist" || name != "web" {
 		t.Errorf("dist/web: %v %q %v", r, name, err)
 	}
-	if _, _, err = resolveRunnable(c, "ghost", ""); err == nil || !strings.Contains(err.Error(), "no runnable object") {
+	// The fake kind has no logs: it is not looked for by logs, and refused by name.
+	if _, _, err = resolveRunnable(c, "dist/web", "", verbLogs); err == nil || !strings.Contains(err.Error(), "does not support logs") {
+		t.Errorf("logs of a kind without logs: %v", err)
+	}
+	if r, _, err = resolveRunnable(c, "web", "", verbLogs); err != nil || r.Field != "program" {
+		t.Errorf("logs: only Program has them, so a bare name needs no look: %v %v", r, err)
+	}
+	if _, _, err = resolveRunnable(c, "ghost", "", verbStop); err == nil || !strings.Contains(err.Error(), "no runnable object") {
 		t.Errorf("ghost: %v", err)
 	}
-	if _, _, err = resolveRunnable(c, "service/web", ""); err == nil || !strings.Contains(err.Error(), "does not run") && !strings.Contains(err.Error(), "not something that runs") {
+	if _, _, err = resolveRunnable(c, "service/web", "", verbStop); err == nil || !strings.Contains(err.Error(), "does not support stop") {
 		t.Errorf("a kind that does not run: %v", err)
+	}
+}
+
+// A view is a resource with get and describe only: a fake one registered here
+// is got and described, and every other verb is refused generically.
+func TestViewResource(t *testing.T) {
+	c, f := newFakeNode(t)
+	f.extra = map[string]string{"/v1/control/fakes": `{"items":[{"name":"one","key":"k1","up":true,"labels":{"a":"b"}},{"name":"two","key":"k2","up":false}]}`}
+	oldViews, oldRes := viewResources, views["fakes"]
+	viewResources = append(slices.Clone(viewResources), resource{Name: "fakes", Singular: "fake", Plural: "fakes", Short: []string{"fk"},
+		Verbs: []verb{verbGet, verbDescribe}, Endpoint: "/v1/control/fakes", ListKey: "items", NameKey: "name", View: "fakes"})
+	views["fakes"] = func(viewArgs) outView {
+		return outView{text: textOf(func(d *doc, r struct {
+			Items []struct{ Name string } `json:"items"`
+		}) {
+			var rows [][]string
+			for _, i := range r.Items {
+				rows = append(rows, []string{i.Name})
+			}
+			d.table([]col{{"NAME", false}}, rows)
+		})}
+	}
+	t.Cleanup(func() { viewResources = oldViews; delete(views, "fakes"); _ = oldRes })
+
+	for _, w := range []string{"fakes", "fake", "fk", "FAKES"} {
+		r, err := resourceFor(w, verbGet)
+		if err != nil || !r.isView() {
+			t.Errorf("get %s: %v", w, err)
+		}
+	}
+	r, _, _ := resourceArgs([]string{"fk"}, verbGet)
+	var out bytes.Buffer
+	c.w = &out
+	c.show(r.View, viewArgs{}, "GET", r.Endpoint, nil)
+	if !strings.Contains(out.String(), "NAME") || !strings.Contains(out.String(), "two") {
+		t.Errorf("get: %q", out.String())
+	}
+	out.Reset()
+	if err := runDescribe(c, &out, "fake", "one", ""); err != nil || !strings.Contains(out.String(), "Up:") || !strings.Contains(out.String(), "a=b") {
+		t.Errorf("describe: %v\n%s", err, out.String())
+	}
+	if err := runDescribe(c, io.Discard, "fake", "three", ""); err == nil {
+		t.Error("described a fake that is not there")
+	}
+	// Everything else is refused, for this view and for the built in ones.
+	for _, name := range []string{"fakes", "peers", "members"} {
+		for _, v := range []verb{verbApply, verbEdit, verbDelete, verbLogs, verbStop, verbStart} {
+			if _, err := resourceFor(name, v); err == nil || !strings.Contains(err.Error(), "does not support "+string(v)) {
+				t.Errorf("%s %s: %v", v, name, err)
+			}
+		}
+	}
+	if err := runEdit(c, io.Discard, "fakes", "one", ""); err == nil || !strings.Contains(err.Error(), "fakes does not support edit") {
+		t.Errorf("edit: %v", err)
+	}
+	if _, _, err := resolveRunnable(c, "fakes/one", "", verbStop); err == nil {
+		t.Error("stopped a view")
+	}
+}
+
+// Every endpoint a view declares is in the control API, and so is the
+// resource table's description of itself.
+func TestViewEndpointsAreInTheControlAPI(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "openapi", "control.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range viewResources {
+		if !bytes.Contains(raw, []byte("  "+r.Endpoint+":")) {
+			t.Errorf("view %s declares %s, which the control API does not have", r.Name, r.Endpoint)
+		}
+		if _, ok := views[r.View]; !ok {
+			t.Errorf("view %s has no output view %q", r.Name, r.View)
+		}
+		if r.ListKey == "" || r.NameKey == "" || r.supports(verbEdit) || !r.supports(verbGet) || !r.supports(verbDescribe) {
+			t.Errorf("view %s is declared wrong: %+v", r.Name, r)
+		}
+	}
+}
+
+func TestAPIResources(t *testing.T) {
+	var out bytes.Buffer
+	if err := runAPIResources(&out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"programs", "prog", "get,describe,delete,apply,edit,logs,stop,start", "peers", "view", "members", "secrets"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("api-resources lacks %q:\n%s", want, out.String())
+		}
+	}
+	// Every kind has a resource, and no word names two resources.
+	seen := map[string]string{}
+	for _, r := range resources() {
+		for _, w := range append([]string{strings.ToLower(r.Name), r.Singular, r.Plural}, r.Short...) {
+			if prev, dup := seen[w]; dup && prev != r.Name {
+				t.Errorf("%q names %s and %s", w, prev, r.Name)
+			}
+			seen[w] = r.Name
+		}
+	}
+	for _, k := range object.Kinds() {
+		if _, err := lookup(k); err != nil {
+			t.Errorf("kind %s has no resource", k)
+		}
 	}
 }
 
