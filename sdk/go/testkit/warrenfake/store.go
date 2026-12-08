@@ -150,12 +150,18 @@ func (f *Fake) serveStore() error {
 func (f *Fake) stopStore() {
 	s := f.st
 	s.mu.Lock()
-	srv := s.srv
+	srv, ln := s.srv, s.ln
 	s.ln, s.srv = nil, nil
 	s.bump(false)
 	s.mu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
+	}
+	if ln != nil {
+		// Close the listener here, not only through the server: if Serve has
+		// not started yet it closes the listener later, and a unix listener
+		// unlinks its path on close, which would remove a socket served anew.
+		_ = ln.Close()
 	}
 	_ = os.Remove(filepath.Join(f.dir, "store.sock"))
 }
