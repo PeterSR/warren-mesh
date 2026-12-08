@@ -16,8 +16,8 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 func TestTargetOutputRedactsAndSanitizes(t *testing.T) {

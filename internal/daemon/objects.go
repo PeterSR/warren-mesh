@@ -11,10 +11,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/hlc"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/store"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 // Manifest is an object as an operator writes it: no scope beyond the target

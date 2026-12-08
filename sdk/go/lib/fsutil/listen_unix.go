@@ -11,7 +11,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/warren-mesh/warren-mesh/internal/handover"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/handover"
 )
 
 // listenPlaced makes a Unix socket that is already listening by the time

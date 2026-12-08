@@ -6,6 +6,8 @@
 // The helpers are mechanisms only. What a directory's owner and mode must be
 // is a policy, and each caller states its own (the daemon and the updater
 // accept different modes on purpose).
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package fsutil
 
 import (

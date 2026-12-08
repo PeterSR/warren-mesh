@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/conntest"
-	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 )
 
 // The socket Receive returns is the one the rest of Warren reads and writes,

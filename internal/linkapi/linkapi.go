@@ -16,11 +16,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
-	"github.com/warren-mesh/warren-mesh/internal/handover"
-	"github.com/warren-mesh/warren-mesh/internal/httpx"
-	"github.com/warren-mesh/warren-mesh/internal/own"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/handover"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/httpx"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/go/link"
 )
 
@@ -30,7 +30,7 @@ const (
 	MaxRoutes       = 1024
 	DialTimeout     = 30 * time.Second
 	// HandoverTimeout is how long a plugin has to answer the ask for the
-	// socket of a channel (see internal/handover).
+	// socket of a channel (see sdk/go/lib/handover).
 	HandoverTimeout = 10 * time.Second
 )
 
@@ -332,7 +332,7 @@ func (s *Server) incoming(w http.ResponseWriter, r *http.Request) {
 	// The plugin may offer the connection itself with the request. Warren
 	// confirms in its answer only if nothing it read is left past the
 	// request and the connection is a unix one; the socket then comes in the
-	// exchange of internal/handover, and nothing else on it is read for
+	// exchange of sdk/go/lib/handover, and nothing else on it is read for
 	// descriptors.
 	offered := r.Header.Get(handover.Header) == handover.Value
 	handing := false
@@ -481,7 +481,7 @@ func (s *Server) Dial(ctx context.Context, address string) (*own.Conn, error) {
 	defer uc.CloseUnlessKept()
 	handed := false
 	err = uc.Step(ctx, DialTimeout, func() error {
-		// Ask for the connection itself (see internal/handover); a plugin
+		// Ask for the connection itself (see sdk/go/lib/handover); a plugin
 		// that cannot hand it over answers as before and copies the bytes.
 		if _, err := fmt.Fprintf(uc, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s: %s\r\n\r\n", address, address, handover.Header, handover.Value); err != nil {
 			return err
@@ -522,7 +522,7 @@ func (s *Server) Dial(ctx context.Context, address string) (*own.Conn, error) {
 	return s.track(sock.Keep()), nil
 }
 
-// receive runs the exchange of internal/handover on uc, whose HTTP message
+// receive runs the exchange of sdk/go/lib/handover on uc, whose HTTP message
 // is read: it asks, takes the socket, acknowledges, in one Step of at most
 // handoverWait, which ctx also ends. It leaves uc open for its owner to
 // close. The socket it returns is owned by the caller.

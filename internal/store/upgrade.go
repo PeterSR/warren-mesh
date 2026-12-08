@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 // UpgradeCopy exports the database (or a retained snapshot) and the journal

@@ -20,10 +20,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
-	"github.com/warren-mesh/warren-mesh/internal/h2c"
-	"github.com/warren-mesh/warren-mesh/internal/own"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/h2c"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 // Socket is the file name of the admission socket in a program directory.

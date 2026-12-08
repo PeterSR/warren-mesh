@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
-	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 func TestFailedPeerProofKeepsNoPrefix(t *testing.T) {

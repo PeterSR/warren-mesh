@@ -1,5 +1,7 @@
 // Package semver parses and orders Semantic Versions 2.0 without build
 // metadata, which is all a bundle or preset version may carry.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package semver
 
 import (

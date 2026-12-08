@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/artifact"
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 

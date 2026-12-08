@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/conntest"
-	"github.com/warren-mesh/warren-mesh/internal/handover"
-	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testfd"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/handover"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 func TestSetRoutesKeepsSelfFromUpdate(t *testing.T) {

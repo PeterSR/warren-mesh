@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"slices"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 // commandDir is where an install puts the warren command: $WARREN_BIN_DIR,

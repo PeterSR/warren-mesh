@@ -11,10 +11,10 @@ import (
 const ownAnnotation = "own:ok"
 
 // ownDir is the directory of the connection owner package.
-const ownDir = "internal/own"
+const ownDir = "sdk/go/lib/own"
 
 // connScope are the directories whose production code owns connections the
-// way internal/own says: the core, the SDK, and the main binary. The plugins
+// way sdk/go/lib/own says: the core, the SDK, and the main binary. The plugins
 // under cmd/ cannot import internal/ and are out of scope.
 var connScope = []string{"internal", "sdk/go", "cmd/warren"}
 
@@ -23,7 +23,7 @@ var connScope = []string{"internal", "sdk/go", "cmd/warren"}
 // handover reads under its own deadline for the one thing that cannot go
 // through Step, httpx owns an http.Server's lifetime, and the test helpers
 // play far ends that must do what the rules forbid.
-var connExempt = []string{"internal/own", "internal/handover", "internal/httpx", "internal/conntest", "internal/testfd", "internal/testwait", "internal/testproc"}
+var connExempt = []string{"sdk/go/lib/own", "sdk/go/lib/handover", "sdk/go/lib/httpx", "internal/conntest", "internal/testfd", "internal/testwait", "internal/testproc"}
 
 func inConnectionScope(rel string) bool {
 	return inDirs(rel, connScope) && !inDirs(rel, connExempt)

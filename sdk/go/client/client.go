@@ -18,10 +18,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
-	"github.com/warren-mesh/warren-mesh/internal/httpx"
-	"github.com/warren-mesh/warren-mesh/internal/own"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/httpx"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 // Client talks to one program's service socket.

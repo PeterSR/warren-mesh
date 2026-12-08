@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
-	"github.com/warren-mesh/warren-mesh/internal/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )
 

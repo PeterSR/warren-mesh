@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 // Journal file layout (little endian):

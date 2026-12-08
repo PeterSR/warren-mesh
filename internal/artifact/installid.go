@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 // InstallIDPath is the file in a mesh's state directory that names this

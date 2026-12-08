@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 	"golang.org/x/sys/unix"
 )
 

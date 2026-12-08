@@ -8,8 +8,8 @@ import (
 	"net"
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/sdk/go/client"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 )
 
 // The context ends after the dial read the answer and before Step decided:

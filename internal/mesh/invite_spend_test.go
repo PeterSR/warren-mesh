@@ -19,7 +19,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/peer"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 // inviteRow is the sponsor's row for an invite secret.

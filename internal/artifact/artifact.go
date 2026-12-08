@@ -45,8 +45,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/warren-mesh/warren-mesh/sdk/go/fetch"

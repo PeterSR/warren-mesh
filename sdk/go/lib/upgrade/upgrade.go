@@ -2,6 +2,8 @@
 // answers 101 and takes the connection over; the client sends the request,
 // reads the 101 and keeps using the connection. Every plugin session, channel
 // and stream in Warren starts this way.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package upgrade
 
 import (
@@ -15,7 +17,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/warren-mesh/warren-mesh/internal/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 )
 
 // Accept answers r with 101 for protocol proto and returns the

@@ -4,7 +4,7 @@ import (
 	"context"
 	"net"
 
-	"github.com/warren-mesh/warren-mesh/internal/handover"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/handover"
 )
 
 // DialUnix connects to the unix socket at path with d (nil is a zero

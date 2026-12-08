@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 // The caller's own outbound slot is held by its open stream until the stream

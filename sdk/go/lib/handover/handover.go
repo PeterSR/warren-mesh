@@ -34,6 +34,8 @@
 // dials is read through Guard, which closes whatever arrives (fsutil.ListenUnix
 // and fsutil.DialUnix apply it). Receive alone reads around Guard, on the
 // connection Unix gives back.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package handover
 
 import (

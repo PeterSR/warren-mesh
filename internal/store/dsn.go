@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 // dsnFor builds the DSN for the SQLite driver from a file path and a query

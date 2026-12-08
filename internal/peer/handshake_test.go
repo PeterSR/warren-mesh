@@ -15,9 +15,9 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/conntest"
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
-	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 )
 
 // authenticate runs the handshake on a raw connection that a test holds, as

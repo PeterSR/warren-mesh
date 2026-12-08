@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 func serveLogs(w http.ResponseWriter, r *http.Request, state string) {

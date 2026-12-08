@@ -6,7 +6,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/warren-mesh/warren-mesh/internal/handover"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/handover"
 )
 
 // MaxSunPath is the longest unix socket path: sun_path is 108 bytes with

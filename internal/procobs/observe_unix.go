@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 // Observe answers once what the process s describes is, by the rules in the

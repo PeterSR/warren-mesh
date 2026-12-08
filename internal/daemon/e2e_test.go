@@ -20,7 +20,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/svc"
 	"github.com/warren-mesh/warren-mesh/internal/testbin"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 
 	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/object"

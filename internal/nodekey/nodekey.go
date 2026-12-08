@@ -24,8 +24,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/seal"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 // ALPN is the protocol both ends of a channel must agree on.

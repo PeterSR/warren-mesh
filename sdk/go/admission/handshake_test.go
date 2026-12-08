@@ -12,9 +12,9 @@ import (
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/conntest"
-	"github.com/warren-mesh/warren-mesh/internal/h2c"
-	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/h2c"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 )
 
 // hub listens on a socket in a fresh directory (under TMPDIR, kept short for

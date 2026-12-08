@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/grammar"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/go/selector"
 )
 

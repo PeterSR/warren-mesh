@@ -6,6 +6,8 @@
 // The two functions fill what the caller left zero: ReadHeaderTimeout
 // becomes 10 s, and BaseContext makes every request's context a child of
 // ctx.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package httpx
 
 import (
@@ -16,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 )
 
 // DefaultReadHeaderTimeout is what a server gets that sets none.

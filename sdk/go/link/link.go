@@ -23,11 +23,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
-	"github.com/warren-mesh/warren-mesh/internal/handover"
-	"github.com/warren-mesh/warren-mesh/internal/httpx"
-	"github.com/warren-mesh/warren-mesh/internal/own"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/handover"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/httpx"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 // Route and Self as in the link API.
@@ -416,7 +416,7 @@ func (c *Client) Incoming(ctx context.Context, nc net.Conn, remote string, past 
 	own.Pipe(ctx, w.Keep(), n.Keep())
 }
 
-// handOver is the plugin's side of the exchange in internal/handover, after
+// handOver is the plugin's side of the exchange in sdk/go/lib/handover, after
 // an HTTP message that confirmed it: wait for the ask on w (which holds any
 // bytes read past the message), send nc's socket, and keep nc until Warren
 // acknowledges or the connection ends, then close it. It owns w and nc. A

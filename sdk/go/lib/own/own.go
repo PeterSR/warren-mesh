@@ -38,6 +38,8 @@
 // a single Conn has to go through Pipe.
 //
 // The package imports only the standard library.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package own
 
 import (
@@ -275,7 +277,7 @@ func (p *prefixed) Read(b []byte) (int, error) {
 	return p.Conn.Read(b)
 }
 
-// NetConn is the connection Wrap was given, for internal/handover, which
+// NetConn is the connection Wrap was given, for sdk/go/lib/handover, which
 // must see the socket itself. Do not read, close or keep it.
 func (c *Conn) NetConn() net.Conn { return c.s.raw }
 

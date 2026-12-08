@@ -115,7 +115,7 @@ commit and its parent (`fetch-depth: 2`).
 
 ## File system primitives
 
-Production code goes through `internal/fsutil` for the few things that are
+Production code goes through `sdk/go/lib/fsutil` for the few things that are
 easy to do almost right: `fsutil.ListenUnix` for a Unix socket (it is placed
 whole, so a client that sees the path can connect, and closing it never
 unlinks a newer socket), `fsutil.Lock` and `fsutil.TryLockFile` for a lock
@@ -123,12 +123,12 @@ file (one wait and cancel behaviour), and `fsutil.ReadSmall` for a small file
 (checked once it is open, so a replaced path cannot be misread). `go run
 ./scripts/testlint` refuses a raw Unix listener, `syscall.Flock`,
 `LockFileEx`, and an `os.Stat` of a path the same function then reads with
-`os.ReadFile`, outside `internal/fsutil`. The rare legitimate use carries a
+`os.ReadFile`, outside `sdk/go/lib/fsutil`. The rare legitimate use carries a
 trailing `// fsutil:ok <reason>` comment on the same line.
 
 ## Connections
 
-A network connection has one owner at a time, and `internal/own` is how
+A network connection has one owner at a time, and `sdk/go/lib/own` is how
 that is said in code. `own.Wrap` takes a `net.Conn` and gives an `*own.Conn`,
 which is a `net.Conn` too, so it passes through the signatures that only do
 I/O. `Wrap` of an `*own.Conn` panics. A function that adopts a connection
@@ -161,7 +161,7 @@ every process that shares it.
   through user space). A copy through `*own.Conn` in `io.Copy` is not: `Conn` has no `WriteTo` or
   `ReadFrom` on purpose, since a kernel splice would not see an interrupt
   (an interrupted socket reads as a clean end) or bytes put back by `Unread`.
-  `NetConn()` is the socket itself, for `internal/handover` only.
+  `NetConn()` is the socket itself, for `sdk/go/lib/handover` only.
 
 `go run ./scripts/testlint` enforces the parts that can be seen without
 types (rules `deadline`, `afterfunc`, `embed` and `wrap`: a deadline set on a

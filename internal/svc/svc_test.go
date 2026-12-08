@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 func wantErr(t *testing.T, err error, status int, code string) {

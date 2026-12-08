@@ -16,7 +16,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
-	"github.com/warren-mesh/warren-mesh/internal/semver"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/semver"
 )
 
 // File names at the root of a bundle.

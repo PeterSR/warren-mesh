@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 // Peer protocol: other nodes may run another version, so the answers carry

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 )
 
 // lateClose is a connection whose Close is slow to get going, as when the

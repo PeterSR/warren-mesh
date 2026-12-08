@@ -1,6 +1,8 @@
 // Package h2c serves and speaks HTTP/2 with prior knowledge (no TLS, no
 // Upgrade) over connections Warren already holds: a unix socket a plugin
 // registered on, or a channel to another node after its TLS handshake.
+//
+// This package is shared by Warren and the SDK and is outside the SDK's compatibility promise; it may change in any release.
 package h2c
 
 import (
@@ -10,8 +12,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/httpx"
-	"github.com/warren-mesh/warren-mesh/internal/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/httpx"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 )
 
 // MaxStreams is the concurrent stream limit on every h2c connection.

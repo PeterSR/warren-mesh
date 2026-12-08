@@ -10,9 +10,9 @@
 //	time.Sleep(50 * time.Millisecond) // testwait:ok the fake daemon must outlive the probe
 //
 // It also keeps production code on the file system primitives of
-// internal/fsutil (see prod.go): no raw Unix listener, flock or LockFileEx,
+// sdk/go/lib/fsutil (see prod.go): no raw Unix listener, flock or LockFileEx,
 // no os.Chtimes (it moves a file's change time, which every hash cache keys on),
-// and no stat followed by a read of the same path, outside internal/fsutil,
+// and no stat followed by a read of the same path, outside sdk/go/lib/fsutil,
 // unless the line carries `// fsutil:ok <reason>`.
 //
 // No Go file may hold a "/tmp" string literal (or one starting with "/tmp/"):
@@ -27,7 +27,7 @@
 // on a channel and assert in the test's own goroutine.
 //
 // Production code under internal/, sdk/go/ and cmd/warren keeps connections on
-// the one owner of internal/own (rules deadline, afterfunc and embed, see
+// the one owner of sdk/go/lib/own (rules deadline, afterfunc and embed, see
 // conn.go): no deadline set on a connection but by own.Conn.Step, no
 // context.AfterFunc that stops one, no struct that embeds one. The rare
 // legitimate use carries `// own:ok <reason>` on the line.
@@ -112,7 +112,7 @@ func main() {
 		fmt.Println(p)
 	}
 	if len(problems) > 0 {
-		fmt.Fprintf(os.Stderr, "testlint: %d problem(s). A time wait in a test: wait on the condition with internal/testwait, or add `// %s <reason>` on the line. A raw file system call in production code: use internal/fsutil, or add `// %s <reason>` on the line. A test goroutine that uses the test's t: send the result on a channel and assert in the test goroutine. A connection deadline, context.AfterFunc or embedded connection: see the Connections section of CONTRIBUTING.md, or add `// %s <reason>` on the line\n", len(problems), annotation, fsutilAnnotation, ownAnnotation)
+		fmt.Fprintf(os.Stderr, "testlint: %d problem(s). A time wait in a test: wait on the condition with internal/testwait, or add `// %s <reason>` on the line. A raw file system call in production code: use sdk/go/lib/fsutil, or add `// %s <reason>` on the line. A test goroutine that uses the test's t: send the result on a channel and assert in the test goroutine. A connection deadline, context.AfterFunc or embedded connection: see the Connections section of CONTRIBUTING.md, or add `// %s <reason>` on the line\n", len(problems), annotation, fsutilAnnotation, ownAnnotation)
 		os.Exit(1)
 	}
 }

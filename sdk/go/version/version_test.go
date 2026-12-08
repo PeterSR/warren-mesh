@@ -4,7 +4,7 @@ import (
 	"runtime/debug"
 	"testing"
 
-	"github.com/warren-mesh/warren-mesh/internal/semver"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/semver"
 )
 
 func info(settings ...debug.BuildSetting) func() (*debug.BuildInfo, bool) {

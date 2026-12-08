@@ -12,7 +12,7 @@ import (
 	"aead.dev/minisign"
 
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
-	"github.com/warren-mesh/warren-mesh/internal/semver"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/semver"
 )
 
 // releaseKeys are the minisign public keys of Warren releases compiled into

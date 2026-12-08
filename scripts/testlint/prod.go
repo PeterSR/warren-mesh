@@ -21,12 +21,12 @@ const termsafeAnnotation = "termsafe:ok"
 
 // prodSkipDirs are the directories that may make the raw calls: the
 // primitives themselves and the repository's own tooling.
-var prodSkipDirs = []string{"internal/fsutil", "scripts"}
+var prodSkipDirs = []string{"sdk/go/lib/fsutil", "scripts"}
 
 // handoverDir is the one package that may take a descriptor off a socket: a
 // descriptor that arrives by recvmsg must be counted, limited and closed in
 // one place, whatever the system does with a message that does not fit.
-const handoverDir = "internal/handover"
+const handoverDir = "sdk/go/lib/handover"
 
 // inetNetworks are the network names that never make a Unix socket. A
 // listener whose network is anything else, or is not a string literal (or a
@@ -86,7 +86,7 @@ func stringConsts(f *ast.File) map[string]string {
 // checkProdFile returns the unannotated raw file system calls of a
 // production (non-test) file at rel: a descriptor taken off a socket
 // (ReadMsgUnix, Recvmsg, ParseSocketControlMessage or ParseUnixRights)
-// outside internal/handover, which owns it, a Unix listener not made by
+// outside sdk/go/lib/handover, which owns it, a Unix listener not made by
 // fsutil.ListenUnix (a client that sees the path may be refused, a close may
 // unlink a newer socket), flock or LockFileEx not through fsutil.Lock (each
 // site grows its own wait loop; flock and fcntl locks are found through the
@@ -116,10 +116,10 @@ func checkProdFile(path, rel string) ([]finding, error) {
 	// flagHard is a finding no annotation silences: what the rule protects
 	// has one owner, and a reason written at the call site cannot change that.
 	flagHard := func(pos token.Pos, what string) {
-		r.flagIn(nil, "fsutil", r.enclosing(pos), pos, what+" (not suppressible: only internal/handover may do this)")
+		r.flagIn(nil, "fsutil", r.enclosing(pos), pos, what+" (not suppressible: only sdk/go/lib/handover may do this)")
 	}
 	flag := func(pos token.Pos, what string) {
-		r.flag("fsutil", pos, fmt.Sprintf("%s (use internal/fsutil, or annotate with // %s <reason>)", what, fsutilAnnotation))
+		r.flag("fsutil", pos, fmt.Sprintf("%s (use sdk/go/lib/fsutil, or annotate with // %s <reason>)", what, fsutilAnnotation))
 	}
 	imports := importPaths(f)
 	consts := stringConsts(f)
@@ -214,7 +214,7 @@ func checkProdFile(path, rel string) ([]finding, error) {
 					flag(n.Pos(), name+" with a network that is not a literal tcp or udp one: a raw Unix listener")
 				}
 			case !inHandover && (name == "ReadMsgUnix" || ((pkg == "syscall" || pkg == "golang.org/x/sys/unix") && (name == "Recvmsg" || name == "RecvmsgBuffers" || name == "ParseSocketControlMessage" || name == "ParseUnixRights"))):
-				flagHard(n.Pos(), name+": a descriptor is taken off a socket only by internal/handover.Receive")
+				flagHard(n.Pos(), name+": a descriptor is taken off a socket only by sdk/go/lib/handover.Receive")
 			case inCore && !(inHandover && name == "FileConn") && unixDial(n, pkg, name):
 				flag(n.Pos(), name+" of a unix socket, or of a descriptor that may be one: a plain read on macOS keeps the descriptors the peer attaches, so Warren reads every unix connection through fsutil.DialUnix or fsutil.ListenUnix")
 			case inCLI && ((pkg == "encoding/json" && name == "MarshalIndent") || (pkg == "fmt" && (name == "Print" || name == "Printf" || name == "Println"))):

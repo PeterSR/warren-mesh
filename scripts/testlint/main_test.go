@@ -130,7 +130,7 @@ func listen(p string) {
 	net.Listen("unix", p) // fsutil:ok
 }
 `)
-	write(t, root, "internal/fsutil/raw.go", "package fsutil\n\nimport \"net\"\n\nfunc f() { net.Listen(\"unix\", \"x\") }\n")
+	write(t, root, "sdk/go/lib/fsutil/raw.go", "package fsutil\n\nimport \"net\"\n\nfunc f() { net.Listen(\"unix\", \"x\") }\n")
 	write(t, root, "scripts/x/raw.go", "package x\n\nimport \"net\"\n\nfunc f() { net.Listen(\"unix\", \"x\") }\n")
 	got, err := lint(root)
 	if err != nil {
@@ -224,13 +224,13 @@ func f(x fake) {
 	}
 }
 
-// os.Chtimes is refused in production code outside internal/fsutil, unless
+// os.Chtimes is refused in production code outside sdk/go/lib/fsutil, unless
 // the line says why.
 func TestProdLintChtimes(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "c/bad.go", "package c\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{})\n}\n")
 	write(t, root, "c/ok.go", "package c\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{}) // fsutil:ok a reason\n}\n")
-	write(t, root, "internal/fsutil/ok.go", "package fsutil\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{})\n}\n")
+	write(t, root, "sdk/go/lib/fsutil/ok.go", "package fsutil\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{})\n}\n")
 	write(t, root, "c/bad_test.go", "package c\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc f(p string) {\n\tos.Chtimes(p, time.Time{}, time.Time{})\n}\n")
 	got, err := lint(root)
 	if err != nil {
@@ -241,7 +241,7 @@ func TestProdLintChtimes(t *testing.T) {
 	}
 }
 
-// A descriptor is taken off a socket only inside internal/handover: ReadMsgUnix
+// A descriptor is taken off a socket only inside sdk/go/lib/handover: ReadMsgUnix
 // and the control message parsers are refused anywhere else in production
 // code, test files aside.
 func TestProdLintDescriptorTaking(t *testing.T) {
@@ -249,7 +249,7 @@ func TestProdLintDescriptorTaking(t *testing.T) {
 	body := "package c\n\nimport (\n\t\"net\"\n\t\"syscall\"\n)\n\nfunc f(u *net.UnixConn, b []byte) {\n\tu.ReadMsgUnix(b, b)\n\tsyscall.ParseSocketControlMessage(b)\n\tsyscall.ParseUnixRights(nil)\n\tsyscall.Recvmsg(0, b, b, 0)\n}\n"
 	write(t, root, "c/bad.go", body)
 	write(t, root, "c/bad_test.go", body)
-	write(t, root, "internal/handover/ok.go", body)
+	write(t, root, "sdk/go/lib/handover/ok.go", body)
 	got, err := lint(root)
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +265,7 @@ func TestProdLintDescriptorTaking(t *testing.T) {
 }
 
 // RecvmsgBuffers takes descriptors too, and no fsutil:ok annotation lets any
-// code outside internal/handover take one.
+// code outside sdk/go/lib/handover take one.
 func TestProdLintDescriptorTakingIsNotSuppressible(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "c/bad.go", "package c\n\nimport \"golang.org/x/sys/unix\"\n\nfunc f(b []byte) {\n\tunix.RecvmsgBuffers(0, nil, nil, 0) // fsutil:ok a reason\n\tunix.Recvmsg(0, b, b, 0)            // fsutil:ok a reason\n}\n")
@@ -286,17 +286,17 @@ func TestProdLintUnixDial(t *testing.T) {
 	write(t, root, "internal/c/bad.go", body)
 	write(t, root, "sdk/go/c/bad.go", body)
 	write(t, root, "cmd/warren-x/bad.go", body)
-	write(t, root, "internal/fsutil/ok.go", body)
-	write(t, root, "internal/handover/ok.go", strings.ReplaceAll(body, "net.FileConn(nil)", "_ = 0")+"\nfunc g() { net.FileConn(nil) }\n")
+	write(t, root, "sdk/go/lib/fsutil/ok.go", body)
+	write(t, root, "sdk/go/lib/handover/ok.go", strings.ReplaceAll(body, "net.FileConn(nil)", "_ = 0")+"\nfunc g() { net.FileConn(nil) }\n")
 	write(t, root, "scripts/ok.go", body)
 	got, err := lint(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Five flagged calls in each of internal/c, sdk/go/c and cmd/warren-x, and
-	// in internal/handover the dials but not FileConn.
+	// in sdk/go/lib/handover the dials but not FileConn.
 	if len(got) != 15+4 {
-		t.Fatalf("got %v, want 5 calls in each of internal/c, sdk/go/c and cmd/warren-x, 4 in internal/handover", got)
+		t.Fatalf("got %v, want 5 calls in each of internal/c, sdk/go/c and cmd/warren-x, 4 in sdk/go/lib/handover", got)
 	}
 }
 
@@ -875,9 +875,9 @@ func TestConnectionRulesScope(t *testing.T) {
 		{"cmd/warren-link-ssh/x.go", false},
 		{"cmd/warrenfake/x.go", false},
 		{"scripts/x/x.go", false},
-		{"internal/own/x.go", false},
-		{"internal/handover/x.go", false},
-		{"internal/httpx/x.go", false},
+		{"sdk/go/lib/own/x.go", false},
+		{"sdk/go/lib/handover/x.go", false},
+		{"sdk/go/lib/httpx/x.go", false},
 		{"internal/conntest/x.go", false},
 		{"internal/peer/x_test.go", false},
 		{"internal/ownership/x.go", true}, // a prefix of the name is not the directory

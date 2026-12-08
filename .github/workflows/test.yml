@@ -37,7 +37,7 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - run: go run ./scripts/modules go test -race -short ./...
       - name: own primitives, and under every order of their racing events (owntest build)
-        run: go run ./scripts/modules go test -race -count=1 -tags owntest -- ./internal/own/
+        run: go run ./scripts/modules go test -race -count=1 -tags owntest -- ./sdk/go/lib/own/
       - name: the SDK's dial under a cancel at a named point (owntest build)
         run: go run ./scripts/modules go test -race -count=1 -tags owntest -run 'TestDialCancelAsTheAnswerArrives' -- ./sdk/go/client/
 
@@ -135,10 +135,10 @@ jobs:
         with:
           go-version: stable
           cache-dependency-path: "**/go.sum"
-      - run: go run ./scripts/modules go test -race -count=1 -- ./internal/handover ./internal/linkapi ./sdk/go/link ./sdk/go/link/tcplink ./internal/testfd ./internal/fsutil ./internal/peer ./internal/warrentest
+      - run: go run ./scripts/modules go test -race -count=1 -- ./sdk/go/lib/handover ./internal/linkapi ./sdk/go/link ./sdk/go/link/tcplink ./internal/testfd ./sdk/go/lib/fsutil ./internal/peer ./internal/warrentest
       # The own package has darwin code of its own (reset, send queue, TCP state):
       # the whole package runs here, with the order suites of the owntest build.
-      - run: go run ./scripts/modules go test -race -count=1 -tags owntest -- ./internal/own
+      - run: go run ./scripts/modules go test -race -count=1 -tags owntest -- ./sdk/go/lib/own
 
   windows:
     # The harness's parent check reads the parent's image path through the
@@ -205,9 +205,9 @@ jobs:
       - run: go run ./scripts/modules go vet ./...
       - name: go vet with the owntest build, and for darwin and windows
         run: |
-          go run ./scripts/modules go vet -tags owntest -- ./internal/own/
+          go run ./scripts/modules go vet -tags owntest -- ./sdk/go/lib/own/
           go run ./scripts/modules -goos darwin go vet ./... && go run ./scripts/modules -goos windows go vet ./...
-          go run ./scripts/modules -goos darwin go vet -tags owntest -- ./internal/own/
+          go run ./scripts/modules -goos darwin go vet -tags owntest -- ./sdk/go/lib/own/
       - name: build all six platforms
         run: go run ./scripts/xbuild
       - name: third-party notices cover every linked module
@@ -217,9 +217,9 @@ jobs:
       - name: staticcheck with the owntest build, and for darwin
         run: |
           # the tool is built for the host, and the target applies to its runs only
-          go run ./scripts/modules tool staticcheck -tags owntest -- ./internal/own/
-          go run ./scripts/modules -goos darwin tool staticcheck -- ./internal/own/
-          go run ./scripts/modules -goos darwin tool staticcheck -tags owntest -- ./internal/own/
+          go run ./scripts/modules tool staticcheck -tags owntest -- ./sdk/go/lib/own/
+          go run ./scripts/modules -goos darwin tool staticcheck -- ./sdk/go/lib/own/
+          go run ./scripts/modules -goos darwin tool staticcheck -tags owntest -- ./sdk/go/lib/own/
       - name: govulncheck
         run: go run ./scripts/modules tool govulncheck ./...
       - name: golangci-lint

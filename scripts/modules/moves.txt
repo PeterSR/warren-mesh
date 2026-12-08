@@ -1,1 +1,8 @@
 sdk sdk/go
+internal/fsutil sdk/go/lib/fsutil
+internal/handover sdk/go/lib/handover
+internal/upgrade sdk/go/lib/upgrade
+internal/h2c sdk/go/lib/h2c
+internal/semver sdk/go/lib/semver
+internal/own sdk/go/lib/own
+internal/httpx sdk/go/lib/httpx

@@ -7,7 +7,7 @@ import (
 
 	"aead.dev/minisign"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 // SignArchive signs the entire format 1 archive, including embedded files.

@@ -11,7 +11,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/burrowproof"
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/termsafe"
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 type burrowInviteRequest struct {

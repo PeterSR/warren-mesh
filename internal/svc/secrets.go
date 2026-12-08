@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/warren-mesh/warren-mesh/internal/upgrade"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 // Secrets on service.sock: a Service program reads its

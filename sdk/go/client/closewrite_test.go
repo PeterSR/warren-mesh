@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/warren-mesh/warren-mesh/internal/conntest"
-	"github.com/warren-mesh/warren-mesh/internal/own"
 	"github.com/warren-mesh/warren-mesh/internal/testwait"
 	"github.com/warren-mesh/warren-mesh/sdk/go/client"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 )
 
 // CloseWrite closes a stream that cannot half-close (its connection is not a

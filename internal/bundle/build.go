@@ -12,8 +12,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/warren-mesh/warren-mesh/internal/fsutil"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 )
 
 // File is one file to put in a bundle.
