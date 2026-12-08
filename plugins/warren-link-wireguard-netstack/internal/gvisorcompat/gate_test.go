@@ -207,7 +207,9 @@ var (
 	annotation = regexp.MustCompile(`\+check(const|offset|alignedoffset|size)\b(.*)`)
 	asmDefine  = regexp.MustCompile(`(?m)^\s*#define\s+(\w*OFFSET\w*)\s+(\d+)`)
 	// asmSym is a symbol of another package in Go assembly: pkg·name(SB).
-	asmSym = regexp.MustCompile(`([A-Za-z0-9_∕/.]+)·([A-Za-z0-9_]+)\(SB\)`)
+	// It may carry an offset, runtime·sched+120(SB): the usual way to read a
+	// field of a global.
+	asmSym = regexp.MustCompile(`([A-Za-z0-9_∕/.]+)·([A-Za-z0-9_]+)([+-][A-Za-z0-9_]+)?\(SB\)`)
 	// asmImm is a numeric immediate, such as $120 or $0x78, and asmDisp a
 	// numeric displacement off a register, such as 8(AX) (not off the frame
 	// pseudo registers, whose offsets are the assembler's own).
@@ -301,7 +303,7 @@ func (w *world) discover() (found []Check, problems []string) {
 			}
 			if len(refs) > 0 {
 				for _, n := range asmRawNumbers(string(data)) {
-					problems = append(problems, fmt.Sprintf("%s/%s: assembly that reaches another package's symbol uses a raw number (%s); write it as a #define named ...OFFSET so the gate can check it", path, name, n))
+					problems = append(problems, fmt.Sprintf("%s/%s: assembly that reaches another package's symbol uses a raw number (%s); review it, then teach the gate (an offset into a runtime type is a #define named ...OFFSET, which the gate checks against the type)", path, name, n))
 				}
 			}
 		}
@@ -376,6 +378,11 @@ func asmForeignRefs(text string) []string {
 func asmRawNumbers(text string) []string {
 	var out []string
 	for _, line := range asmCode(text) {
+		for _, m := range asmSym.FindAllStringSubmatch(line, -1) {
+			if off := m[3]; off != "" && !strings.Contains(off, "OFFSET") {
+				out = append(out, strings.TrimLeft(off, "+")+" offset of "+m[1]+"·"+m[2]+" in "+strconv.Quote(line))
+			}
+		}
 		for _, m := range asmImm.FindAllString(line, -1) {
 			if m != "$0" {
 				out = append(out, m+" in "+strconv.Quote(line))
@@ -467,11 +474,11 @@ func compare(found, expected []Check, arch, goos string) []string {
 			e, ok = have[Check{Kind: c.Kind, Pkg: c.Pkg, Name: c.Name}.Key()]
 		}
 		if !ok {
-			out = append(out, fmt.Sprintf("gVisor makes a check the list lacks (review it, then add it to expect.go): %s %s %s", c.Kind, c.Pkg, c.Name))
+			out = append(out, fmt.Sprintf("a linked module (gVisor or wireguard-go) makes a check the list lacks (review it, then add it to expect.go): %s %s %s", c.Kind, c.Pkg, c.Name))
 			continue
 		}
 		if c.Target != "" && c.Target != e.Target {
-			out = append(out, fmt.Sprintf("%s %s: gVisor targets %q, the list says %q", c.Kind, c.Name, c.Target, e.Target))
+			out = append(out, fmt.Sprintf("%s %s: the code targets %q, the list says %q", c.Kind, c.Name, c.Target, e.Target))
 		}
 	}
 	for k, c := range have {

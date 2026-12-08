@@ -178,6 +178,24 @@ TEXT ·addrOfSpinning(SB),NOSPLIT|NOFRAME,$0-8
 	if got := asmRawNumbers(src); len(got) != 0 {
 		t.Errorf("a define and a frame offset are not raw numbers: %q", got)
 	}
+	// A symbol with an offset is still a reference, and its offset is a raw
+	// number unless it is an ...OFFSET define.
+	if got := strings.Join(asmForeignRefs("\tMOVL runtime·ncpu+4(SB), BX\n"), ","); got != "runtime·ncpu" {
+		t.Errorf("a symbol with an offset: refs %q", got)
+	}
+	if got := asmRawNumbers("\tMOVL runtime·sched+NMSPINNING_OFFSET(SB), BX\n"); len(got) != 0 {
+		t.Errorf("an offset by a define: %q", got)
+	}
+	for _, bad := range []string{
+		"\tMOVL runtime·sched+120(SB), BX\n", // beside the existing code
+		"\tMOVL runtime·sched+116(SB), AX\n", // in another file
+		"\tMOVL runtime·ncpu+4(SB), BX\n",
+		"\tMOVL runtime·ncpu-4(SB), BX\n",
+	} {
+		if got := asmRawNumbers(bad); len(got) != 1 {
+			t.Errorf("%q: raw numbers %q", bad, got)
+		}
+	}
 	for _, bad := range []string{"\tADDQ $120, AX\n", "\tMOVQ 8(AX), BX\n", "\tADDQ $0x78, AX\n"} {
 		if got := asmRawNumbers(bad); len(got) != 1 {
 			t.Errorf("%q: raw numbers %q", bad, got)
