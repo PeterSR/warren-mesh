@@ -503,15 +503,20 @@ func (n *Node) setRoutes(id string, rs []linkapi.Route) {
 // Run dials routes, keeps channels to members and runs the store's periodic
 // maintenance until ctx ends.
 func (n *Node) Run(ctx context.Context) {
-	// Run is itself counted: Close ends it and waits for it.
-	n.mu.Lock()
-	if n.closed {
-		n.mu.Unlock()
+	// The loop is a counted goroutine of the node (Close ends it and waits
+	// for it); Run only blocks until it has ended. Run is not counted
+	// itself: its caller's frames are the caller's own.
+	done := make(chan struct{})
+	if !n.spawn(func() {
+		defer close(done)
+		n.run(ctx)
+	}) {
 		return
 	}
-	n.wg.Add(1)
-	n.mu.Unlock()
-	defer n.wg.Done()
+	<-done
+}
+
+func (n *Node) run(ctx context.Context) {
 	ctx, cancel := n.under(ctx)
 	defer cancel()
 	n.spawn(func() {

@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
@@ -290,13 +292,13 @@ func (d *Daemon) serveManage(key string, w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	// The watcher reads the store: the request ends only after it has.
-	watched := make(chan struct{})
+	var watcher sync.WaitGroup
 	defer func() {
 		cancel()
-		<-watched
+		watcher.Wait()
 	}()
-	go func() {
-		defer close(watched)
+	watcher.Add(1)
+	joined.Go(&watcher, func() {
 		for {
 			changed := e.State().Changed
 			if ok, err := e.Accepted(key, grant); err != nil || !ok {
@@ -310,7 +312,7 @@ func (d *Daemon) serveManage(key string, w http.ResponseWriter, r *http.Request)
 			case <-time.After(time.Second):
 			}
 		}
-	}()
+	})
 	r = r.WithContext(ctx)
 	if d.managed == nil {
 		supervisor.ServeLogs(w, r, d.cfg.StateDir)

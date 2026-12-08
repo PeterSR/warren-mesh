@@ -286,10 +286,7 @@ func (m *managed) action(d *Daemon, ctx context.Context, action string, ev super
 		if a == nil || a.Digest != ev.Digest || a.Phase != supervisor.PhaseChecked || a.Launched || seed.Warren.Launch != m.launch {
 			return errors.New("drain is outside the checked phase")
 		}
-		go func() {
-			time.Sleep(10 * time.Millisecond)
-			d.stop()
-		}()
+		d.stopSoon(10 * time.Millisecond)
 		return nil
 	case "rollback-check", "rollback-pin":
 		if seed.Attempt != nil || seed.Settled != nil || !supervisor.ValidDigest(ev.Digest) || !supervisor.ValidSnapshot(ev.Snapshot) {

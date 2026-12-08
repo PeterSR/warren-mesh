@@ -17,6 +17,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
@@ -206,16 +207,28 @@ func (n *Node) answerPeer(ctx context.Context, c *own.Conn, key string, o openRe
 		return nil
 	}
 	return func() {
-		timer := time.AfterFunc(handshakeTimeout, func() {
-			n.mu.Lock()
-			pending := s.reverse == nil
-			n.mu.Unlock()
-			if pending {
-				s.Close()
-			}
-		})
+		// The timeout is a counted goroutine, so Wait joins it. It ends
+		// with the session or when the serve below does.
+		served := make(chan struct{})
+		if n.enter() {
+			joined.Go(&n.wg, func() {
+				t := time.NewTimer(handshakeTimeout)
+				defer t.Stop()
+				select {
+				case <-t.C:
+					n.mu.Lock()
+					pending := s.reverse == nil
+					n.mu.Unlock()
+					if pending {
+						s.Close()
+					}
+				case <-served:
+				case <-s.ctx.Done():
+				}
+			})
+		}
 		s.run(func() {
-			defer timer.Stop()
+			defer close(served)
 			s.serve(s.parent)
 		})
 	}

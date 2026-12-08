@@ -27,6 +27,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 	"github.com/warren-mesh/warren-mesh/sdk/go/supervisor"
 )
 
@@ -339,13 +340,32 @@ func (d *Daemon) enter() bool {
 // tracked counts each request of h as work Close waits for. Its context
 // ends when the server closes the connection, which Close does first. The
 // inflight count drops before the request's wg.Done, which joined.Handler
-// calls once the counting handler has returned.
+// calls once the counting handler has returned. Nothing here may stand in
+// for joined.Handler: the leak check relies on the frame that holds the Done
+// being joined's (see the joined package doc).
 func (d *Daemon) tracked(h http.Handler) http.Handler {
 	return joined.Handler(&d.wg, d.enter, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.inflight.Add(1)
 		defer d.inflight.Add(-1)
 		h.ServeHTTP(w, r)
-	}))
+	}), refuseClosing)
+}
+
+// refuseClosing answers a request that arrives once its owner is closing.
+var refuseClosing = upgrade.ErrorHandler(http.StatusServiceUnavailable, "not-available", "shutting down")
+
+// stopSoon ends the daemon after wait, unless it is ending already. The
+// goroutine is counted, so Close joins it, and it does not hold Close up.
+func (d *Daemon) stopSoon(wait time.Duration) {
+	d.spawn(func() {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			d.stop()
+		case <-d.ctx.Done():
+		}
+	})
 }
 
 // Done is closed when the daemon has ended (its context, or a leave).
@@ -487,9 +507,6 @@ func (d *Daemon) wipe() error {
 	// seed's, which the restarted Warren and its supervisor still run.
 	d.resetRefs()
 	d.log.Info("left the mesh; state wiped")
-	go func() {
-		time.Sleep(200 * time.Millisecond) // let the control answer go out
-		d.stop()
-	}()
+	d.stopSoon(200 * time.Millisecond) // let the control answer go out
 	return err
 }

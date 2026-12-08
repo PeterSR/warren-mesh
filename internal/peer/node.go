@@ -18,6 +18,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/h2c"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
 
 // Link is the dialing part of the link contract.
@@ -122,7 +123,7 @@ func (n *Node) enter() bool {
 
 // counted makes each request of h count as work Wait joins.
 func (n *Node) counted(h http.Handler) http.Handler {
-	return joined.Handler(&n.wg, n.enter, h)
+	return joined.Handler(&n.wg, n.enter, h, upgrade.ErrorHandler(http.StatusServiceUnavailable, "not-available", "shutting down"))
 }
 
 // Wait refuses new session work and returns once every goroutine the node

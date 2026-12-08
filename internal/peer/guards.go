@@ -360,22 +360,19 @@ func (s *Session) servePeerManagement(w http.ResponseWriter, r *http.Request) bo
 			upgrade.WriteError(w, http.StatusNotFound, "not-found", "remote reads are not served here")
 			return true
 		}
-		manage(s.id.key, w, r.WithContext(s.ctxFor(r)))
+		ctx, stop := s.ctxFor(r)
+		defer stop()
+		manage(s.id.key, w, r.WithContext(ctx))
 	}
 	return true
 }
 
-// ctxFor ends a request when its session ends.
-func (s *Session) ctxFor(r *http.Request) context.Context {
+// ctxFor ends a request when its session ends. The caller calls stop when
+// the request is over, which releases the registration on the session.
+func (s *Session) ctxFor(r *http.Request) (ctx context.Context, stop func()) {
 	ctx, cancel := context.WithCancel(r.Context())
-	go func() {
-		select {
-		case <-s.ctx.Done():
-		case <-ctx.Done():
-		}
-		cancel()
-	}()
-	return ctx
+	unregister := context.AfterFunc(s.ctx, cancel) // own:ok cancels a context, no connection is involved
+	return ctx, func() { unregister(); cancel() }
 }
 
 // InboundKeys lists the keys with a session this node answered.

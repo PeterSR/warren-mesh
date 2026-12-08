@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
 )
 
@@ -40,7 +41,7 @@ func goroutineStacks() map[string]string {
 
 // leakedAfter is the goroutines started since before that still run in the
 // daemon, mesh, peer or httpx code. It is exact: a goroutine the daemon
-// counts ends inside internal/joined, whose frames are not scanned, so a
+// counts ends inside sdk/go/lib/joined, whose frames are not scanned, so a
 // frame of these packages on a goroutine after Close is work, not a goroutine
 // unwinding past its Done. The goroutines the test started itself are not the
 // daemon's.
@@ -68,6 +69,11 @@ func leakedAfter(before map[string]string) []string {
 // sockets and the requests in flight: when it returns, none of them is left
 // to use the closed store.
 func TestCloseJoinsEverythingTheDaemonStarted(t *testing.T) {
+	// Every counted goroutine and request lingers 300 ms after its Done, so a
+	// frame of the daemon that outlived Wait would be seen every time, not
+	// once in a few thousand runs. The check passes only if the daemon has
+	// none: what is left after the Done is joined's.
+	defer joined.SetAfterDone(300 * time.Millisecond)()
 	before := goroutineStacks()
 	root := tmp(t)
 	ctx, cancel := context.WithCancel(context.Background())

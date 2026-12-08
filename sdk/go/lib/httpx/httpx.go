@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 )
 
@@ -33,10 +34,10 @@ func prepare(ctx context.Context, srv *http.Server) {
 	}
 }
 
-// finish turns what Serve returned into the answer: a server that was
+// end turns what Serve returned into the answer: a server that was
 // closed, by ctx or by its owner, is a normal end. A listener that closed
 // itself is one only if one is expected (the one connection's).
-func finish(err error, listenerEnds bool) error {
+func end(err error, listenerEnds bool) error {
 	if errors.Is(err, http.ErrServerClosed) || listenerEnds && errors.Is(err, net.ErrClosed) {
 		return nil
 	}
@@ -48,19 +49,13 @@ func finish(err error, listenerEnds bool) error {
 // ended before Serve began.
 func Serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
 	prepare(ctx, srv)
-	closed := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		defer close(closed)
-		_ = srv.Close()
-	})
+	finish := joined.AfterFunc(ctx, func() { _ = srv.Close() })
 	err := srv.Serve(ln)
 	_ = srv.Close()
 	// The closer ctx started may still be running: return only when it has
 	// finished, so whoever waits for Serve has waited for all of it.
-	if !stop() {
-		<-closed
-	}
-	return finish(err, ctx.Err() != nil)
+	finish()
+	return end(err, ctx.Err() != nil)
 }
 
 // ServeOne serves srv on c alone and returns when c is closed (by the
@@ -76,11 +71,7 @@ func ServeOne(ctx context.Context, srv *http.Server, c *own.Conn) error {
 	l.ch <- c
 	defer func() { _ = c.Close() }() // the server may have closed it already: Close is idempotent
 	c.OnClose(func() { _ = l.Close() })
-	closed := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		defer close(closed)
-		_ = srv.Close()
-	})
+	finish := joined.AfterFunc(ctx, func() { _ = srv.Close() })
 	err := srv.Serve(l)
 	// Serve returns as soon as the listener ends, which on ctx is before
 	// srv.Close has reached the connection itself: close the server again
@@ -91,10 +82,8 @@ func ServeOne(ctx context.Context, srv *http.Server, c *own.Conn) error {
 	// c, and the hooks the caller put on c run there, which ServeOne does not
 	// wait for (a second Close of c returns at once). A caller that must know
 	// they have finished waits for them itself.
-	if !stop() {
-		<-closed
-	}
-	return finish(err, true)
+	finish()
+	return end(err, true)
 }
 
 // oneListener hands out one connection, then blocks until closed.

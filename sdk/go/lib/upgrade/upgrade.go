@@ -195,6 +195,21 @@ func WriteError(w http.ResponseWriter, status int, code, detail string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "detail": detail})
 }
 
+// ErrorHandler is the handler that answers every request with WriteError. It
+// is a named type, so the frame that writes the answer is this package's.
+func ErrorHandler(status int, code, detail string) http.Handler {
+	return errorHandler{status, code, detail}
+}
+
+type errorHandler struct {
+	status       int
+	code, detail string
+}
+
+func (e errorHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	WriteError(w, e.status, e.code, e.detail)
+}
+
 // WriteJSON writes v with status.
 func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")

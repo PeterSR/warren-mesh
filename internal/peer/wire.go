@@ -11,12 +11,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/linkapi"
 	"github.com/warren-mesh/warren-mesh/internal/member"
 	"github.com/warren-mesh/warren-mesh/internal/nodekey"
 	"github.com/warren-mesh/warren-mesh/internal/object"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
 )
@@ -206,14 +208,12 @@ func request(c *own.Conn, path string, body any, switchProtocols bool) (*http.Re
 	if path == leavePath {
 		// The listener can reject the upload after its headers, while
 		// the body writer is still blocked on the other end of the pipe.
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			_ = req.Write(c)
-		}()
+		var writer sync.WaitGroup
+		writer.Add(1)
+		joined.Go(&writer, func() { _ = req.Write(c) })
 		defer func() {
 			_ = c.SetWriteDeadline(time.Now()) // own:ok cuts only the write half while the caller still reads the answer, which a Step cannot say
-			<-done
+			writer.Wait()
 		}()
 	} else if err := req.Write(c); err != nil {
 		return nil, err
