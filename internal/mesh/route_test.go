@@ -134,6 +134,34 @@ func (n *Node) probeKey(k routeKey) string {
 	return ""
 }
 
+// stopCutTCP waits for both the link report and the remote listener to go away.
+func stopCutTCP(t *testing.T, ctx context.Context, n *cutNode) {
+	t.Helper()
+	n.stopTCP()
+	testwait.For(t, n.Name()+" tcp link down and listener closed", func() bool {
+		if _, up := n.Links()["tcp"].Up(); up {
+			return false
+		}
+		var dialer net.Dialer
+		c, err := dialer.DialContext(ctx, "tcp", n.tcp.Address())
+		if err != nil {
+			return true
+		}
+		_ = c.Close()
+		return false
+	})
+}
+
+func assertFailedRoute(t *testing.T, n *Node, k routeKey) {
+	t.Helper()
+	n.mu.Lock()
+	failedAt := n.routes[k].failedAt
+	n.mu.Unlock()
+	if failedAt.IsZero() {
+		t.Fatalf("the first stream did not record a failed dial to %v", k)
+	}
+}
+
 // openStreams opens count streams from one node to the other; every one must
 // be taken.
 func openStreams(t *testing.T, ctx context.Context, from, to *cutNode, count int) {
@@ -221,16 +249,25 @@ func TestStreamSkipsADeadAddressOnTheSessionLink(t *testing.T) {
 	testwait.For(t, "both wg routes identified", func() bool {
 		return a.probeKey(live) == b.Self() && a.probeKey(dead) == b.Self()
 	})
-	b.stopTCP()
-	a.stopTCP()
-	testwait.For(t, "the session on wg", func() bool {
-		return slices.Equal(a.peer.SessionLinks(b.Self()), []string{"wg"}) && slices.Contains(b.PeersUp(), a.Self())
-	})
-	testwait.For(t, "the dead route first", func() bool {
-		rs := a.routesTo(b.Self())
-		return len(rs) == 2 && rs[0] == dead && a.stored(dead) == "up"
-	})
-	openStreams(t, ctx, a, b, 8)
+	stopCutDials(t, a, b)
+	stopCutTCP(t, ctx, b)
+	stopCutTCP(t, ctx, a)
+	// Dial the session on the live address without restarting route probes.
+	s, err := a.peer.Connect(peer.WithVia(ctx, live.link), a.Links()[live.link], live.address, b.Self())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := a.peer.SessionLinks(b.Self()); !slices.Equal(got, []string{live.link}) {
+		t.Fatalf("session links = %v, want [%s]", got, live.link)
+	}
+	a.mu.Lock()
+	a.routes[dead].status, a.routes[live].status = "up", "up"
+	a.mu.Unlock()
+	assertRouteOrder(t, a, b, dead, live)
+	openStreams(t, ctx, a, b, 1)
+	assertFailedRoute(t, a.Node, dead)
+	openStreams(t, ctx, a, b, 7)
 }
 
 // Just after the far node stops a link, before the session has moved, the
@@ -240,21 +277,12 @@ func TestStreamFallsThroughJustAfterALinkStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	a, b := cutPair(t, ctx)
-	a.stopRun()
-	b.stopRun()
-	testwait.For(t, "no sessions", func() bool { return len(a.PeersUp()) == 0 && len(b.PeersUp()) == 0 })
-	tcp, wg := routeKey{"tcp", b.tcp.Address()}, routeKey{"wg", b.wg.Address()}
-	a.mu.Lock()
-	for _, k := range []routeKey{tcp, wg} {
-		a.routes[k].status = "up"
-	}
-	a.mu.Unlock()
-	b.stopTCP()
-	testwait.For(t, "the server's tcp link down", func() bool { _, up := b.Links()["tcp"].Up(); return !up })
-	if rs := a.routesTo(b.Self()); !slices.Equal(rs, []routeKey{tcp, wg}) {
-		t.Fatalf("routes to the server: %v, want tcp then wg", rs)
-	}
-	openStreams(t, ctx, a, b, 8)
+	tcp, wg := orderCutRoutes(t, a, b)
+	stopCutTCP(t, ctx, b)
+	assertRouteOrder(t, a, b, tcp, wg)
+	openStreams(t, ctx, a, b, 1)
+	assertFailedRoute(t, a.Node, tcp)
+	openStreams(t, ctx, a, b, 7)
 }
 
 // The routes a channel tries are those on a link that is up, an up route
@@ -373,11 +401,18 @@ func TestRoutesToOrder(t *testing.T) {
 		t.Errorf("next look at %v, want the backoff's %v kept", next, backoff)
 	}
 
-	// A link that is up again clears what was stored while it was down.
+	// A late probe can store "link down" after the link has come back.
 	up := routeKey{"up", "10.0.0.3:1"}
 	n.mu.Lock()
 	n.routes[up].status = "link down"
 	n.mu.Unlock()
+	routes := n.Routes()
+	i := slices.IndexFunc(routes, func(r Route) bool { return r.Link == up.link && r.Address == up.address })
+	if i < 0 || routes[i].Status != "" {
+		t.Errorf("routes = %v, want %v with empty status while its link is up", routes, up)
+	}
+
+	// The next route report clears the stored status too.
 	n.setRoutes("up", []linkapi.Route{{Address: "10.0.0.2:1"}, {Address: "10.0.0.3:1"}, {Address: "10.0.0.4:1"}, {Address: "10.0.0.5:1"}})
 	if got := n.stored(up); got != "" {
 		t.Errorf("stored status after the link came back = %q, want none", got)

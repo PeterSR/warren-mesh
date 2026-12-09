@@ -877,8 +877,9 @@ func (n *Node) OpenStream(ctx context.Context, key string, hdr http.Header) (*ow
 		if err == nil || dialFailed {
 			n.mu.Lock()
 			if n.routes[k] == st && st.key == key && n.links[k.link] == l {
-				st.failedAt = time.Time{}
-				if dialFailed {
+				if err == nil {
+					st.failedAt = time.Time{}
+				} else if ctx.Err() == nil {
 					st.failedAt = n.cfg.Now()
 				}
 			}
@@ -887,8 +888,8 @@ func (n *Node) OpenStream(ctx context.Context, key string, hdr http.Header) (*ow
 		if err == nil {
 			return c, nil
 		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
 		if dialFailed {
 			last = fmt.Errorf("%s:%s: %w", k.link, k.address, err)
@@ -952,10 +953,12 @@ func (n *Node) Routes() []Route {
 	}
 	n.mu.Unlock()
 	for i := range out {
-		// The route's state is from its last look, at most a second ago: a
-		// link that went down since shows so at once.
+		// Link liveness comes from the snapshot. A probe that saw the link
+		// down can race with a reconnect and store an outdated status.
 		if !up[out[i].Link] {
 			out[i].Status = "link down"
+		} else if out[i].Status == "link down" {
+			out[i].Status = ""
 		}
 		if out[i].Member != "" {
 			out[i].Member = n.NameOf(out[i].Member)

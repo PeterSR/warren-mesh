@@ -497,10 +497,10 @@ warren` (nothing answered with a channel), `not member`, `self` (the route
 leads back to this node), `lost` (a session dropped) and `link down` (its
 link is not up, for example its program is stopped). The session loop leaves
 a waiting route's address unchecked while the session lasts. A stream dials
-the address and records any dial failure for route ordering. A route of a
-link that is down stays if it was pinned or learned, keeps its backoff, and
-is dialled again once the link is back. Every 500 ms Warren dials the routes
-that are due:
+the address and records dial failures for route ordering while its caller's
+context is active. A route of a link that is down stays if it was pinned or
+learned, keeps its backoff, and is dialled again once the link is back.
+Every 500 ms Warren dials the routes that are due:
 
 - A route that leads to a member is retried after 1 second, doubling to 30
   seconds.

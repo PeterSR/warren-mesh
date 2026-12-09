@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -46,14 +47,15 @@ func assertRouteOrder(t *testing.T, a, b *cutNode, want ...routeKey) {
 	}
 }
 
-func orderCutRoutes(t *testing.T, a, b *cutNode) {
+func orderCutRoutes(t *testing.T, a, b *cutNode) (tcp, wg routeKey) {
 	t.Helper()
 	stopCutDials(t, a, b)
-	tcp, wg := routeKey{"tcp", b.tcp.Address()}, routeKey{"wg", b.wg.Address()}
+	tcp, wg = routeKey{"tcp", b.tcp.Address()}, routeKey{"wg", b.wg.Address()}
 	a.mu.Lock()
 	a.routes[tcp].status, a.routes[wg].status = "up", "up"
 	a.mu.Unlock()
 	assertRouteOrder(t, a, b, tcp, wg)
+	return tcp, wg
 }
 
 func countingHandler(n *cutNode, calls *atomic.Int32, refuse bool) {
@@ -66,6 +68,25 @@ func countingHandler(n *cutNode, calls *atomic.Int32, refuse bool) {
 		}
 		_ = peer.AcceptStream(c)
 	})
+}
+
+func TestCancelledStreamKeepsRouteOrder(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, b := cutPair(t, ctx)
+	tcp, wg := orderCutRoutes(t, a, b)
+	openStreams(t, ctx, a, b, 1)
+
+	cancelled, stop := context.WithCancel(ctx)
+	stop()
+	c, err := a.OpenStream(cancelled, b.Self(), nil)
+	if c != nil {
+		_ = c.Close()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("OpenStream error = %v, want context.Canceled", err)
+	}
+	assertRouteOrder(t, a, b, tcp, wg)
 }
 
 func TestRefusalIsNotRetriedOnAnotherRoute(t *testing.T) {

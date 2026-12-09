@@ -273,10 +273,10 @@ change after reading the object again.
 - `staleBy` lists committed objects whose deploying key the committed
   NodePolicy no longer accepts. Revoking a key never stops what it deployed:
   `warren delete --by <key>` does.
-- `routes[].status` is `up`, `no warren`, `not member`, `self`, `lost` or
-  `link down` ([Links and routes](architecture.md#links-and-routes)). `up`
-  says the member has a session with this node, not that it runs over this
-  route: one route per member carries it and the others wait.
+- `routes[].status` is `up`, `no warren`, `not member`, `self`, `lost`,
+  `link down` or an empty string. `up` records that at the last check the
+  route led to a member this node had a session with. That session may have
+  been carried by another route. See [Links and routes](architecture.md#links-and-routes).
 - `secrets` lists every Program `secrets` entry and what this node delivers
   for it: `delivered`, `kept` (an epoch received before the creator lost
   membership or acceptance; it stays until the entry or Program goes or
