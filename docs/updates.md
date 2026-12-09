@@ -217,7 +217,7 @@ could lock itself out of the node. Such a generation:
    Program filling a role it touches runs its new spec. A Program the
    generation stopped or deleted must instead have no process left, because
    its Link still carries sessions until then. A stop, or the old process
-   of an edited Link plugin (it is stopped before the new spec starts), that
+   of an edited plugin without `replace` (it is stopped before the new spec starts), that
    drains past the 60 s (a Program's `stopTimeout` may be up to 10 minutes, a
    deleted one gets 20 s) rolls back with `ready deadline passed: <program>
    still stopping` (`old spec still stopping` for an edit), and the rollback

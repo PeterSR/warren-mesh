@@ -227,12 +227,14 @@ func (d *Daemon) explainGuard(g *store.Guard) string {
 	return ""
 }
 
-// oldSpecProgram names an enabled Program the generation touched that the
-// supervisor still reports an instance of under another spec, or "".
+// oldSpecProgram names an enabled Program the generation touched whose old
+// process the supervisor is stopping under another spec, or "". A rolling
+// plugin (with replace) keeps its old instance running until the new one is
+// ready: that is not a drain.
 func (d *Daemon) oldSpecProgram(changed map[string]bool, progs map[string]program) string {
 	for _, in := range d.sup.Instances() {
 		p, ok := progs[in.ID]
-		if ok && p.Enabled && !p.External && p.Digest != "" && in.State != supervisor.StateStopped &&
+		if ok && p.Enabled && !p.External && p.Digest != "" && in.State == supervisor.StateStopping &&
 			in.Spec != p.Digest && len(touchedRoles(p, changed)) > 0 {
 			return in.ID
 		}

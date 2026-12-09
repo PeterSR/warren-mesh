@@ -274,8 +274,11 @@ func TestGuardReadyDeadlineReasonNamesWhatWasWaited(t *testing.T) {
 			must(t, enforce(target))
 			rows, err := target.db.Guards()
 			must(t, err)
-			if len(rows) != 1 || rows[0].State != store.GuardRolledBack || rows[0].Reason != "ready deadline passed: plug still stopping" || asked.Load() != 1 {
-				t.Fatalf("guards: %+v, asked %d", rows, asked.Load())
+			if len(rows) != 1 {
+				t.Fatalf("guards: %d, asked %d", len(rows), asked.Load())
+			}
+			if rows[0].State != store.GuardRolledBack || rows[0].Reason != "ready deadline passed: plug still stopping" || asked.Load() != 1 {
+				t.Fatalf("guard state %q reason %q, asked %d", rows[0].State, rows[0].Reason, asked.Load())
 			}
 		})
 	}

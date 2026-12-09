@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/object"
 	"github.com/warren-mesh/warren-mesh/internal/store"
@@ -382,4 +383,87 @@ func TestGuardDrainingProgramOfReplacedByExternal(t *testing.T) {
 	if got := n.d.drainingProgram(changed, managed); got != "" {
 		t.Fatalf("an enabled Program that is still there is waited on as draining: %q", got)
 	}
+}
+
+// A rolling plugin (with replace) keeps its old process running until the
+// new one is ready: nothing is stopping, so the guard is not ready but no
+// drain is named. The supervisor is frozen so its report is the old one.
+func TestGuardExplainNamesNoDrainForRollingPlugin(t *testing.T) {
+	n := meshOf(t, "solo")[0]
+	rolling := func(path string) Manifest {
+		return man(object.KindProgram, "acc", map[string]any{"path": path, "replace": map[string]string{"ready": "started"}})
+	}
+	apply(t, n.d, rolling(sleeperExe), man(object.KindStoreAccess, "acc", map[string]any{"program": "acc", "read": []string{"Program"}}))
+	n.wantState("acc", "running")
+
+	n.freeze(t)
+	res := apply(t, n.d, rolling("/bin/false"))
+	gen := res[0].Generation
+	n.wantApplied(t, gen)
+	if got := n.d.sup.Status()["acc"]; got.State != supervisor.StateRunning {
+		t.Fatalf("the old instance is not the one reported: %+v", got)
+	}
+	if n.pluginsReady(gen) {
+		t.Fatal("ready on the old instance")
+	}
+	if why := n.d.explainGuard(&store.Guard{Gen: gen}); why != "" {
+		t.Fatalf("a running old instance is named as a drain: %q", why)
+	}
+}
+
+// The explanation names only what the guarded generation touched: another
+// Program's drain, from an earlier generation, is not its business.
+func TestGuardExplainOnlyNamesTouchedPrograms(t *testing.T) {
+	n := meshOf(t, "solo")[0]
+	apply(t, n.d, stubbornPlugin("plug"), man(object.KindLink, "plugl", map[string]any{"program": "plug"}),
+		prog("other", sleeperExe), man(object.KindLink, "otherl", map[string]any{"program": "other"}))
+	n.wantState("plug", "running")
+	n.wantState("other", "running")
+
+	res := apply(t, n.d, stubbornPlugin("plug", "edited"))
+	edit := res[0].Generation
+	n.wantApplied(t, edit)
+	n.wantSupState(t, "plug", supervisor.StateStopping)
+	if why := n.d.explainGuard(&store.Guard{Gen: edit}); why != "plug old spec still stopping" {
+		t.Fatalf("the edit's reason is %q", why)
+	}
+	res = apply(t, n.d, man(object.KindLink, "otherl", map[string]any{"program": "other", "priority": 1}))
+	n.wantApplied(t, res[0].Generation)
+	if why := n.d.explainGuard(&store.Guard{Gen: res[0].Generation}); why != "" {
+		t.Fatalf("another generation's drain is named: %q", why)
+	}
+	n.release(t, "plug")
+}
+
+// The daemon gives the engine its explainer: a guard that misses its ready
+// deadline because a stopped plugin still drains says so on the guard record.
+func TestGuardRolledBackReasonNamesDrainingPlugin(t *testing.T) {
+	ns := meshOf(t, "laptop", "server")
+	a, b := ns[0], ns[1]
+	b.grant(t, true, adminRule(a.key()))
+	apply(t, b.d, stubbornPlugin("plug"), man(object.KindLink, "plugl", map[string]any{"program": "plug"}))
+	b.wantState("plug", "running")
+	startPluginLink(t, b, "plug", "plugl")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_, _ = a.d.SetEnabled(ctx, "server", "plug", false)
+	var reason string
+	testwait.For(t, "the guard rolled back with its reason", func() bool {
+		rows, err := b.d.node.Store().Guards()
+		if err != nil {
+			return false
+		}
+		for _, g := range rows {
+			if g.State == store.GuardRolledBack {
+				reason = g.Reason
+				return true
+			}
+		}
+		return false
+	})
+	if reason != "ready deadline passed: plug still stopping" {
+		t.Fatalf("the rollback reason is %q", reason)
+	}
+	b.release(t, "plug")
 }
