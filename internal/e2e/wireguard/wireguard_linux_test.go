@@ -157,21 +157,18 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 	}
 	done()
 
-	// 3. tcp off on every node. Every pair then has a session, on the
-	// WireGuard link, and a service stream carries bytes.
-	//
-	// The design has n2 and n3 stopped remotely from n1, under the lockout
-	// guard. That stop is not deterministic in the core as it is: the guard is
-	// ready only if the link of the stopped program still looks up when the
-	// guard is sampled after the stop applied, and a stopped plugin takes its
-	// link down (guardPluginsReady in internal/daemon/guards.go), so the stop
-	// is rolled back with "ready deadline passed" more often than not. The
-	// stops are local, unguarded, until that is fixed (step 4 is the guarded
-	// stop that the test still makes).
+	// 3. tcp off: remotely on n2 and n3 from n1 (guarded; each must commit),
+	// locally on n1. Every pair then has a session, on the WireGuard link, and
+	// a service stream carries bytes.
 	done = step("3 stop tcp everywhere")
-	for _, m := range []*member{n2, n3, n1} {
-		w.ok(m, "stop", "tcp")
+	for _, m := range []*member{n2, n3} {
+		out := w.ok(n1, "stop", "tcp", "--node", m.name)
+		t.Logf("stop tcp on %s:\n%s", m.name, strings.TrimSpace(out))
+		if !strings.Contains(out, "committed") || strings.Contains(out, "rolled") {
+			t.Fatalf("the guarded stop of tcp on %s did not commit:\n%s", m.name, out)
+		}
 	}
+	w.ok(n1, "stop", "tcp")
 	waitAll("a session on wireguard-netstack with every other node", w.members, func(m *member, s daemon.Status) bool {
 		return !s.Links["tcp"].Up && onWireGuard(s, others(m)...)
 	})
@@ -188,7 +185,8 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 	// 4. With tcp off everywhere, a guarded stop of the link on n2 cuts it
 	// off: the confirm cannot arrive and n2 rolls the stop back.
 	done = step("4 guarded stop of the link on n2")
-	guards, _ := w.guardStatus(n2)
+	guards, _, _ := w.guardStatus(n2)
+	var reason string
 	out, err := w.cli(n1, testwait.Scale(longWait), "stop", wgLink, "--node", n2.name)
 	t.Logf("stop %s on n2: %v\n%s", wgLink, err, strings.TrimSpace(out))
 	if err == nil {
@@ -198,9 +196,16 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 	// rollback, which n1 cannot see): n2's own guard status is. It ends as
 	// rolled back, in a version that is not the one n2 had before.
 	testwait.ForUpTo(t, longWait, "n2's guard to be rolled back", func() bool {
-		seq, state := w.guardStatus(n2)
-		return seq != guards && state == store.GuardRolledBack
+		seq, state, detail := w.guardStatus(n2)
+		if seq != guards && state == store.GuardRolledBack {
+			reason = detail
+			return true
+		}
+		return false
 	})
+	if !strings.Contains(reason, "not confirmed by the principal in time") {
+		t.Fatalf("n2's guard rolled back for another reason: %q", reason)
+	}
 	waitAll("n2's link and routes back", w.members, func(m *member, s daemon.Status) bool {
 		p, _ := programOf(s, wgLink)
 		return p.State == "running" && p.Enabled && onWireGuard(s, others(m)...)
@@ -462,7 +467,7 @@ func onWireGuard(s daemon.Status, names ...string) bool {
 
 // guardStatus is the version (sequence number) and state of the lockout guard
 // Status that m publishes about its latest guard, from m's own view.
-func (w *world) guardStatus(m *member) (version, state string) {
+func (w *world) guardStatus(m *member) (version, state, detail string) {
 	w.t.Helper()
 	var doc struct {
 		Objects []struct {
@@ -470,7 +475,7 @@ func (w *world) guardStatus(m *member) (version, state string) {
 			Signer string
 			Object struct {
 				Metadata struct{ Name string }
-				Body     struct{ State string }
+				Body     struct{ State, Detail string }
 			}
 		}
 	}
@@ -480,10 +485,10 @@ func (w *world) guardStatus(m *member) (version, state string) {
 	}
 	for _, o := range doc.Objects {
 		if o.Signer == m.key && o.Object.Metadata.Name == "node.lockout-guard" {
-			return fmt.Sprintf("seq %d", o.Seq), o.Object.Body.State
+			return fmt.Sprintf("seq %d", o.Seq), o.Object.Body.State, o.Object.Body.Detail
 		}
 	}
-	return "", ""
+	return "", "", ""
 }
 
 // adverts is, per signer, the version of every WireGuard advert that m's
