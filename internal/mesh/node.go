@@ -484,6 +484,16 @@ func (n *Node) setRoutes(id string, rs []linkapi.Route) {
 	for _, r := range rs {
 		n.reported[routeKey{id, r.Address}] = true
 	}
+	if rs != nil {
+		// The link is up (nil says it went down): its routes that were
+		// found with it down are not known to be anything yet, until
+		// their next look.
+		for k, st := range n.routes {
+			if k.link == id && st.status == "link down" {
+				st.status = ""
+			}
+		}
+	}
 	keep := map[routeKey]bool{}
 	for k, key := range n.pinned {
 		if k.link != id {
@@ -621,8 +631,14 @@ func (n *Node) dialPeer(ctx context.Context, k routeKey) {
 		// The link's program is stopped or has not come up: the route
 		// carries nothing and is not dialled. It stays (a pinned or learned
 		// route outlives its link's program) and is looked at again in a
-		// second, with its backoff left as it was.
-		n.wait(k, "link down")
+		// second, or when its backoff ends if that is later, so a link that
+		// goes down and up does not cut a long backoff short.
+		n.mu.Lock()
+		if st := n.routes[k]; st != nil {
+			st.inflight, st.status = false, "link down"
+			st.next = later(st.next, n.cfg.Now().Add(time.Second))
+		}
+		n.mu.Unlock()
 		return
 	}
 	view := n.engine.State().Members
@@ -723,6 +739,13 @@ func redialPlan(guardClosed bool, lived, back time.Duration) (time.Duration, boo
 // redialAfter is how long a session must have lasted to be redialled at once.
 const redialAfter = 5 * time.Second
 
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
 // wait leaves a route alone for a second without growing its backoff.
 func (n *Node) wait(k routeKey, status string) {
 	n.mu.Lock()
@@ -740,16 +763,28 @@ func (n *Node) PeerClient(key string) *http.Client { return n.peer.PeerClient(ke
 // PeersUp is the keys with a peer session up.
 func (n *Node) PeersUp() []string { return n.peer.PeersUp() }
 
-// RouteTo is the route a new channel to key takes, if any: one that led to
-// key on a link that is up. A route on a link that a session with key runs
-// over comes first, then one that is up, then any; among equals the first by
-// link and address, so the choice does not change from call to call.
+// RouteTo is the first route a new channel to key tries (routesTo), if any.
 func (n *Node) RouteTo(key string) (id, address string, ok bool) {
+	rs := n.routesTo(key)
+	if len(rs) == 0 {
+		return "", "", false
+	}
+	return rs[0].link, rs[0].address, true
+}
+
+// routesTo is the routes that led to key on a link that is up, in the order
+// a new channel tries them: a route on a link that a session with key runs
+// over first, then one that is up, then any; among equals by link and
+// address, so the order does not change from call to call.
+func (n *Node) routesTo(key string) []routeKey {
 	via := n.peer.SessionLinks(key)
 	up := n.linksUp()
+	type ranked struct {
+		k    routeKey
+		rank int
+	}
+	var rs []ranked
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	best := -1
 	for k, st := range n.routes {
 		if st.key != key || !up[k.link] {
 			continue
@@ -761,11 +796,23 @@ func (n *Node) RouteTo(key string) (id, address string, ok bool) {
 		if st.status == "up" {
 			rank++
 		}
-		if rank > best || rank == best && (k.link < id || k.link == id && k.address < address) {
-			best, id, address = rank, k.link, k.address
-		}
+		rs = append(rs, ranked{k, rank})
 	}
-	return id, address, best >= 0
+	n.mu.Unlock()
+	slices.SortFunc(rs, func(a, b ranked) int {
+		if c := b.rank - a.rank; c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.k.link, b.k.link); c != 0 {
+			return c
+		}
+		return strings.Compare(a.k.address, b.k.address)
+	})
+	out := make([]routeKey, len(rs))
+	for i, r := range rs {
+		out[i] = r.k
+	}
+	return out
 }
 
 // linksUp is the links that are up, by id.
@@ -789,31 +836,51 @@ func linkUp(l *link) bool {
 }
 
 // OpenStream opens a new channel to member key on a direct route and sends a
-// stream open with hdr; on 101 it returns the stream connection.
+// stream open with hdr; on 101 it returns the stream connection. It tries the
+// routes in the order of routesTo and goes on to the next when one fails on
+// the way (peer.RouteError: a route's status is only checked again by a
+// dial), but not once the member has answered.
 func (n *Node) OpenStream(ctx context.Context, key string, hdr http.Header) (*own.Conn, error) {
-	id, addr, ok := n.RouteTo(key)
-	if !ok {
+	rs := n.routesTo(key)
+	if len(rs) == 0 {
 		// The session may be the other side's dial: this node's own routes
 		// are then not identified yet. Do it now.
 		n.identifyRoutes(ctx)
-		id, addr, ok = n.RouteTo(key)
+		rs = n.routesTo(key)
 	}
-	l := n.link(id)
-	if !ok || l == nil {
+	if len(rs) == 0 {
 		return nil, &upgrade.Error{Status: 502, Code: "offline", Detail: "no direct route to " + n.NameOf(key)}
 	}
-	c, err := n.peer.OpenStream(ctx, l.srv, addr, key, hdr)
-	if err != nil {
-		var ue *upgrade.Error
-		if errors.As(err, &ue) {
-			return nil, ue
+	var last error
+	tried := 0
+	for _, k := range rs {
+		l := n.link(k.link)
+		if l == nil {
+			continue // removed since
+		}
+		tried++
+		c, err := n.peer.OpenStream(ctx, l.srv, k.address, key, hdr)
+		if err == nil {
+			return c, nil
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		var re *peer.RouteError
+		if errors.As(err, &re) {
+			last = fmt.Errorf("%s:%s: %w", k.link, k.address, err)
+			continue
+		}
+		var ue *upgrade.Error
+		if errors.As(err, &ue) {
+			return nil, ue
+		}
 		return nil, &upgrade.Error{Status: 502, Code: "offline", Detail: err.Error()}
 	}
-	return c, nil
+	if last == nil {
+		return nil, &upgrade.Error{Status: 502, Code: "offline", Detail: "no direct route to " + n.NameOf(key)}
+	}
+	return nil, &upgrade.Error{Status: 502, Code: "offline", Detail: fmt.Sprintf("%d routes tried, the last: %v", tried, last)}
 }
 
 // identifyRoutes learns the key behind every route that has none yet.
@@ -828,7 +895,7 @@ func (n *Node) identifyRoutes(ctx context.Context) {
 	n.mu.Unlock()
 	for _, k := range todo {
 		l := n.link(k.link)
-		if l == nil {
+		if l == nil || !linkUp(l) {
 			continue
 		}
 		key, err := n.peer.Identify(ctx, l.srv, k.address)

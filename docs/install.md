@@ -553,7 +553,9 @@ preset (tcp and WireGuard on):
    the stop back by itself and tcp returns. No ssh rescue is needed.
 3. Stop tcp on L last, locally, with `warren stop tcp`. A local stop is not
    guarded, so check L's routes first. If sessions do not come back on
-   `wireguard-netstack`, `warren start tcp` on L restores them.
+   `wireguard-netstack`, `warren start tcp` on L restores them. Afterwards
+   the tcp routes that stay (the sponsor's and the joiners') show
+   `link down`; that is expected.
 
 **Adding a node to a WireGuard-only mesh** needs tcp on the sponsor again for
 the join (`warren start tcp`), because a join needs a link with an advertised

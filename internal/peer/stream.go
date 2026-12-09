@@ -149,9 +149,19 @@ func (n *Node) answerStream(ctx context.Context, c *own.Conn, key string, o open
 	}
 }
 
+// RouteError is a stream open that failed on the way to the member, before
+// the open was sent: the link could not dial the address, the handshake
+// failed, or another key answered. Nothing reached the member's services, so
+// another route to it may be tried.
+type RouteError struct{ Err error }
+
+func (e *RouteError) Error() string { return e.Err.Error() }
+func (e *RouteError) Unwrap() error { return e.Err }
+
 // OpenStream opens a new channel to an active member on a direct route and
 // sends a stream open carrying hdr. On 101 the connection is the stream.
-// Failures the other node reported come back as *upgrade.Error.
+// Failures the other node reported come back as *upgrade.Error, and failures
+// before the open was sent as *RouteError.
 func (n *Node) OpenStream(ctx context.Context, link Link, address, expected string, hdr http.Header) (*own.Conn, error) {
 	mesh, chain, err := n.engine.Proof(n.engine.Self())
 	if err != nil {
@@ -163,7 +173,7 @@ func (n *Node) OpenStream(ctx context.Context, link Link, address, expected stri
 	}
 	c, err := dial(ctx, link, address, expected, n.key)
 	if err != nil {
-		return nil, err
+		return nil, &RouteError{Err: err}
 	}
 	defer c.CloseUnlessKept()
 	body, err := json.Marshal(openRequest{Purpose: "stream", Mesh: mesh, Chain: wrapEnvelopes(chain)})
