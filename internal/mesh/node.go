@@ -144,7 +144,7 @@ type routeState struct {
 	key      string // the key that answered on this route, "" if unknown
 	next     time.Time
 	back     time.Duration
-	status   string // "", "no warren", "not member", "up", "lost", "self"
+	status   string // "", "no warren", "not member", "up", "lost", "self", "link down"
 	inflight bool
 }
 
@@ -390,7 +390,8 @@ func (n *Node) AddLink(ctx context.Context, id, program, dir string, sections ..
 	if err != nil {
 		return "", err
 	}
-	ctx, stop := n.under(context.WithValue(ctx, linkCtx{}, [2]string{id, program}))
+	// The sessions answered on the link run over it (peer.SessionLinks).
+	ctx, stop := n.under(peer.WithVia(context.WithValue(ctx, linkCtx{}, [2]string{id, program}), id))
 	srv := linkapi.New(id, filepath.Join(dir, "dial.sock"), linkapi.Handlers{
 		Routes: func(rs []linkapi.Route) { n.setRoutes(id, rs) },
 		// The requests that call Routes and Incoming are counted: Close
@@ -616,6 +617,14 @@ func (n *Node) dialPeer(ctx context.Context, k routeKey) {
 	}
 	key := st.key
 	n.mu.Unlock()
+	if !linkUp(l) {
+		// The link's program is stopped or has not come up: the route
+		// carries nothing and is not dialled. It stays (a pinned or learned
+		// route outlives its link's program) and is looked at again in a
+		// second, with its backoff left as it was.
+		n.wait(k, "link down")
+		return
+	}
 	view := n.engine.State().Members
 	if key == "" {
 		var err error
@@ -648,7 +657,7 @@ func (n *Node) dialPeer(ctx context.Context, k routeKey) {
 		n.wait(k, "up")
 		return
 	}
-	s, err := n.peer.Connect(ctx, l.srv, k.address, key)
+	s, err := n.peer.Connect(peer.WithVia(ctx, k.link), l.srv, k.address, key)
 	if err != nil {
 		n.mu.Lock()
 		if st := n.routes[k]; st != nil && (!view.Active(key) || errors.Is(err, peer.ErrKeyMismatch)) {
@@ -731,20 +740,52 @@ func (n *Node) PeerClient(key string) *http.Client { return n.peer.PeerClient(ke
 // PeersUp is the keys with a peer session up.
 func (n *Node) PeersUp() []string { return n.peer.PeersUp() }
 
-// RouteTo is a route that led to key, if any.
+// RouteTo is the route a new channel to key takes, if any: one that led to
+// key on a link that is up. A route on a link that a session with key runs
+// over comes first, then one that is up, then any; among equals the first by
+// link and address, so the choice does not change from call to call.
 func (n *Node) RouteTo(key string) (id, address string, ok bool) {
+	via := n.peer.SessionLinks(key)
+	up := n.linksUp()
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	best := -1
 	for k, st := range n.routes {
-		if st.key != key {
+		if st.key != key || !up[k.link] {
 			continue
 		}
-		if st.status == "up" {
-			return k.link, k.address, true
+		rank := 0
+		if slices.Contains(via, k.link) {
+			rank += 2
 		}
-		id, address, ok = k.link, k.address, true
+		if st.status == "up" {
+			rank++
+		}
+		if rank > best || rank == best && (k.link < id || k.link == id && k.address < address) {
+			best, id, address = rank, k.link, k.address
+		}
 	}
-	return id, address, ok
+	return id, address, best >= 0
+}
+
+// linksUp is the links that are up, by id.
+func (n *Node) linksUp() map[string]bool {
+	n.mu.Lock()
+	links := make([]*link, 0, len(n.links))
+	for _, l := range n.links {
+		links = append(links, l)
+	}
+	n.mu.Unlock()
+	up := make(map[string]bool, len(links))
+	for _, l := range links {
+		up[l.id] = linkUp(l)
+	}
+	return up
+}
+
+func linkUp(l *link) bool {
+	_, up := l.srv.Up()
+	return up
 }
 
 // OpenStream opens a new channel to member key on a direct route and sends a
@@ -813,6 +854,7 @@ type Route struct {
 
 // Routes is every known route.
 func (n *Node) Routes() []Route {
+	up := n.linksUp()
 	n.mu.Lock()
 	out := []Route{}
 	for k, st := range n.routes {
@@ -820,6 +862,11 @@ func (n *Node) Routes() []Route {
 	}
 	n.mu.Unlock()
 	for i := range out {
+		// The route's state is from its last look, at most a second ago: a
+		// link that went down since shows so at once.
+		if !up[out[i].Link] {
+			out[i].Status = "link down"
+		}
 		if out[i].Member != "" {
 			out[i].Member = n.NameOf(out[i].Member)
 		}

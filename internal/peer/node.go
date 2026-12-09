@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -263,6 +264,7 @@ type Session struct {
 	incarnation uint64
 	parent      *own.Conn
 	nonce       string
+	via         string // the link the session runs over (WithVia), "" if not named
 	// opened is the engine's elapsed clock when the session was
 	// authenticated: a guard confirm counts only over a session opened
 	// after the guard became ready.
@@ -313,6 +315,29 @@ func (s *Session) Client() *http.Client {
 		return nil
 	}
 	return s.client
+}
+
+type viaKey struct{}
+
+// WithVia names link as the one the sessions opened or answered under ctx run
+// over, for SessionLinks.
+func WithVia(ctx context.Context, link string) context.Context {
+	return context.WithValue(ctx, viaKey{}, link)
+}
+
+// SessionLinks is the links that the sessions up with key (as PeersUp counts
+// them) run over, in either dialing direction, sorted.
+func (n *Node) SessionLinks(key string) []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []string
+	for _, inbound := range []bool{false, true} {
+		if s := n.sessions[sessionKey{key, inbound}]; s != nil && s.client != nil && s.via != "" && !slices.Contains(out, s.via) {
+			out = append(out, s.via)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // PeerClient returns an available client in either dialing direction.
@@ -412,7 +437,8 @@ func (n *Node) session(ctx context.Context, key string, inbound bool, c *own.Con
 	}
 	n.wg.Add(1) // the second goroutine; the first count keeps Wait from returning
 	ctx, cancel := context.WithCancel(ctx)
-	s := &Session{node: n, id: id, ctx: ctx, cancel: cancel, parent: c.Keep(), nonce: nonce, incarnation: inc, clientReady: make(chan struct{}),
+	via, _ := ctx.Value(viaKey{}).(string)
+	s := &Session{node: n, id: id, ctx: ctx, cancel: cancel, parent: c.Keep(), nonce: nonce, via: via, incarnation: inc, clientReady: make(chan struct{}),
 		opened: n.engine.Elapsed()}
 	n.sessions[id] = s
 	n.noteSession(key, 1)

@@ -1069,7 +1069,7 @@ components:
         member: {type: string, description: The name of the member the route led to.}
         status:
           type: string
-          enum: ["", up, no warren, not member, self, lost]
+          enum: ["", up, no warren, not member, self, lost, link down]
     Member:
       type: object
       required: [key, name, active, left]

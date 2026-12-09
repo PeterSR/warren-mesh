@@ -605,8 +605,8 @@ func onWireGuard(s daemon.Status, names ...string) bool {
 			return false
 		}
 		for _, r := range s.Routes {
-			// A route of a Link that is down keeps its last state in the
-			// list (tcp, once stopped), so only a Link that is up counts.
+			// A route of a Link that is down (tcp, once stopped) shows
+			// "link down"; only a Link that is up counts either way.
 			if r.Member == name && r.Status == "up" && r.Link != wgLink && s.Links[r.Link].Up {
 				return false
 			}

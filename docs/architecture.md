@@ -491,10 +491,13 @@ try (a name hint and an address only the link understands), and hands over
 channels that others opened to this machine (`POST /v1/link/channels`).
 Warren dials a route by asking `dial.sock` for a raw pipe.
 
-Warren keeps a state for every route: `up` (a session to a member runs over
-it), `no warren` (nothing answered with a channel), `not member`, `self` (the
-route leads back to this node) and `lost` (a session dropped). Every 500 ms
-it dials the routes that are due:
+Warren keeps a state for every route: `up` (it leads to a member this node
+has a session with, over this route or, while it waits, another one), `no
+warren` (nothing answered with a channel), `not member`, `self` (the route
+leads back to this node), `lost` (a session dropped) and `link down` (its
+link is not up, for example its program is stopped). A route of a link that
+is down stays, if it was pinned or learned, but is not dialled until the link
+is back. Every 500 ms Warren dials the routes that are due:
 
 - A route that leads to a member is retried after 1 second, doubling to 30
   seconds.
@@ -511,7 +514,9 @@ sponsored and the routes its members shared of the nodes they sponsored
 ([Join and admission](#join-and-admission)).
 
 Several links can run at once (for example `tcp` and `ts`); routes are per
-link. The WireGuard link (`wireguard-netstack`) lists a route to a member only
+link. A stream opens a channel of its own on a route to the member, on a link
+that is up: one on the link that carries the member's session first, then an
+`up` one, the first by link and address among equals. The WireGuard link (`wireguard-netstack`) lists a route to a member only
 after the first handshake with it, and Warren, which keeps one session per
 member, moves a mesh onto it when the other links of that member are stopped
 ([install.md](install.md#wireguard-link)). Warren only talks to members it
