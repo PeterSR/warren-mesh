@@ -79,6 +79,21 @@ func stubbornPlugin(name string, extra ...string) Manifest {
 		"args": append([]string{"-c", `trap '' TERM; while [ ! -e "$WARREN_PROGRAM_DIR/release" ]; do sleep 0.05; done`, "sh"}, extra...)})
 }
 
+// startStubbornPlugin applies a stubborn Program as the filler of a Link and
+// waits for it to run. The reconciler runs between the objects of one apply,
+// so a Program applied together with its Link may start first, without the
+// Link's settings, and then be stopped for the spec that has them: a stop a
+// stubborn plugin never finishes. So the Program goes in disabled with its
+// Link, and is enabled by an apply of its own, with nothing left to change.
+func startStubbornPlugin(t *testing.T, n *enode, name, link string) {
+	t.Helper()
+	off := stubbornPlugin(name)
+	off.Spec = json.RawMessage(`{"enabled":false,"path":"/bin/sh"}`)
+	apply(t, n.d, off, man(object.KindLink, link, map[string]any{"program": name}))
+	apply(t, n.d, stubbornPlugin(name))
+	n.wantState(name, "running")
+}
+
 func (n *enode) release(t *testing.T, program string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(n.rt, "programs", program, "release"), nil, 0o600); err != nil {
@@ -134,8 +149,7 @@ func TestGuardReadyIgnoresLinkOfStoppedProgram(t *testing.T) {
 // Ready waits for the process to be gone, however long the drain.
 func TestGuardReadyWaitsForStoppedProcess(t *testing.T) {
 	n := meshOf(t, "solo")[0]
-	apply(t, n.d, stubbornPlugin("plug"), man(object.KindLink, "plugl", map[string]any{"program": "plug"}))
-	n.wantState("plug", "running")
+	startStubbornPlugin(t, n, "plug", "plugl")
 	plugin := startPluginLink(t, n, "plug", "plugl")
 
 	changes, err := n.d.SetEnabled(context.Background(), "", "plug", false)
@@ -166,8 +180,7 @@ func TestGuardReadyWaitsForStoppedProcess(t *testing.T) {
 // A Program deleted by the generation is waited for the same way.
 func TestGuardReadyWaitsForDeletedProcess(t *testing.T) {
 	n := meshOf(t, "solo")[0]
-	apply(t, n.d, stubbornPlugin("plug"), man(object.KindLink, "plugl", map[string]any{"program": "plug"}))
-	n.wantState("plug", "running")
+	startStubbornPlugin(t, n, "plug", "plugl")
 	plugin := startPluginLink(t, n, "plug", "plugl")
 
 	// The Link left without its Program is reported, but the delete committed.
@@ -318,8 +331,7 @@ func TestGuardReadyNeverForProgramThatCannotStart(t *testing.T) {
 // so it drains like a stop, and a guard that waits on it says so.
 func TestGuardReadyExplainsDrainingOldSpec(t *testing.T) {
 	n := meshOf(t, "solo")[0]
-	apply(t, n.d, stubbornPlugin("plug"), man(object.KindLink, "plugl", map[string]any{"program": "plug"}))
-	n.wantState("plug", "running")
+	startStubbornPlugin(t, n, "plug", "plugl")
 	startPluginLink(t, n, "plug", "plugl")
 
 	res := apply(t, n.d, stubbornPlugin("plug", "edited"))
@@ -415,9 +427,8 @@ func TestGuardExplainNamesNoDrainForRollingPlugin(t *testing.T) {
 // Program's drain, from an earlier generation, is not its business.
 func TestGuardExplainOnlyNamesTouchedPrograms(t *testing.T) {
 	n := meshOf(t, "solo")[0]
-	apply(t, n.d, stubbornPlugin("plug"), man(object.KindLink, "plugl", map[string]any{"program": "plug"}),
-		prog("other", sleeperExe), man(object.KindLink, "otherl", map[string]any{"program": "other"}))
-	n.wantState("plug", "running")
+	startStubbornPlugin(t, n, "plug", "plugl")
+	apply(t, n.d, prog("other", sleeperExe), man(object.KindLink, "otherl", map[string]any{"program": "other"}))
 	n.wantState("other", "running")
 
 	res := apply(t, n.d, stubbornPlugin("plug", "edited"))
@@ -441,8 +452,7 @@ func TestGuardRolledBackReasonNamesDrainingPlugin(t *testing.T) {
 	ns := meshOf(t, "laptop", "server")
 	a, b := ns[0], ns[1]
 	b.grant(t, true, adminRule(a.key()))
-	apply(t, b.d, stubbornPlugin("plug"), man(object.KindLink, "plugl", map[string]any{"program": "plug"}))
-	b.wantState("plug", "running")
+	startStubbornPlugin(t, b, "plug", "plugl")
 	startPluginLink(t, b, "plug", "plugl")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
