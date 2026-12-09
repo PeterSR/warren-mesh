@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,8 +59,15 @@ func startCutNode(t *testing.T, ctx context.Context, name string) *cutNode {
 	c.tcp, c.stopTCP = plugin(tctx, "tcp"), stop
 	c.wg = plugin(ctx, "wg")
 	rctx, stopRun := context.WithCancel(ctx)
-	c.stopRun = stopRun
-	go n.Run(rctx)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		n.Run(rctx)
+	}()
+	c.stopRun = func() {
+		stopRun()
+		<-runDone
+	}
 	for _, id := range []string{"tcp", "wg"} {
 		testwait.For(t, name+" "+id+" up", func() bool { _, up := n.Links()[id].Up(); return up })
 	}
@@ -115,6 +123,15 @@ func (n *Node) stored(k routeKey) string {
 		return st.status
 	}
 	return "none"
+}
+
+func (n *Node) probeKey(k routeKey) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if st := n.routes[k]; st != nil {
+		return st.key
+	}
+	return ""
 }
 
 // openStreams opens count streams from one node to the other; every one must
@@ -201,15 +218,9 @@ func TestStreamSkipsADeadAddressOnTheSessionLink(t *testing.T) {
 	}
 	live, dead := routeKey{"wg", "localhost:" + port}, routeKey{"wg", b.tcp.Address()}
 	a.wg.Client.SetRoutes([]sdklink.Route{{Name: "server", Address: live.address}, {Name: "server", Address: dead.address}})
-	key := func(k routeKey) string {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		if st := a.routes[k]; st != nil {
-			return st.key
-		}
-		return ""
-	}
-	testwait.For(t, "both wg routes identified", func() bool { return key(live) == b.Self() && key(dead) == b.Self() })
+	testwait.For(t, "both wg routes identified", func() bool {
+		return a.probeKey(live) == b.Self() && a.probeKey(dead) == b.Self()
+	})
 	b.stopTCP()
 	a.stopTCP()
 	testwait.For(t, "the session on wg", func() bool {
@@ -260,7 +271,12 @@ func TestRoutesToOrder(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
 	runtime := filepath.Join(root, "r")
-	n, err := Open(Config{StateDir: filepath.Join(root, "s"), RuntimeDir: runtime, Log: quietLog()})
+	var elapsed atomic.Int64
+	start := time.Now()
+	n, err := Open(Config{
+		StateDir: filepath.Join(root, "s"), RuntimeDir: runtime, Log: quietLog(),
+		Now: func() time.Time { return start.Add(time.Duration(elapsed.Load())) },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +323,18 @@ func TestRoutesToOrder(t *testing.T) {
 		if got := n.routesTo(member); !slices.Equal(got, want) {
 			t.Fatalf("routesTo = %v, want %v", got, want)
 		}
+	}
+	n.mu.Lock()
+	n.routes[want[0]].failedAt = start
+	n.mu.Unlock()
+	demoted := []routeKey{want[1], want[0], want[2]}
+	elapsed.Store(int64(29 * time.Second))
+	if got := n.routesTo(member); !slices.Equal(got, demoted) {
+		t.Fatalf("routesTo after 29 seconds = %v, want %v", got, demoted)
+	}
+	elapsed.Store(int64(30 * time.Second))
+	if got := n.routesTo(member); !slices.Equal(got, want) {
+		t.Fatalf("routesTo after 30 seconds = %v, want %v", got, want)
 	}
 	if id, addr, ok := n.RouteTo(member); !ok || id != "up" || addr != "10.0.0.2:1" {
 		t.Fatalf("RouteTo = %s %s %v, want up 10.0.0.2:1", id, addr, ok)

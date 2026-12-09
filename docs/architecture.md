@@ -495,11 +495,12 @@ Warren keeps a state for every route: `up` (it led to a member this node
 has a session with, over this route or, while it waits, another one), `no
 warren` (nothing answered with a channel), `not member`, `self` (the route
 leads back to this node), `lost` (a session dropped) and `link down` (its
-link is not up, for example its program is stopped). A waiting route is not
-dialled while the session lasts, so `up` is not checked again: only a
-stream's dial is a fresh check of it. A route of a link that is down stays,
-if it was pinned or learned, but is not dialled until the link is back, and
-keeps its backoff. Every 500 ms Warren dials the routes that are due:
+link is not up, for example its program is stopped). The session loop leaves
+a waiting route's address unchecked while the session lasts. A stream dials
+the address and records any dial failure for route ordering. A route of a
+link that is down stays if it was pinned or learned, keeps its backoff, and
+is dialled again once the link is back. Every 500 ms Warren dials the routes
+that are due:
 
 - A route that leads to a member is retried after 1 second, doubling to 30
   seconds.
@@ -518,9 +519,11 @@ sponsored and the routes its members shared of the nodes they sponsored
 Several links can run at once (for example `tcp` and `ts`); routes are per
 link. A stream opens a channel of its own on a route to the member, on a link
 that is up: one on the link that carries the member's session first, then an
-`up` one, by link and address among equals. When a route fails before the
-member answers (the dial, the handshake, another key), the stream tries the
-next; an answer from the member, even a refusal, ends it. The WireGuard link
+`up` one. A failed stream dial moves the route behind its equals for 30
+seconds, or until a successful stream or session dial on that route. Link
+and address break ties. When a route fails before the open is sent (the dial,
+the handshake, another key), the stream tries the next route. Once the open
+is sent, the attempt ends on that route. The WireGuard link
 (`wireguard-netstack`) lists a route to a member only after the first
 handshake with it, and Warren, which keeps one session per
 member, moves a mesh onto it when the other links of that member are stopped

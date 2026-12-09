@@ -143,6 +143,7 @@ type routeState struct {
 	name     string
 	key      string // the key that answered on this route, "" if unknown
 	next     time.Time
+	failedAt time.Time // last failed stream dial, cleared by a successful dial or stream
 	back     time.Duration
 	status   string // "", "no warren", "not member", "up", "lost", "self", "link down"
 	inflight bool
@@ -661,7 +662,7 @@ func (n *Node) dialPeer(ctx context.Context, k routeKey) {
 		}
 		n.mu.Lock()
 		if st := n.routes[k]; st != nil {
-			st.key = key
+			st.key, st.failedAt = key, time.Time{}
 		}
 		n.mu.Unlock()
 	}
@@ -690,10 +691,13 @@ func (n *Node) dialPeer(ctx context.Context, k routeKey) {
 		return
 	}
 	n.mu.Lock()
-	if st := n.routes[k]; st != nil {
+	if current := n.routes[k]; current != nil {
 		// Failed dials may have grown the delay far past what a redial
 		// after this session may use.
-		st.status, st.back = "up", min(st.back, 30*time.Second)
+		current.status, current.back = "up", min(current.back, 30*time.Second)
+		if current == st && current.key == key {
+			current.failedAt = time.Time{}
+		}
 	}
 	n.mu.Unlock()
 	upAt := time.Now() // monotonic: the lifetime is not a wall clock step
@@ -772,10 +776,12 @@ func (n *Node) RouteTo(key string) (id, address string, ok bool) {
 	return rs[0].link, rs[0].address, true
 }
 
+const streamRouteRetryAfter = 30 * time.Second
+
 // routesTo is the routes that led to key on a link that is up, in the order
 // a new channel tries them: a route on a link that a session with key runs
-// over first, then one that is up, then any; among equals by link and
-// address, so the order does not change from call to call.
+// over first, then one that is up. Among otherwise equal routes, those with
+// a recent failed stream dial come last. Link and address break ties.
 func (n *Node) routesTo(key string) []routeKey {
 	via := n.peer.SessionLinks(key)
 	up := n.linksUp()
@@ -785,15 +791,19 @@ func (n *Node) routesTo(key string) []routeKey {
 	}
 	var rs []ranked
 	n.mu.Lock()
+	now := n.cfg.Now()
 	for k, st := range n.routes {
 		if st.key != key || !up[k.link] {
 			continue
 		}
 		rank := 0
 		if slices.Contains(via, k.link) {
-			rank += 2
+			rank += 4
 		}
 		if st.status == "up" {
+			rank += 2
+		}
+		if st.failedAt.IsZero() || !now.Before(st.failedAt.Add(streamRouteRetryAfter)) {
 			rank++
 		}
 		rs = append(rs, ranked{k, rank})
@@ -837,9 +847,8 @@ func linkUp(l *link) bool {
 
 // OpenStream opens a new channel to member key on a direct route and sends a
 // stream open with hdr; on 101 it returns the stream connection. It tries the
-// routes in the order of routesTo and goes on to the next when one fails on
-// the way (peer.RouteError: a route's status is only checked again by a
-// dial), but not once the member has answered.
+// routes in the order of routesTo and goes on to the next on a peer.RouteError,
+// which means the dial failed before the open was sent.
 func (n *Node) OpenStream(ctx context.Context, key string, hdr http.Header) (*own.Conn, error) {
 	rs := n.routesTo(key)
 	if len(rs) == 0 {
@@ -854,20 +863,34 @@ func (n *Node) OpenStream(ctx context.Context, key string, hdr http.Header) (*ow
 	var last error
 	tried := 0
 	for _, k := range rs {
-		l := n.link(k.link)
-		if l == nil {
-			continue // removed since
+		n.mu.Lock()
+		l, st := n.links[k.link], n.routes[k]
+		current := l != nil && st != nil && st.key == key
+		n.mu.Unlock()
+		if !current {
+			continue
 		}
 		tried++
 		c, err := n.peer.OpenStream(ctx, l.srv, k.address, key, hdr)
+		var re *peer.RouteError
+		dialFailed := errors.As(err, &re)
+		if err == nil || dialFailed {
+			n.mu.Lock()
+			if n.routes[k] == st && st.key == key && n.links[k.link] == l {
+				st.failedAt = time.Time{}
+				if dialFailed {
+					st.failedAt = n.cfg.Now()
+				}
+			}
+			n.mu.Unlock()
+		}
 		if err == nil {
 			return c, nil
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		var re *peer.RouteError
-		if errors.As(err, &re) {
+		if dialFailed {
 			last = fmt.Errorf("%s:%s: %w", k.link, k.address, err)
 			continue
 		}
@@ -904,7 +927,7 @@ func (n *Node) identifyRoutes(ctx context.Context) {
 		}
 		n.mu.Lock()
 		if st := n.routes[k]; st != nil && st.key == "" {
-			st.key = key
+			st.key, st.failedAt = key, time.Time{}
 		}
 		n.mu.Unlock()
 	}

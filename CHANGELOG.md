@@ -59,6 +59,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A stream to another node no longer picks a route at random among the routes to that node, which could pick one on a link that was stopped and fail at once with `502 offline` while another link carried the session (seen when moving a mesh from tcp to WireGuard). It takes a route on a link that is up, one on the link that carries the session first, and goes on to the next route when one fails before the other node answered (a dead address, a link that just stopped). The routes of a stopped link, which stay when they were pinned or learned, now show `link down` in `status` instead of `up`, and are not dialled until the link is back.
+  A route whose stream dial failed is tried after otherwise equal routes for 30 seconds, or until a successful stream or dial clears the failure.
 
 ## [0.1.1] - 2026-12-06
 
