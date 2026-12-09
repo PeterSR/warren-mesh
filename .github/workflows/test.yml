@@ -205,7 +205,11 @@ jobs:
       - name: the module's tests
         run: go run ./scripts/modules go test -race -count=1 -- ./plugins/warren-link-wireguard-netstack/...
       - name: end to end, three real nodes on the WireGuard link
-        run: go run ./scripts/modules go test -count=1 -timeout 30m -- ./internal/e2e/wireguard/
+        run: |
+          set -o pipefail
+          go run ./scripts/modules go test -v -count=1 -timeout 30m -run '^TestWireGuardLinkEndToEnd$' -- ./internal/e2e/wireguard/ | tee "$RUNNER_TEMP/wg-e2e.log"
+          # A renamed or removed test would otherwise pass with nothing run.
+          grep -q -- '^--- PASS: TestWireGuardLinkEndToEnd ' "$RUNNER_TEMP/wg-e2e.log"
 
   lint:
     runs-on: ubuntu-latest

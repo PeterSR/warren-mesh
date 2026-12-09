@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -162,7 +163,9 @@ func (w *world) freePort(network string) int {
 			port = l.LocalAddr().(*net.UDPAddr).Port
 			l.Close()
 		}
-		if !w.ports[port] {
+		// 7779 and 7782 are the ports of the live mesh on a development
+		// machine: never taken, not even when the kernel hands them out.
+		if !w.ports[port] && !liveMeshPort(port) {
 			w.ports[port] = true
 			return port
 		}
@@ -179,7 +182,6 @@ func (w *world) newMember(name string) *member {
 	w.t.Helper()
 	home := filepath.Join(w.root, name)
 	m := &member{name: name, home: home, state: filepath.Join(home, "s"), runtime: filepath.Join(w.root, name+"r"), // short: the socket paths under it must stay under 107 bytes
-
 		lib: filepath.Join(home, "l"), presets: filepath.Join(home, "p")}
 	for _, d := range []string{m.home, m.state, m.runtime, m.presets} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -188,7 +190,7 @@ func (w *world) newMember(name string) *member {
 	}
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "XDG_") || strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "WARREN_") || strings.HasPrefix(kv, "PATH=") {
+		if strings.HasPrefix(kv, "XDG_") || strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "WARREN_") || strings.HasPrefix(kv, "PATH=") || strings.HasPrefix(kv, "DBUS_SESSION_BUS_ADDRESS=") {
 			continue
 		}
 		env = append(env, kv)
@@ -238,6 +240,30 @@ func (w *world) writePreset(m *member) {
 	if doc == string(raw) {
 		w.t.Fatal("did not set the preset's tcp port")
 	}
+	// What was written must read back as the tcp Program with exactly this
+	// argument list: a replacement that landed elsewhere would leave the
+	// plugin on its default address, which is the live mesh's port.
+	back, err := bundle.ParseManifest(map[string][]byte{bundle.ManifestName: []byte(doc)})
+	if err != nil {
+		w.t.Fatalf("the preset with the tcp port does not parse: %v", err)
+	}
+	var tcpPrograms int
+	for _, o := range back.Objects {
+		if o.Kind != "Program" || o.Metadata.Name != "tcp" {
+			continue
+		}
+		tcpPrograms++
+		var spec struct{ Args []string }
+		if err := json.Unmarshal(o.Spec, &spec); err != nil {
+			w.t.Fatal(err)
+		}
+		if want := []string{"--listen", fmt.Sprintf("127.0.0.1:%d", m.tcpPort)}; !slices.Equal(spec.Args, want) {
+			w.t.Fatalf("the tcp Program of the preset has the arguments %q, want %q", spec.Args, want)
+		}
+	}
+	if tcpPrograms != 1 {
+		w.t.Fatalf("the preset has %d tcp Programs, want 1", tcpPrograms)
+	}
 	path := filepath.Join(m.presets, preset.Filename("linux-exec", w.arch))
 	write(w.t, path, doc)
 	sig, err := bundle.Sign(w.priv, []byte(doc), "throwaway test key")
@@ -274,7 +300,7 @@ func (w *world) cli(m *member, limit time.Duration, args ...string) (string, err
 
 func (w *world) ok(m *member, args ...string) string {
 	w.t.Helper()
-	out, err := w.cli(m, testwait.Scale(3*time.Minute), args...)
+	out, err := w.cli(m, w.cliLimit(3*time.Minute), args...)
 	if err != nil {
 		w.t.Fatalf("%s: warren %v: %v\n%s", m.name, args, err, out)
 	}
@@ -397,7 +423,7 @@ func (w *world) stopSupervisor(m *member) {
 		if seed, err := supervisor.ReadSeed(supervisor.SeedPath(state)); err == nil {
 			c := supervisor.NewClient(filepath.Join(seed.RuntimeDir, "lifecycle.sock"))
 			c.Token = seed.Token
-			stop, done := context.WithTimeout(context.Background(), 4*time.Second)
+			stop, done := context.WithTimeout(context.Background(), testwait.Scale(4*time.Second))
 			_ = c.Do(stop, http.MethodPost, "stop", nil, nil)
 			done()
 			c.Close()
@@ -450,7 +476,7 @@ func (w *world) install(m *member, extra ...string) (string, error) {
 	w.startSupervisor(m)
 	args := append([]string{"node", "install", "--preset", "linux-exec", "--artifacts", w.bins, "--trust-key", w.trust,
 		"--node", m.name, "--link-config", w.linkConfig(m)}, extra...)
-	return w.cli(m, testwait.Scale(3*time.Minute), args...)
+	return w.cli(m, w.cliLimit(3*time.Minute), args...)
 }
 
 func pidOf(s daemon.Status, program string) int {
@@ -458,4 +484,111 @@ func pidOf(s daemon.Status, program string) int {
 		return p.PID
 	}
 	return 0
+}
+
+// The ports of a live mesh on a development machine. Nothing of this test
+// binds or reaches them.
+func liveMeshPort(port int) bool { return port == 7779 || port == 7782 }
+
+// reserve is what a run keeps for itself before the go test timeout: enough
+// for the cleanups that dump the logs and stop the supervisors, so a failure
+// goes through t.Fatalf with its logs instead of a timeout panic (which
+// deletes them).
+const reserve = 90 * time.Second
+
+// limit is d, unscaled like the argument of testwait.ForUpTo, cut to what the
+// go test timeout leaves after the reserve. With no budget left it fails the
+// test at once, so the logs are dumped before the deadline.
+func (w *world) limit(d time.Duration) time.Duration {
+	t := w.t
+	t.Helper()
+	deadline, ok := t.Deadline()
+	if !ok {
+		return d
+	}
+	factor := float64(testwait.Scale(time.Hour)) / float64(time.Hour)
+	left := time.Duration(float64(time.Until(deadline)-testwait.Scale(reserve)) / factor)
+	if left <= 0 {
+		t.Fatalf("no time left of the go test timeout (the last %s are kept for the logs)", testwait.Scale(reserve))
+	}
+	return min(d, left)
+}
+
+// cliLimit is limit as a scaled duration, for a command.
+func (w *world) cliLimit(d time.Duration) time.Duration {
+	w.t.Helper()
+	return testwait.Scale(w.limit(d))
+}
+
+// wait is testwait.ForUpTo with the longWait budget, cut by limit.
+func (w *world) wait(what string, cond func() bool) {
+	w.t.Helper()
+	testwait.ForUpTo(w.t, w.limit(longWait), what, cond)
+}
+
+// kill sends SIGKILL to a process this test recorded, after checking that its
+// executable is still one of this test's: a PID that was reused by a process
+// of the machine is not touched.
+func (w *world) kill(pid int) error {
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return fmt.Errorf("pid %d: %v", pid, err)
+	}
+	exe = strings.TrimSuffix(exe, " (deleted)")
+	for _, dir := range []string{w.root, w.bins, sharedDir} {
+		if strings.HasPrefix(exe, dir+"/") {
+			return syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+	return fmt.Errorf("pid %d runs %s, which is not one of this test's executables", pid, exe)
+}
+
+// objects is the node's Objects of a kind, from every node (node "*"), as the
+// control API lists them.
+func (m *member) objects(kind string) ([]byte, error) {
+	return m.control(http.MethodGet, "objects?kind="+kind+"&node=*")
+}
+
+// listenPorts is every port that the process holds a listening TCP socket or
+// a bound UDP socket on, from /proc: the socket inodes of the process's
+// descriptors against the system's socket tables.
+func listenPorts(pid int) (tcp, udp []int, err error) {
+	fds, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
+	if err != nil {
+		return nil, nil, err
+	}
+	own := map[string]bool{}
+	for _, fd := range fds {
+		target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, fd.Name()))
+		if err == nil {
+			if inode, ok := strings.CutPrefix(target, "socket:["); ok {
+				own[strings.TrimSuffix(inode, "]")] = true
+			}
+		}
+	}
+	table := func(file, state string) []int {
+		raw, err := os.ReadFile("/proc/net/" + file)
+		if err != nil {
+			return nil
+		}
+		var ports []int
+		for _, line := range strings.Split(string(raw), "\n")[1:] {
+			f := strings.Fields(line)
+			if len(f) < 10 || f[3] != state || !own[f[9]] {
+				continue
+			}
+			_, hex, ok := strings.Cut(f[1], ":")
+			if !ok {
+				continue
+			}
+			var port int
+			if _, err := fmt.Sscanf(hex, "%X", &port); err == nil {
+				ports = append(ports, port)
+			}
+		}
+		return ports
+	}
+	tcp = append(table("tcp", "0A"), table("tcp6", "0A")...)
+	udp = append(table("udp", "07"), table("udp6", "07")...)
+	return tcp, udp, nil
 }

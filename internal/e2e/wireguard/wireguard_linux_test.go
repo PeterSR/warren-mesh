@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/warren-mesh/warren-mesh/internal/bundle"
 	"github.com/warren-mesh/warren-mesh/internal/daemon"
+	"github.com/warren-mesh/warren-mesh/internal/mesh"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testproc"
 	"github.com/warren-mesh/warren-mesh/sdk/go/testkit/testwait"
@@ -96,16 +98,18 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 			var last daemon.Status
 			var lastErr error
 			func() {
+				met := false
 				defer func() {
-					if t.Failed() {
+					if !met {
 						raw, _ := json.MarshalIndent(map[string]any{"state": last.State, "peers": last.Peers, "routes": last.Routes, "links": last.Links, "programs": last.Programs}, "", " ")
 						t.Logf("%s: the last status while waiting for %s (error %v):\n%s", m.name, what, lastErr, raw)
 					}
 				}()
-				testwait.ForUpTo(t, longWait, fmt.Sprintf("%s: %s", m.name, what), func() bool {
+				w.wait(fmt.Sprintf("%s: %s", m.name, what), func() bool {
 					last, lastErr = m.status()
 					return lastErr == nil && ok(m, last)
 				})
+				met = true
 			}()
 		}
 	}
@@ -118,15 +122,47 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 	})
 	// Every node holds the same three adverts, one version of each.
 	var adverts map[string]string
-	testwait.ForUpTo(t, longWait, "every node to hold the three adverts, the same", func() bool {
-		adverts = w.adverts(n1)
+	w.wait("every node to hold the three adverts, the same", func() bool {
+		var err error
+		if adverts, err = w.adverts(n1); err != nil {
+			return false
+		}
 		for _, m := range w.members {
-			if got := w.adverts(m); len(got) != 3 || !maps.Equal(got, adverts) {
+			if got, err := w.adverts(m); err != nil || len(got) != 3 || !maps.Equal(got, adverts) {
 				return false
 			}
 		}
 		return true
 	})
+	// Each node's plugins listen on the ports it was given, and on nothing
+	// of a live mesh.
+	for _, m := range w.members {
+		w.checkListeners(m)
+	}
+	// The tcp routes name the other nodes' own addresses, and the WireGuard
+	// route to n3 has an address of its own: it is what step 5 must see gone.
+	for _, m := range w.members {
+		s, err := m.status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.checkTCPRoutes(m, s)
+	}
+	n3Routes := map[string]string{} // observer -> the address of its WireGuard route to n3
+	for _, m := range []*member{n1, n2} {
+		s, err := m.status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range s.Routes {
+			if r.Link == wgLink && r.Member == n3.name && r.Status == "up" {
+				n3Routes[m.name] = r.Address
+			}
+		}
+		if n3Routes[m.name] == "" {
+			t.Fatalf("%s has no up %s route to n3: %+v", m.name, wgLink, s.Routes)
+		}
+	}
 	done()
 
 	// 2. A plugin restarted: its routes come back, and no new advert version
@@ -136,7 +172,7 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 	if !ok {
 		t.Fatal("no running plugin on n2")
 	}
-	if err := syscall.Kill(before, syscall.SIGKILL); err != nil { // the PID this test recorded
+	if err := w.kill(before); err != nil { // the PID this test recorded
 		t.Fatal(err)
 	}
 	after, _ := w.waitProgram(n2, wgLink, before)
@@ -146,12 +182,16 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 	})
 	// The new run has planned its peers (routes of its own are there only
 	// after that) and so has had its one chance to publish.
-	testwait.ForUpTo(t, longWait, "n2's plugin to report its routes", func() bool {
+	w.wait("n2's plugin to report its routes", func() bool {
 		s, err := n2.status()
-		return err == nil && len(routesOn(s, wgLink)) == 2
+		return err == nil && len(routesOn(s, wgLink)) == 2 && routesUp(s, others(n2)...)
 	})
 	for _, m := range w.members {
-		if got := w.adverts(m); !maps.Equal(got, adverts) {
+		got, err := w.adverts(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(got, adverts) {
 			t.Fatalf("%s: a new advert version appeared after the restart: %v, was %v", m.name, got, adverts)
 		}
 	}
@@ -185,9 +225,9 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 	// 4. With tcp off everywhere, a guarded stop of the link on n2 cuts it
 	// off: the confirm cannot arrive and n2 rolls the stop back.
 	done = step("4 guarded stop of the link on n2")
-	guards, _, _ := w.guardStatus(n2)
+	guards, _, _, _ := w.guardStatus(n2)
 	var reason string
-	out, err := w.cli(n1, testwait.Scale(longWait), "stop", wgLink, "--node", n2.name)
+	out, err := w.cli(n1, w.cliLimit(longWait), "stop", wgLink, "--node", n2.name)
 	t.Logf("stop %s on n2: %v\n%s", wgLink, err, strings.TrimSpace(out))
 	if err == nil {
 		t.Fatalf("the guarded stop of the only link was confirmed:\n%s", out)
@@ -195,9 +235,9 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 	// How far the command got is not the contract (it may end before the
 	// rollback, which n1 cannot see): n2's own guard status is. It ends as
 	// rolled back, in a version that is not the one n2 had before.
-	testwait.ForUpTo(t, longWait, "n2's guard to be rolled back", func() bool {
-		seq, state, detail := w.guardStatus(n2)
-		if seq != guards && state == store.GuardRolledBack {
+	w.wait("n2's guard to be rolled back", func() bool {
+		seq, state, detail, err := w.guardStatus(n2)
+		if err == nil && seq != guards && state == store.GuardRolledBack {
 			reason = detail
 			return true
 		}
@@ -224,7 +264,7 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 		t.Fatal("no running plugin on n3")
 	}
 	// The attempt ends after 30 s with 409: no route is up to take the Leave.
-	out, err = w.cli(n3, testwait.Scale(longWait), "mesh", "leave")
+	out, err = w.cli(n3, w.cliLimit(longWait), "mesh", "leave")
 	if err == nil || !strings.Contains(out, "no peer acknowledged the departure") {
 		t.Fatalf("the first leave: %v\n%s", err, out)
 	}
@@ -235,7 +275,7 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 	// A stop of a node that is leaving is refused, and a restart of Warren
 	// would leave the plugin running: the plugin is killed by the PID this
 	// test recorded, and the supervisor starts it again.
-	if err := syscall.Kill(old, syscall.SIGKILL); err != nil {
+	if err := w.kill(old); err != nil {
 		t.Fatal(err)
 	}
 	fresh, _ := w.waitProgram(n3, wgLink, old)
@@ -243,35 +283,49 @@ func TestWireGuardLinkEndToEnd(t *testing.T) {
 	// The restarted plugin comes up with its peers: its run reports a plan of
 	// two peers (it has no handshake yet, neither answers). The report is
 	// rate limited to one a minute.
-	testwait.ForUpTo(t, longWait, "n3's restarted plugin to report its two peers", func() bool {
-		return w.latestRunLogged(n3, regexp.MustCompile(`handshake with \d+ of 2 peers`))
+	w.wait("n3's restarted plugin to report its two peers", func() bool {
+		return w.latestRunLogged(n3, regexp.MustCompile(`handshake with 0 of 2 peers`))
 	})
 	w.ok(n1, "start", wgLink)
 	w.ok(n2, "start", wgLink)
 	// Both handshakes are done once the new run reports 2 of 2 (the plugin
 	// reports a change at most once a minute).
-	testwait.ForUpTo(t, longWait, "n3's plugin to report handshakes with both", func() bool {
+	w.wait("n3's plugin to report handshakes with both", func() bool {
 		return w.latestRunLogged(n3, regexp.MustCompile(`handshake with 2 of 2 peers`))
 	})
-	out, err = w.cli(n3, testwait.Scale(longWait), "mesh", "leave")
+	out, err = w.cli(n3, w.cliLimit(longWait), "mesh", "leave")
 	if err != nil {
 		t.Fatalf("the second leave: %v\n%s", err, out)
 	}
 	t.Logf("the second leave:\n%s", strings.TrimSpace(out))
-	testwait.ForUpTo(t, longWait, "n3 to have left", func() bool {
+	w.wait("n3 to have left", func() bool {
 		s, err := n3.status()
-		return err == nil && (s.State == "no-mesh" || s.State == "left")
+		return err == nil && s.State == "no-mesh"
 	})
 	// The others drop n3's routes at once. (Their WireGuard peers for n3 go
 	// after leftGrace, 10 minutes in the real plugin; that is a unit test of
-	// the device manager.)
+	// the device manager.) A key that is not active has no name in the
+	// status, so n3 is found by its key, and its route by the address it had
+	// in step 1. What is left on the link is exactly the one route to the
+	// node that stays; the tcp routes keep their last state and are not
+	// looked at.
 	waitAll("n3 left and its routes gone", []*member{n1, n2}, func(m *member, s daemon.Status) bool {
+		left := false
 		for _, p := range s.Peers {
-			if p.Name == n3.name && !p.Left {
+			if p.Key == n3.key {
+				left = p.Left
+			}
+		}
+		if !left {
+			return false
+		}
+		for _, r := range s.Routes {
+			if r.Link == wgLink && r.Address == n3Routes[m.name] {
 				return false
 			}
 		}
-		return len(routesTo(s, n3.name)) == 0
+		rest := wgRoutes(s)
+		return len(rest) == 1 && rest[0].Member == w.otherOf(m, n3)
 	})
 	done()
 
@@ -338,31 +392,127 @@ func (w *world) setup() error {
 // settle waits for the node to be active in the mesh with tcp and the
 // WireGuard link up, which only a node that holds its ports is.
 func (w *world) settle(m *member, what string) error {
-	cctx, cancel := context.WithTimeout(w.ctx, testwait.Scale(longWait))
+	cctx, cancel := context.WithTimeout(w.ctx, w.cliLimit(longWait))
 	defer cancel()
-	err := testwait.Until(cctx, func() bool {
+	// testwait.Until stops at its own default timeout; this wait is the
+	// longer one, so it asks again until the context ends.
+	cond := func() bool {
 		s, err := m.status()
 		return err == nil && s.State == "active" && s.Links["tcp"].Up && s.Links[wgLink].Up
-	})
+	}
+	err := testwait.Until(cctx, cond)
+	for errors.Is(err, testwait.ErrTimeout) {
+		err = testwait.Until(cctx, cond)
+	}
 	if err != nil {
 		return w.classify(fmt.Errorf("waiting for %s: %v", what, err))
 	}
 	return nil
 }
 
-// classify turns a failure into errPortTaken when a program's log says that
-// its port is in use.
+// classify turns a failure into errPortTaken only when a program's own log
+// says that one of the ports this test gave to that node is taken (portTaken)
+// and the program's Link is not up on the node now. A busy port that the
+// plugin recovered from by itself does not hide a later failure. The line that
+// decided is in the error, so each retry shows why.
 func (w *world) classify(err error) error {
 	for _, m := range w.members {
-		files, _ := filepath.Glob(filepath.Join(m.state, meshName, "logs", "*", "*.log"))
-		for _, f := range files {
-			raw, _ := os.ReadFile(f)
-			if bytes.Contains(raw, []byte("address already in use")) {
-				return fmt.Errorf("%w: %s (%v)", errPortTaken, filepath.Base(filepath.Dir(f)), err)
+		up := map[string]bool{}
+		if s, serr := m.status(); serr == nil {
+			for name, l := range s.Links {
+				up[name] = l.Up
+			}
+		}
+		for _, p := range []struct {
+			program string
+			port    int
+		}{{"tcp", m.tcpPort}, {wgLink, m.wgPort}} {
+			if up[p.program] {
+				continue
+			}
+			files, _ := filepath.Glob(filepath.Join(m.state, meshName, "logs", p.program, "*.log"))
+			for _, f := range files {
+				raw, _ := os.ReadFile(f)
+				for _, line := range strings.Split(string(raw), "\n") {
+					if portTaken(line, p.port) {
+						return fmt.Errorf("%w: %s on %s: %q (%v)", errPortTaken, p.program, m.name, strings.TrimSpace(line), err)
+					}
+				}
 			}
 		}
 	}
 	return err
+}
+
+// portTaken reports whether a program's log line says that the given port is
+// taken: a refusal to bind ("address already in use", wireguard-go's and the
+// operating system's wording) or the WireGuard plugin's own messages about a
+// busy UDP port, and the line names exactly this port.
+func portTaken(line string, port int) bool {
+	busy := strings.Contains(line, "address already in use") || strings.Contains(line, "Only one usage of each socket address") ||
+		strings.Contains(line, "UDP port busy") || strings.Contains(line, "cannot listen on UDP")
+	if !busy {
+		return false
+	}
+	return regexp.MustCompile(`(^|[^0-9])` + strconv.Itoa(port) + `([^0-9]|$)`).MatchString(line)
+}
+
+// checkListeners checks what the node's programs listen on: the tcp plugin on
+// its own port (the TCP side), the WireGuard plugin on its own UDP port, and
+// no program of the node on a port of a live mesh.
+func (w *world) checkListeners(m *member) {
+	t := w.t
+	t.Helper()
+	s, err := m.status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range s.Programs {
+		if p.State != "running" || p.PID == 0 {
+			continue
+		}
+		tcp, udp, err := listenPorts(p.PID)
+		if err != nil {
+			t.Fatalf("%s: the sockets of %s (pid %d): %v", m.name, p.Name, p.PID, err)
+		}
+		for _, port := range append(slices.Clone(tcp), udp...) {
+			if liveMeshPort(port) {
+				t.Fatalf("%s: %s listens on %d, a port of a live mesh", m.name, p.Name, port)
+			}
+		}
+		switch p.Name {
+		case "tcp":
+			if !slices.Contains(tcp, m.tcpPort) {
+				t.Fatalf("%s: tcp does not listen on its port %d (listening on %v)", m.name, m.tcpPort, tcp)
+			}
+		case wgLink:
+			if !slices.Contains(udp, m.wgPort) {
+				t.Fatalf("%s: %s is not bound to UDP %d (bound to %v)", m.name, wgLink, m.wgPort, udp)
+			}
+		}
+	}
+}
+
+// checkTCPRoutes checks that every tcp route of m leads to the loopback
+// address the other node was given.
+func (w *world) checkTCPRoutes(m *member, s daemon.Status) {
+	t := w.t
+	t.Helper()
+	n := 0
+	for _, r := range s.Routes {
+		if r.Link != "tcp" {
+			continue
+		}
+		n++
+		for _, o := range w.members {
+			if o.name == r.Member && r.Address != fmt.Sprintf("127.0.0.1:%d", o.tcpPort) {
+				t.Fatalf("%s: its tcp route to %s is %q, want 127.0.0.1:%d", m.name, o.name, r.Address, o.tcpPort)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatalf("%s has no tcp route: %+v", m.name, s.Routes)
+	}
 }
 
 // teardown stops a world that is given up: its supervisors, and what runs
@@ -380,7 +530,7 @@ func (w *world) waitProgram(m *member, program string, notPID int) (int, bool) {
 	t := w.t
 	t.Helper()
 	var pid int
-	testwait.ForUpTo(t, longWait, fmt.Sprintf("%s: %s running (not pid %d)", m.name, program, notPID), func() bool {
+	w.wait(fmt.Sprintf("%s: %s running (not pid %d)", m.name, program, notPID), func() bool {
 		s, err := m.status()
 		if err != nil {
 			return false
@@ -402,12 +552,12 @@ func routesOn(s daemon.Status, link string) []string {
 	return out
 }
 
-// routesTo is every route that leads to the named member, whatever its state.
-func routesTo(s daemon.Status, name string) []string {
-	var out []string
+// wgRoutes is the node's routes on the WireGuard Link.
+func wgRoutes(s daemon.Status) []mesh.Route {
+	var out []mesh.Route
 	for _, r := range s.Routes {
-		if r.Member == name {
-			out = append(out, r.Link+":"+r.Status)
+		if r.Link == wgLink {
+			out = append(out, r)
 		}
 	}
 	return out
@@ -465,82 +615,77 @@ func onWireGuard(s daemon.Status, names ...string) bool {
 	return true
 }
 
+// statusObjects reads the Status objects every signer has, from m's own view.
+func (w *world) statusObjects(m *member) (objects []statusObject, err error) {
+	raw, err := m.objects("Status")
+	if err != nil {
+		return nil, err
+	}
+	var doc struct{ Objects []statusObject }
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("%s: objects: %v", m.name, err)
+	}
+	return doc.Objects, nil
+}
+
+type statusObject struct {
+	Digest string
+	Seq    uint64
+	Signer string
+	Object struct {
+		Metadata struct{ Name string }
+		Body     struct{ State, Detail string }
+	}
+}
+
 // guardStatus is the version (sequence number) and state of the lockout guard
 // Status that m publishes about its latest guard, from m's own view.
-func (w *world) guardStatus(m *member) (version, state, detail string) {
-	w.t.Helper()
-	var doc struct {
-		Objects []struct {
-			Seq    uint64
-			Signer string
-			Object struct {
-				Metadata struct{ Name string }
-				Body     struct{ State, Detail string }
-			}
-		}
+func (w *world) guardStatus(m *member) (version, state, detail string, err error) {
+	objs, err := w.statusObjects(m)
+	if err != nil {
+		return "", "", "", err
 	}
-	raw := w.ok(m, "get", "Status", "--node", "*", "-o", "json")
-	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
-		w.t.Fatalf("%s: get Status: %v\n%s", m.name, err, raw)
-	}
-	for _, o := range doc.Objects {
+	for _, o := range objs {
 		if o.Signer == m.key && o.Object.Metadata.Name == "node.lockout-guard" {
-			return fmt.Sprintf("seq %d", o.Seq), o.Object.Body.State, o.Object.Body.Detail
+			return fmt.Sprintf("seq %d", o.Seq), o.Object.Body.State, o.Object.Body.Detail, nil
 		}
 	}
-	return "", "", ""
+	return "", "", "", nil
 }
 
 // adverts is, per signer, the version of every WireGuard advert that m's
 // store view holds: its sequence number and digest.
-func (w *world) adverts(m *member) map[string]string {
-	w.t.Helper()
-	var doc struct {
-		Objects []struct {
-			Digest string
-			Seq    uint64
-			Signer string
-			Object struct{ Metadata struct{ Name string } }
-		}
-	}
-	raw := w.ok(m, "get", "Status", "--node", "*", "-o", "json")
-	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
-		w.t.Fatalf("%s: get Status: %v\n%s", m.name, err, raw)
+func (w *world) adverts(m *member) (map[string]string, error) {
+	objs, err := w.statusObjects(m)
+	if err != nil {
+		return nil, err
 	}
 	out := map[string]string{}
-	for _, o := range doc.Objects {
+	for _, o := range objs {
 		if o.Object.Metadata.Name == "x.wireguard-netstack.endpoint" {
 			out[o.Signer] = fmt.Sprintf("seq %d %s", o.Seq, o.Digest)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // latestRunLogged reports whether the newest run of the plugin on m has logged
-// a line that matches. The log lines name the instance, which a restart changes.
+// a line that matches. Each run has a log file of its own, named after its
+// instance, which a restart changes; the newest file is the newest run's.
 func (w *world) latestRunLogged(m *member, text *regexp.Regexp) bool {
-	lines := w.logLines(m)
-	inst := ""
-	for _, l := range lines {
-		if f := strings.Fields(l); len(f) > 1 && strings.HasPrefix(f[1], wgLink+"/") {
-			inst = f[1]
+	files, _ := filepath.Glob(filepath.Join(m.state, meshName, "logs", wgLink, "*.log"))
+	var newest string
+	var at time.Time
+	for _, f := range files {
+		if fi, err := os.Stat(f); err == nil && (newest == "" || fi.ModTime().After(at)) {
+			newest, at = f, fi.ModTime()
 		}
 	}
-	for _, l := range lines {
-		if f := strings.Fields(l); len(f) > 1 && f[1] == inst && text.MatchString(l) {
-			return true
-		}
+	if newest == "" {
+		return false
 	}
-	return false
-}
-
-// logLines is the plugin's log on m.
-func (w *world) logLines(m *member) []string {
-	out, err := w.cli(m, testwait.Scale(time.Minute), "logs", wgLink, "--tail", "5000")
-	if err != nil {
-		return nil
-	}
-	return strings.Split(out, "\n")
+	raw, err := os.ReadFile(newest)
+	return err == nil && text.Match(raw)
 }
 
 // echoService gives m a raw Service "echo" that is a listener of this test
@@ -597,8 +742,18 @@ func (w *world) stream(from *member, to string) {
 	for i := range payload {
 		payload[i] = byte(rng.Uint32())
 	}
+	// Only "not there yet" is retried: the socket is not there, or nothing
+	// answers on it, or the connection ends before a byte came back (the path
+	// to the other node is not set up). An error after the first byte is
+	// a failure of the transfer on the WireGuard path, not a thing to retry.
 	var lastErr error
-	testwait.ForUpTo(t, longWait, fmt.Sprintf("a stream from %s to %s to carry %d bytes", from.name, to, len(payload)), func() bool {
+	met := false
+	defer func() {
+		if !met {
+			t.Logf("the stream from %s to %s: the last error was %v", from.name, to, lastErr)
+		}
+	}()
+	w.wait(fmt.Sprintf("a stream from %s to %s to carry %d bytes", from.name, to, len(payload)), func() bool {
 		if _, err := os.Stat(sock); err != nil {
 			lastErr = err
 			return false
@@ -616,12 +771,16 @@ func (w *world) stream(from *member, to string) {
 		}()
 		got := make([]byte, len(payload))
 		_ = c.SetReadDeadline(time.Now().Add(testwait.Scale(30 * time.Second))) // testwait:ok a read deadline, scaled, on a socket that is read to its end
-		_, err = io.ReadFull(c, got)
+		n, err := io.ReadFull(c, got)
+		_ = c.Close() // ends the writer too, if it is still writing
 		if werr := <-sent; err == nil && werr != nil {
 			err = werr
 		}
 		if err != nil {
-			lastErr = err
+			lastErr = fmt.Errorf("after %d of %d bytes: %w", n, len(payload), err)
+			if n > 0 {
+				t.Fatalf("the stream from %s to %s broke in the middle of the transfer: %v", from.name, to, lastErr)
+			}
 			return false
 		}
 		if !bytes.Equal(got, payload) {
@@ -629,7 +788,7 @@ func (w *world) stream(from *member, to string) {
 		}
 		return true
 	})
-	_ = lastErr
+	met = true
 }
 
 // idle checks that nothing but the two things the core does by design writes
@@ -661,14 +820,23 @@ func (w *world) idle(nodes ...*member) {
 		return false
 	}
 	prev, since := snapshot(t, roots...), time.Now()
-	testwait.ForUpTo(t, longWait, "the files to settle", func() bool {
+	var churn []string
+	settled := false
+	defer func() {
+		if !settled {
+			t.Logf("the files that kept changing before the window (the last change seen):\n  %s", strings.Join(churn, "\n  "))
+		}
+	}()
+	w.wait("the files to settle", func() bool {
 		cur := snapshot(t, roots...)
-		if len(changed(prev, cur, allowed)) > 0 {
+		if got := changed(prev, cur, allowed); len(got) > 0 {
+			churn = got
 			prev, since = cur, time.Now()
 			return false
 		}
 		return time.Since(since) >= settleQuiet
 	})
+	settled = true
 	type held struct {
 		generation uint64
 		versions   int
@@ -679,7 +847,11 @@ func (w *world) idle(nodes ...*member) {
 		if err != nil {
 			t.Fatalf("%s: %v", m.name, err)
 		}
-		return held{generation: s.Generation, versions: s.Store.Versions, adverts: w.adverts(m)}
+		adverts, err := w.adverts(m)
+		if err != nil {
+			t.Fatalf("%s: %v", m.name, err)
+		}
+		return held{generation: s.Generation, versions: s.Store.Versions, adverts: adverts}
 	}
 	before := prev
 	was := map[string]held{}
