@@ -89,8 +89,9 @@ type Node struct {
 	leaveUploads          map[string]leaveUpload
 	streams               StreamHandler
 	lost                  map[lostKey]chan struct{}
-	judged                atomic.Int64 // pipes judged, for tests
-	lostFired             atomic.Int64 // stream channels a loss closed, for tests
+	judged                atomic.Int64   // pipes judged, for tests
+	lostFired             atomic.Int64   // stream channels a loss closed, for tests
+	seenVia               map[string]int // pipes that carried data, per link, for tests
 	extra                 func(key string) http.Handler
 	manage                ManageHandler
 
@@ -170,7 +171,7 @@ func New(engine *receive.Engine, key *nodekey.Key, opt Options) (*Node, error) {
 	}
 	n := &Node{
 		engine: engine, key: key, admit: opt.Admit, sponsoring: opt.Sponsoring, joined: opt.Joined, routes: opt.Routes, preauth: make(chan struct{}, maxPreauth),
-		acceptTimeout: acceptHandshakeTimeout, pings: sessionPings, lost: map[lostKey]chan struct{}{},
+		acceptTimeout: acceptHandshakeTimeout, pings: sessionPings, lost: map[lostKey]chan struct{}{}, seenVia: map[string]int{},
 		storeEpoch: epoch, hostListen: !opt.DialOnly, hostRelay: !opt.NoRelay,
 		changed: make(chan struct{}), sessions: map[sessionKey]*Session{}, pulling: map[string]chan struct{}{},
 		leaveUploads: map[string]leaveUpload{},
@@ -450,7 +451,7 @@ func (n *Node) pairedClient(ctx context.Context, key string) (*http.Client, erro
 // route's backoff. c is not moved afterwards: the transport closes it through
 // this handle.
 func (s *Session) setClient(c *own.Conn) *http.Client {
-	note := noteEnd(c)
+	note := s.noteEnd(c)
 	client, gone := h2c.ConnClientPings(c, s.node.pings)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.client = client
@@ -531,8 +532,16 @@ func (s *Session) watch() {
 }
 
 // noteEnd makes c record what arrives, before h2 uses it.
-func noteEnd(c *own.Conn) *endNote {
-	e := &endNote{tcp: handover.TCP(c.NetConn())}
+func (s *Session) noteEnd(c *own.Conn) *endNote {
+	return noteEnd(c, func() {
+		s.node.mu.Lock()
+		s.node.seenVia[s.via]++
+		s.node.mu.Unlock()
+	})
+}
+
+func noteEnd(c *own.Conn, onSeen func()) *endNote {
+	e := &endNote{tcp: handover.TCP(c.NetConn()), onSeen: onSeen}
 	e.last.Store(int64(silenceClock()))
 	_ = c.Layer(func(under net.Conn) net.Conn { e.Conn = under; return e })
 	return e
@@ -556,11 +565,16 @@ type endNote struct {
 	tcp      bool
 	last     atomic.Int64 // silenceClock when data last arrived
 	reset    atomic.Bool
+	seen     atomic.Bool // data arrived at least once
+	onSeen   func()
 }
 
 func (e *endNote) Read(b []byte) (int, error) {
 	n, err := e.Conn.Read(b)
 	if n > 0 {
+		if !e.seen.Swap(true) && e.onSeen != nil {
+			e.onSeen()
+		}
 		e.last.Store(int64(silenceClock()))
 	}
 	e.noteReset(err)
@@ -593,13 +607,18 @@ func (e *endNote) CloseWrite() error {
 	return fmt.Errorf("peer: %T has no half close: %w", e.Conn, errors.ErrUnsupported)
 }
 
-// lost reports whether the pipe ended for want of an answer.
+// lost reports whether the pipe ended for want of an answer. A pipe that never
+// carried data is never a loss, a reset included: it says nothing about the
+// link. The idle second session of a pair (its pull waits behind the first
+// session's) is closed by the far server's 10 s wait for a first request, and
+// its client side never sent one. (A peer that dies before sending anything
+// is not found this way either.)
 func (e *endNote) lost(p h2c.Pings) bool {
-	return e.reset.Load() || silenceClock()-time.Duration(e.last.Load()) > p.Send+p.Timeout/2
+	return e.seen.Load() && (e.reset.Load() || silenceClock()-time.Duration(e.last.Load()) > p.Send+p.Timeout/2)
 }
 
 // judge runs when a pipe of the session ended. Unless this node chose to close
-// the session, a pipe that went silent is a lost peer: the streams over the
+// the session, a pipe that carried data and then went silent is a lost peer: the streams over the
 // same link are reset. So are those on the member's other links if it has no
 // live session left on any link (a stream dial falls back to another link, and
 // nothing else would end those); while a session runs elsewhere the member is
@@ -640,7 +659,7 @@ func (n *Node) anyLive(lost *Session) bool {
 
 func (s *Session) serve(c *own.Conn) {
 	defer s.end()
-	note := noteEnd(c)
+	note := s.noteEnd(c)
 	_ = h2c.ServeConnPings(s.ctx, c, s.node.counted(http.HandlerFunc(s.servePeer)), s.node.pings)
 	s.judge(note)
 }

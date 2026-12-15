@@ -558,6 +558,9 @@ or if a read or write on a TCP pipe failed with a reset (a far host that
 rebooted, or a NAT or firewall that lost the flow, answers with one; on a unix
 socket link a reset only means the far end closed with data unread). Silence is
 measured with a clock that keeps running while the machine is suspended. A
+pipe that never carried data, such as the idle second session of a pair (only
+one of the two sessions pulls, and the far server closes the one that sends no
+request after 10 seconds), is never a loss. A
 session this node closed on purpose (`Session.Close`: a guard, a policy
 change, a close from the API) is never judged. A session that ended by an
 error, a stop or a cancelled context is, and a healthy one is not lost by it.

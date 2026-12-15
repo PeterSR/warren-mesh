@@ -41,9 +41,17 @@ func TestAResetOnAHandedOverTCPPipeIsCounted(t *testing.T) {
 	_ = mine.Close() // the sender's copy, closed after the acknowledgement
 	c := own.Wrap(got)
 	defer c.Close()
-	e := noteEnd(c)
+	e := noteEnd(c, nil)
 	if !e.tcp {
 		t.Fatalf("a handed over %T is not seen as TCP", got)
+	}
+
+	// A pipe that never carried data is never a loss, so the far end sends
+	// one byte first.
+	_, err = far.Write([]byte("x"))
+	must(t, err)
+	if _, err := c.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
 	}
 
 	// The far host answers with a reset instead of a FIN.

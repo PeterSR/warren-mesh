@@ -117,8 +117,18 @@ func (l *holeLink) Dial(ctx context.Context, address string) (*own.Conn, error) 
 }
 
 // liveNodes makes two joined, listening nodes on real sockets that probe a
-// quiet peer every 50 ms and give up on an answer after (a scaled) 4 s.
+// quiet peer every 50 ms and give up on an answer after (a scaled, capped) 4 s.
 func liveNodes(t *testing.T) (h *harness, a, b *testNode) {
+	t.Helper()
+	// The answer timeout is scaled for slow machines, but capped so that the
+	// loss of the first session of the two-session tests (the per-link ones)
+	// is found, and its pull slot freed, before the idle second session's
+	// pipe is closed by the far server's fixed 10 s wait for a first request.
+	return liveNodesWith(t, h2c.Pings{Send: 50 * time.Millisecond, Timeout: min(testwait.Scale(4*time.Second), 6*time.Second)})
+}
+
+// liveNodesWith is liveNodes with the nodes' ping timing given.
+func liveNodesWith(t *testing.T, p h2c.Pings) (h *harness, a, b *testNode) {
 	t.Helper()
 	h = newHarness(t)
 	h.pipe = tcpPair
@@ -128,14 +138,21 @@ func liveNodes(t *testing.T) (h *harness, a, b *testNode) {
 	b.join(a)
 	must(t, a.n.SetPolicy(true, false))
 	must(t, b.n.SetPolicy(true, false))
-	// The answer timeout is scaled for slow machines, but capped: a second
-	// session between the same two nodes cannot pull while the first holds
-	// the pull slot, so its idle pipe is closed by the far server's fixed 10 s
-	// wait for a first request, and the first session's loss must be found
-	// (and its pull slot freed) well before that.
-	fast := h2c.Pings{Send: 50 * time.Millisecond, Timeout: min(testwait.Scale(4*time.Second), 6*time.Second)}
-	a.n.pings, b.n.pings = fast, fast
+	a.n.pings, b.n.pings = p, p
 	return h, a, b
+}
+
+// settle waits until both nodes have heard data on both pipes of their session
+// over the link named via: a pipe that never carried data is never judged
+// lost, so the peer must not go silent before every pipe has heard from it.
+func settle(t *testing.T, via string, a, b *testNode) {
+	t.Helper()
+	seen := func(n *testNode) int {
+		n.n.mu.Lock()
+		defer n.n.mu.Unlock()
+		return n.n.seenVia[via]
+	}
+	testwait.For(t, "both pipes of the session over "+via+" to have carried data at both nodes", func() bool { return seen(a) >= 2 && seen(b) >= 2 })
 }
 
 // takeStreams makes n's stream handler accept and pass on every stream.
@@ -201,6 +218,7 @@ func TestIdleStreamSurvivesAndASilentPeerEndsIt(t *testing.T) {
 	up(t, in, "the idle stream at the far node while its peer was alive")
 	carries(t, out, in, "on an idle stream")
 
+	settle(t, "", a, b)
 	l.hole.Store(true)
 	testwait.Closed(t, out.Done(), "the dialling end to be interrupted when the peer went silent")
 	testwait.Closed(t, in.Done(), "the answering end to be interrupted when the peer went silent")
@@ -253,6 +271,7 @@ func TestALostLinkResetsOnlyItsStreams(t *testing.T) {
 	in, _ := testwait.Recv(t, taken, "alpha's handler to take the stream")
 	defer in.Close()
 
+	settle(t, "L1", a, b)
 	l1.hole.Store(true)
 	testwait.For(t, "both pipes of both sessions over L1 to be judged", func() bool { return a.n.judged.Load() >= 2 && b.n.judged.Load() >= 2 })
 	if n := a.n.lostFired.Load() + b.n.lostFired.Load(); n != 0 {
@@ -262,6 +281,7 @@ func TestALostLinkResetsOnlyItsStreams(t *testing.T) {
 	up(t, in, "alpha's stream over L2 after L1 was lost")
 	carries(t, out, in, "over L2 after L1 was lost")
 
+	settle(t, "L2", a, b)
 	l2.hole.Store(true)
 	testwait.Closed(t, out.Done(), "beta's end to be interrupted when L2 went silent")
 	testwait.Closed(t, in.Done(), "alpha's end to be interrupted when L2 went silent")
@@ -284,6 +304,7 @@ func TestALostSessionResetsStreamsOnLinksWithNone(t *testing.T) {
 	in, _ := testwait.Recv(t, taken, "beta's handler to take the stream")
 	defer in.Close()
 
+	settle(t, "L1", a, b)
 	l1.hole.Store(true)
 	testwait.Closed(t, out.Done(), "alpha's end to be interrupted when the only session was lost")
 	testwait.Closed(t, in.Done(), "beta's end to be interrupted when the only session was lost")
@@ -310,6 +331,7 @@ func TestAStreamOnALinkWithoutASessionStaysWhileTheMemberIsAliveElsewhere(t *tes
 	in, _ := testwait.Recv(t, taken, "beta's handler to take the stream")
 	defer in.Close()
 
+	settle(t, "L1", a, b)
 	l1.hole.Store(true)
 	testwait.For(t, "both pipes of both sessions over L1 to be judged", func() bool { return a.n.judged.Load() >= 2 && b.n.judged.Load() >= 2 })
 	if n := a.n.lostFired.Load() + b.n.lostFired.Load(); n != 0 {
@@ -318,7 +340,41 @@ func TestAStreamOnALinkWithoutASessionStaysWhileTheMemberIsAliveElsewhere(t *tes
 	carries(t, out, in, "over L3 after L1 was lost")
 	up(t, out, "alpha's stream over L3 after L1 was lost")
 
+	settle(t, "L2", a, b)
 	l2.hole.Store(true)
 	testwait.Closed(t, out.Done(), "alpha's end to be interrupted once no session was left")
 	testwait.Closed(t, in.Done(), "beta's end to be interrupted once no session was left")
+}
+
+// A pair can end up with two sessions on one link (both sides redial at once).
+// Only one of them pulls, so the other never sends a request and the far
+// server closes its idle pipe after 10 s. That says nothing about the link:
+// the streams on it stay.
+func TestAnIdleSecondSessionIsNotALostLink(t *testing.T) {
+	h, a, b := liveNodesWith(t, sessionPings)
+	taken := takeStreams(b.n)
+	l := &holeLink{h: h}
+	defer l.release()
+	ctx := func(n *testNode) context.Context { return WithVia(n.ctx, "L") }
+	s1, err := a.n.Connect(ctx(a), l, b.name, b.fp()) // alpha dials beta
+	must(t, err)
+	defer s1.Close()
+	s2, err := b.n.Connect(ctx(b), l, a.name, a.fp()) // beta dials alpha, on the same link
+	must(t, err)
+	defer s2.Close()
+	out, err := a.n.OpenStream(ctx(a), l, b.name, b.fp(), nil)
+	must(t, err)
+	defer out.Close()
+	in, _ := testwait.Recv(t, taken, "beta's handler to take the stream")
+	defer in.Close()
+
+	// The idle session's two pipes are closed by the far server's 10 s wait
+	// and judged at each node.
+	testwait.For(t, "the idle session's pipes to be judged at both nodes", func() bool { return a.n.judged.Load() >= 2 && b.n.judged.Load() >= 2 })
+	if n := a.n.lostFired.Load() + b.n.lostFired.Load(); n != 0 {
+		t.Fatalf("%d stream channels were closed as lost, but nothing was wrong with the link", n)
+	}
+	carries(t, out, in, "after the idle session was closed")
+	up(t, out, "alpha's stream after the idle session was closed")
+	up(t, in, "beta's stream after the idle session was closed")
 }
