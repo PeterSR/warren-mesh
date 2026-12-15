@@ -97,14 +97,10 @@ func (e *Engine) ServiceFactsChanged() {
 	e.signal()
 }
 
-// claimPending reports whether some rule fails the peer only on parts that
-// an endorsement can still change (serviceName, verified, node endorsed and
-// by for label: and ServiceName: claims; member, name and unknown patterns
-// never change that way) and would match with them set aside. A part the peer's node controls
-// or that never changes by endorsement (address, name, node keys) keeps the
-// refusal final. verified waits on a claim only when the service is pinned
-// to a ServiceName and the rule wants true; otherwise it is a plain part. A
-// child caller never matches those parts at all.
+// claimPending reports whether some rule would match the peer if its claim
+// parts were set: serviceName, verified (only on a pinned service, when it
+// wants true) and node endorsed for label: and ServiceName: claims, which
+// endorsements can still bring. Everything else is final; a child never waits.
 func claimPending(rules selector.PeerRules, peer selector.Peer, pinned bool) bool {
 	if peer.Child != "" {
 		return false

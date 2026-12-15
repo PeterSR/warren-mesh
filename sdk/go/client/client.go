@@ -184,9 +184,9 @@ func (c *Client) Watch(ctx context.Context, q Query, f func([]Service)) error {
 }
 
 // CodeUnendorsed is the code of a 403 for a caller that fails the target's
-// allow rules only on claims that can still arrive (a ServiceName, verified,
-// node endorsed): the same open can succeed once the endorsement has reached
-// the target's node. Redial retries it, slowly.
+// allow rules, or its own reach, only on claims that can still arrive (a
+// ServiceName, verified, node endorsed): the same open can succeed once the
+// endorsement reaches the node that checks the rule. Redial retries it, slowly.
 const CodeUnendorsed = "unendorsed"
 
 // unendorsedWait is the least Redial waits between tries that end in

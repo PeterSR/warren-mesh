@@ -34,6 +34,7 @@ func TestClaimPending(t *testing.T) {
 		{"endorsed bogus", selector.PeerRule{Name: "x-*", Node: &selector.NodeSelector{Endorsed: "bogus"}}, false, false},
 		{"endorsed name claim", selector.PeerRule{Name: "x-*", Node: &selector.NodeSelector{Endorsed: "name"}}, false, false},
 		{"endorsed ServiceName claim", selector.PeerRule{Name: "x-*", Node: &selector.NodeSelector{Endorsed: "ServiceName:" + uid}}, true, false},
+		{"endorsed label, wrong platform", selector.PeerRule{Node: &selector.NodeSelector{Endorsed: "label:a=b", Platform: "darwin/*"}}, false, false},
 		{"wrong address", selector.PeerRule{Address: "other@*", ServiceName: uid}, false, false},
 		{"wrong name", selector.PeerRule{Name: "y-*", ServiceName: uid}, false, false},
 		{"wrong node name", selector.PeerRule{ServiceName: uid, Node: &selector.NodeSelector{Names: []string{"pi"}}}, false, false},
