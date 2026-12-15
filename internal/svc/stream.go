@@ -180,8 +180,13 @@ func (r *Registry) open1(ctx context.Context, from origin, to, proto, sid string
 		cs = from.service.out
 	}
 	e := r.target(fp, name, childName)
-	if from.name() != Reserved && !r.reaches(reach, pin, e) {
-		return nil, serr(403, "refused", "target is outside reach")
+	if from.name() != Reserved {
+		if ok, pending := r.reachCheck(reach, pin, e); !ok {
+			if pending {
+				return nil, serr(403, "unendorsed", "target is outside reach until a claim it needs reaches this node, or is restored")
+			}
+			return nil, serr(403, "refused", "target is outside reach")
+		}
 	}
 	if proto == "" && len(e.Protocols) != 0 {
 		proto = e.Protocols[0]
@@ -280,11 +285,18 @@ func (r *Registry) target(key, name, child string) Entry {
 }
 
 func (r *Registry) reaches(rules selector.PeerRules, pin string, e Entry) bool {
+	ok, _ := r.reachCheck(rules, pin, e)
+	return ok
+}
+
+// reachCheck is reaches that also says whether the target fails the rules
+// only on claims that can still arrive.
+func (r *Registry) reachCheck(rules selector.PeerRules, pin string, e Entry) (ok, pending bool) {
 	if len(rules) == 0 {
-		return false
+		return false, false
 	}
-	match, _ := r.node.MatchServicePeer(e.key, e.facts(), pin, rules, false)
-	return match
+	ok, _, pending = r.node.CheckServicePeer(e.key, e.facts(), pin, rules, false)
+	return ok, pending
 }
 
 // toRemote opens a stream to a service on member fp. The result is the
@@ -341,7 +353,7 @@ func (r *Registry) toLocal(ctx context.Context, id, key string, caller selector.
 	from := callerAddress(caller, key)
 	if !ok {
 		if pending {
-			return nil, serr(403, "unendorsed", grammar.CleanDetail(from+" may not open streams to "+id+" until its node's endorsements reach this node"))
+			return nil, serr(403, "unendorsed", grammar.CleanDetail(from+" may not open streams to "+id+" until a claim it needs reaches this node, or is restored"))
 		}
 		return nil, serr(403, "refused", grammar.CleanDetail(from+" may not open streams to "+id))
 	}

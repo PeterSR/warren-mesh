@@ -384,7 +384,7 @@ A StoreAccess role can manage Child objects. [Store API](store-api.md#manage-chi
 | 400 | `bad-request` | a bad address, selector or body; a missing `Upgrade` header |
 | 400 | `unsupported` | the target does not speak the protocol |
 | 403 | `refused` | the target's `allow` list refuses this caller, or the remote node accepts no inbound opens (`listen: false`) |
-| 403 | `unendorsed` | some rule in the target's `allow` list fails this caller only on a claim that can still arrive (`serviceName`, `verified`, `node.endorsed`). The same open can succeed once the endorsement reaches the target's node; `Redial` retries it slowly. A revoked claim answers `unendorsed` too, so `Redial` keeps retrying after a revocation. A member caller can learn from it that some claim-gated rule matches its non-claim parts (not which claim) |
+| 403 | `unendorsed` | some rule in the target's `allow` list fails this caller only on a claim that can still arrive (`serviceName`, `verified` on a ServiceName-pinned service, `node.endorsed` for a `label:` or `ServiceName:` claim), or when the caller's own `reach` fails only on such a claim of the target. The same open can succeed once the endorsement reaches the target's node; `Redial` retries it slowly. A revoked claim answers `unendorsed` too, so `Redial` keeps retrying after a revocation. A member caller can learn from it that some claim-gated rule matches its non-claim parts (not which claim) |
 | 403 | `not-member` | the remote node does not know this node's key as a member |
 | 404 | `no-target` | no such member, or no such service on that node |
 | 404 | `unknown` | no such endpoint on `service.sock` |
@@ -419,7 +419,7 @@ c, err := client.New("")   // "" means $WARREN_PROGRAM_DIR
 | `c.Find(ctx, Query{Selector, Name, Node, Protocol})` | One query. Returns `[]Service` and the version. |
 | `c.Watch(ctx, query, func([]Service))` | Calls the function with the matches now and after every change, until `ctx` ends. |
 | `c.Dial(ctx, "chat@server", "chat/1")` | Opens a stream. Returns a `net.Conn` that supports `CloseWrite`. An empty protocol means the target's first. |
-| `c.Redial(ctx, address, protocol, func(net.Conn) error)` | Keeps one stream open: dials again with backoff whenever it ends (a Warren restart cuts every stream). |
+| `c.Redial(ctx, address, protocol, func(net.Conn) error)` | Keeps one stream open: dials again with backoff whenever it ends (a Warren restart cuts every stream). A `403 unendorsed` is retried too, with a floor of 5 s between tries; any other 403 ends it. |
 | `c.Listen(ctx, func(*Stream))` | Serves `in.sock`: answers `101` for every stream and calls the function in its own goroutine. `Stream` is a `net.Conn` with `From`, `To`, `Protocol`, `Labels`, `CallerKey`, `Verified` and `ID`. |
 | `c.ListenFunc(ctx, accept, handle)` | `Listen` where `accept(from, protocol)` may refuse a stream with a status of 400 or above (code `refused`) before it is handed over. |
 | `client.CloseWrite(conn)` | Half close, for a stream or any connection that supports it. A connection with no `CloseWrite`, or one whose `CloseWrite` reports `errors.ErrUnsupported`, is closed instead. Any other error is returned and the connection stays open. |

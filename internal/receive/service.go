@@ -99,7 +99,8 @@ func (e *Engine) ServiceFactsChanged() {
 
 // claimPending reports whether some rule fails the peer only on parts that
 // an endorsement can still change (serviceName, verified, node endorsed and
-// by) and would match with them set aside. A part the peer's node controls
+// by for label: and ServiceName: claims; member, name and unknown patterns
+// never change that way) and would match with them set aside. A part the peer's node controls
 // or that never changes by endorsement (address, name, node keys) keeps the
 // refusal final. verified waits on a claim only when the service is pinned
 // to a ServiceName and the rule wants true; otherwise it is a plain part. A
@@ -115,15 +116,18 @@ func claimPending(rules selector.PeerRules, peer selector.Peer, pinned bool) boo
 		if waitsVerified {
 			relaxed.Verified = nil
 		}
+		waitsEndorsed := rule.Node != nil && (strings.HasPrefix(rule.Node.Endorsed, "label:") || strings.HasPrefix(rule.Node.Endorsed, "ServiceName:"))
 		if n := rule.Node; n != nil {
 			c := *n
-			c.Endorsed, c.By = "", ""
+			if waitsEndorsed {
+				c.Endorsed, c.By = "", ""
+			}
 			relaxed.Node = &c
-			if c.Labels == "" && len(c.Names) == 0 && len(c.Keys) == 0 && c.Platform == "" && !c.IsEverything() {
+			if c.Labels == "" && len(c.Names) == 0 && len(c.Keys) == 0 && c.Platform == "" && c.Endorsed == "" && !c.IsEverything() {
 				relaxed.Node = nil
 			}
 		}
-		if rule.ServiceName == "" && !waitsVerified && (rule.Node == nil || rule.Node.Endorsed == "") {
+		if rule.ServiceName == "" && !waitsVerified && !waitsEndorsed {
 			continue
 		}
 		bare := relaxed.Address == "" && relaxed.Name == "" && relaxed.Labels == "" && relaxed.Protocol == "" &&

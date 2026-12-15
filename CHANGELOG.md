@@ -9,7 +9,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- A stream refused because some rule in the target's `allow` fails the caller only on a claim that can still arrive (a ServiceName, `verified` on a ServiceName-pinned service, `node.endorsed`; a revoked claim counts too) now gets `403 unendorsed` instead of `403 refused`, and `client.Redial` retries that code no faster than every 5 seconds. Any other 403 still ends it.
+- A stream refused because some rule in the target's `allow` fails the caller only on a claim that can still arrive (a ServiceName, `verified` on a ServiceName-pinned service, a `label:` or `ServiceName:` `node.endorsed`; a revoked claim counts too) now gets `403 unendorsed` instead of `403 refused`. The same goes for a caller-side `reach` that fails only on such a claim of the target.
+
+### Changed
+
+- `client.Redial` no longer ends on every 403: a `403 unendorsed` is retried, never faster than every 5 seconds. Any other 403 still ends it.
 
 ## [0.1.2] - 2026-12-15
 

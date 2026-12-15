@@ -294,11 +294,12 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 	for ctx.Err() == nil {
 		start := time.Now()
 		conn, err := c.Dial(ctx, address, protocol)
+		unendorsed := false
 		if err != nil {
 			var e *Error
 			if errors.As(err, &e) {
 				if e.Status == http.StatusForbidden && e.Code == CodeUnendorsed {
-					wait = max(wait, unendorsedWait)
+					unendorsed = true
 				} else if !retryable(e.Status) {
 					return err
 				}
@@ -310,8 +311,13 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 		if time.Since(start) > 10*time.Second {
 			wait = minWait
 		}
+		// The floor is only for this sleep: the backoff keeps its own state.
+		d := wait
+		if unendorsed {
+			d = max(d, unendorsedWait)
+		}
 		select {
-		case <-after(wait):
+		case <-after(d):
 		case <-ctx.Done():
 		}
 		wait = min(wait*2, maxWait)
