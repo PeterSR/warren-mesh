@@ -1,6 +1,7 @@
 package version
 
 import (
+	"fmt"
 	"runtime/debug"
 	"testing"
 
@@ -55,13 +56,30 @@ func TestCompose(t *testing.T) {
 // it works towards and above the one before it, which is what the downgrade
 // check and the preset comparison rely on.
 func TestDevVersionOrders(t *testing.T) {
+	// The neighbours are derived from Release so the test survives a bump.
+	cur, err := semver.Parse(Release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := fmt.Sprintf("%d.%d.%d", cur.Major, cur.Minor, cur.Patch+1)
+	var prev string
+	switch {
+	case cur.Patch > 0:
+		prev = fmt.Sprintf("%d.%d.%d", cur.Major, cur.Minor, cur.Patch-1)
+	case cur.Minor > 0:
+		prev = fmt.Sprintf("%d.%d.0", cur.Major, cur.Minor-1)
+	case cur.Major > 0:
+		prev = fmt.Sprintf("%d.0.0", cur.Major-1)
+	default:
+		t.Fatalf("Release %s has no earlier release to compare against", Release)
+	}
 	dev := compose(Release, "dev", "", info(debug.BuildSetting{Key: "vcs.revision", Value: "0123456789"}))
 	rc := compose(Release, "release", "rc.1", info())
 	for _, c := range []struct {
 		a, b string
 		want int
 	}{
-		{dev, Release, -1}, {dev, "0.1.0", 1}, {dev, "0.1.2", -1},
+		{dev, Release, -1}, {dev, prev, 1}, {dev, next, -1},
 		{dev, rc, -1}, {rc, Release, -1}, {rc, dev, 1},
 	} {
 		got, err := semver.CompareStrings(c.a, c.b)
