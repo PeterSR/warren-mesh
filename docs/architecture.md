@@ -545,19 +545,30 @@ session's job. Each session to a peer runs HTTP/2 over two pipes. A pipe
 pings after 2 seconds without a frame and closes after a ping stays
 unanswered for 4 seconds, so a dead peer is declared in about 6 seconds
 (the answer can queue behind a sync page on a slow link, hence the generous
-timeout). An idle session costs a ping and its answer per pipe every few
-seconds, roughly 100 to 200 bytes per second per peer with TCP overhead.
+timeout). An idle session costs about 145 bytes per second in each direction
+per peer on TCP, more over WireGuard, and a ping every 2 seconds keeps a
+phone's radio awake.
 
-When a pipe ends and this node did not close the session, and the pipe did
-not end with an EOF or a reset from the far node (which means its kernel is
-alive and it closed the pipe on purpose, as a guard, a failed sync or a
-policy change does), the session is lost. When the last session with that
-member is lost, the node interrupts every stream to and from it (`lostChan`,
-in the stream guard). Another live session with the member, for example on a
-new path after roaming, keeps the streams. An interrupt resets the sockets,
-so the caller sees a reset. A stream opened while no session to the peer is
-up gets no loss signal. Streams carry no pings of their own: a service that
-needs an end to end check does it inside the stream.
+A pipe that ends is judged by silence, not by its error: when h2 gives up on a
+ping this node shuts the socket down, which reads as an EOF exactly as a far
+close does. The session is lost if nothing arrived on the pipe for longer than
+the ping interval plus half the answer timeout (a live peer is heard every
+couple of seconds and a far close arrives within one ping round), or if the
+read failed with a reset (a far host that rebooted, or a NAT or firewall that
+lost the flow, answers with one). A session this node closed on purpose
+(`Session.Close`: a guard, a policy change, the node stopping) is never judged,
+and neither is a pipe the far node closed, as a guard, a failed sync or a
+policy change there does.
+
+A lost session interrupts every stream to and from that member over the same
+link (`lostChan`, keyed by member and link, in the stream guard): streams on
+another link stay, so a roaming member whose old path went silent does not
+lose its streams on the new one. The interrupt is an abort of the local
+socket, so the caller sees the stream end (EOF on a read, a broken pipe on a
+write). The table has an entry only for the members and links streams were
+opened on. A stream opened while no session to the member is up gets the
+signal if a session comes up later and is lost. Streams carry no pings of
+their own: a service that needs an end to end check does it inside the stream.
 
 Opening a stream to a remote service over an up link costs one link dial, one
 mutual TLS handshake (1 round trip on TLS 1.3), one upgrade request (1 round

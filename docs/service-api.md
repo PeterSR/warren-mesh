@@ -228,11 +228,13 @@ the link to the other node is dead. Warren probes each peer session after
 within 4 more, so a node that was killed or cut off the network is noticed in
 about 6 seconds. A node that closes its session on purpose is not dead: its
 streams stay. When the peer is declared dead, every stream to or from that
-node is reset, and your read or write fails with a connection reset. (If the
-far Warren was killed, its kernel may close the channel first, and you see an
-end of file or a reset, whichever arrives first.) A stream opened while no
-session to that node is up gets no such signal. Open the stream again to
-recover.
+node over the same link is reset: the socket you hold is shut down, so a read
+sees end of file and a write fails with a broken pipe, the same as when the far
+side closes it. Treat an end you did not ask for as a lost stream and open it
+again. (If the far Warren was killed, its kernel may close the channel first,
+with the same effect.) A stream to a node that had no session up when the
+stream opened has nothing to lose: it gets the signal if a session comes up
+later and is lost.
 
 That is all Warren promises. It adds no keepalive of its own inside a stream,
 and a service that wants to know sooner than the link does, or that the other

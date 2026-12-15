@@ -871,7 +871,7 @@ func (n *Node) OpenStream(ctx context.Context, key string, hdr http.Header) (*ow
 			continue
 		}
 		tried++
-		c, err := n.peer.OpenStream(ctx, l.srv, k.address, key, hdr)
+		c, err := n.peer.OpenStream(peer.WithVia(ctx, k.link), l.srv, k.address, key, hdr)
 		var re *peer.RouteError
 		dialFailed := errors.As(err, &re)
 		if err == nil || dialFailed {

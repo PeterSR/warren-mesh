@@ -89,7 +89,7 @@ func RefuseStream(c *own.Conn, status int, code, detail string) {
 // is not the incarnation inc, the one membership was checked against, and
 // stops watching when the stream ends (c.Done). It frees nothing: the
 // stream's owner closes c, and an interrupted stream ends the owner's pipe.
-// It also interrupts when lost closes: the peer's last session was lost.
+// It also interrupts when lost closes: a session with the peer over this link was lost.
 // It reports false, with c interrupted, if the node cannot run it any more.
 func (n *Node) guard(ctx context.Context, key string, inc uint64, c *own.Conn, inbound bool, lost <-chan struct{}) bool {
 	if !n.spawn(func() {
@@ -137,7 +137,7 @@ func (n *Node) answerStream(ctx context.Context, c *own.Conn, key string, o open
 		_ = refuse(c, http.StatusForbidden, "not-member", err)
 		return nil
 	}
-	lost := n.lostChan(key)
+	lost := n.lostChan(key, viaOf(ctx))
 	n.mu.Lock()
 	h := n.streams
 	n.mu.Unlock()
@@ -176,7 +176,7 @@ func (n *Node) OpenStream(ctx context.Context, link Link, address, expected stri
 	if !allowed {
 		return nil, receive.ErrNotMember
 	}
-	lost := n.lostChan(expected)
+	lost := n.lostChan(expected, viaOf(ctx))
 	c, err := dial(ctx, link, address, expected, n.key)
 	if err != nil {
 		return nil, &RouteError{Err: err}
