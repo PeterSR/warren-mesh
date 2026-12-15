@@ -157,6 +157,40 @@ func TestRedial(t *testing.T) {
 	}
 }
 
+// A 403 unendorsed is retried, and the wait between its tries has a floor;
+// any other 403 ends Redial.
+func TestRedialUnendorsed(t *testing.T) {
+	defer client.SetUnendorsedWait(time.Millisecond)()
+	var n atomic.Int32
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) <= 3 {
+			w.Header().Set("X-Warren-Error", "unendorsed")
+			w.WriteHeader(403)
+			io.WriteString(w, `{"error":"unendorsed","detail":"not yet"}`)
+			return
+		}
+		hj, _, _ := http.NewResponseController(w).Hijack()
+		io.WriteString(hj, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n")
+		hj.Close()
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := c.Redial(ctx, "x@y", "", func(net.Conn) error { cancel(); return nil })
+	if !errors.Is(err, context.Canceled) || n.Load() != 4 {
+		t.Fatalf("got %v after %d dials", err, n.Load())
+	}
+}
+
+// Dial returns the unendorsed refusal as it is.
+func TestDialUnendorsed(t *testing.T) {
+	c := hijacked(t, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nX-Warren-Error: unendorsed\r\n\r\n", nil, true)
+	_, err := c.Dial(context.Background(), "x@y", "")
+	var e *client.Error
+	if !errors.As(err, &e) || e.Status != 403 || e.Code != client.CodeUnendorsed {
+		t.Fatalf("got %v", err)
+	}
+}
+
 // hijacked answers a Dial with raw bytes on the hijacked connection. The
 // connection goes to far, for the test to look at (and close); with
 // closeAfter the server closes it right after its write.

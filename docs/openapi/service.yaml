@@ -187,7 +187,8 @@ paths:
         A refusal from the remote node passes through with its status and
         code, for example `403 not-member` (the nodes do not prove membership
         of the same mesh to each other), `403 refused` (the remote node is not
-        listening, `listen: false`) or `503 not-available` (its policy cannot
+        listening, `listen: false`), `403 unendorsed` (the target's `allow`
+        needs a claim the caller's node does not hold yet) or `503 not-available` (its policy cannot
         be read now).
       parameters:
         - $ref: '#/components/parameters/Instance'
@@ -383,7 +384,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Refused:
-      description: "`refused`: the caller may not do this."
+      description: "`refused`: the caller may not do this. On a dial, `unendorsed` instead when the target's `allow` rules fail the caller only on claims that can still arrive (serviceName, verified, node endorsed); the same open can succeed once the endorsement has reached the target's node."
       headers:
         X-Warren-Error:
           $ref: '#/components/headers/XWarrenError'
@@ -426,7 +427,7 @@ components:
       properties:
         error:
           type: string
-          description: The code, for example bad-request, too-large, refused, no-target, unsupported, busy, offline, lost, instance, unavailable.
+          description: The code, for example bad-request, too-large, refused, unendorsed, no-target, unsupported, busy, offline, lost, instance, unavailable.
         detail:
           type: string
           description: What is wrong, for people.
