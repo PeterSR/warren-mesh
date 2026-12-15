@@ -128,7 +128,12 @@ func liveNodes(t *testing.T) (h *harness, a, b *testNode) {
 	b.join(a)
 	must(t, a.n.SetPolicy(true, false))
 	must(t, b.n.SetPolicy(true, false))
-	fast := h2c.Pings{Send: 50 * time.Millisecond, Timeout: testwait.Scale(4 * time.Second)}
+	// The answer timeout is scaled for slow machines, but capped: a second
+	// session between the same two nodes cannot pull while the first holds
+	// the pull slot, so its idle pipe is closed by the far server's fixed 10 s
+	// wait for a first request, and the first session's loss must be found
+	// (and its pull slot freed) well before that.
+	fast := h2c.Pings{Send: 50 * time.Millisecond, Timeout: min(testwait.Scale(4*time.Second), 6*time.Second)}
 	a.n.pings, b.n.pings = fast, fast
 	return h, a, b
 }
