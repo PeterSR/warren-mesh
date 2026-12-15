@@ -41,6 +41,12 @@ func socketOf(c net.Conn) (syscall.RawConn, bool) {
 	return rc, err == nil
 }
 
+// TCP reports whether c is a TCP connection, a received socket included.
+func TCP(c net.Conn) bool {
+	_, ok := socketOf(c)
+	return ok
+}
+
 // Send answers the ask: it writes one byte on uc with c's socket attached.
 // The receiver gets its own copy of the socket; the caller keeps c until it
 // has read the acknowledgement (see ReadAck), then closes the unix

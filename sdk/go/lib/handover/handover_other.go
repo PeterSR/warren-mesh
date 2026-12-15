@@ -15,3 +15,9 @@ func Send(uc, c net.Conn) error { return ErrUnsupported }
 
 // Receive takes nothing on this platform.
 func Receive(uc net.Conn, deadline time.Time) (net.Conn, error) { return nil, ErrUnsupported }
+
+// TCP reports whether c is a TCP connection.
+func TCP(c net.Conn) bool {
+	_, ok := c.(*net.TCPConn)
+	return ok
+}

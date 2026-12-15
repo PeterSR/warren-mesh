@@ -20,6 +20,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/h2c"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/handover"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
@@ -313,6 +314,8 @@ type Session struct {
 	// a lost peer skips such a session. An error path ends the session with
 	// end, which leaves it unset.
 	deliberate atomic.Bool
+	// silent is set (under node.mu) when a pipe of the session was judged lost.
+	silent bool
 }
 
 func (s *Session) Key() string           { return s.id.key }
@@ -529,8 +532,7 @@ func (s *Session) watch() {
 
 // noteEnd makes c record what arrives, before h2 uses it.
 func noteEnd(c *own.Conn) *endNote {
-	_, tcp := c.NetConn().(*net.TCPConn)
-	e := &endNote{tcp: tcp}
+	e := &endNote{tcp: handover.TCP(c.NetConn())}
 	e.last.Store(int64(silenceClock()))
 	_ = c.Layer(func(under net.Conn) net.Conn { e.Conn = under; return e })
 	return e
@@ -598,9 +600,10 @@ func (e *endNote) lost(p h2c.Pings) bool {
 
 // judge runs when a pipe of the session ended. Unless this node chose to close
 // the session, a pipe that went silent is a lost peer: the streams over the
-// same link are reset, and so are those on the member's other links that have
-// no live session (a stream dial falls back to another link, or uses any link
-// while no session is up, and nothing else would ever end those).
+// same link are reset. So are those on the member's other links if it has no
+// live session left on any link (a stream dial falls back to another link, and
+// nothing else would end those); while a session runs elsewhere the member is
+// alive and they stay.
 func (s *Session) judge(e *endNote) {
 	n := s.node
 	defer n.judged.Add(1)
@@ -609,8 +612,10 @@ func (s *Session) judge(e *endNote) {
 	}
 	var wake []chan struct{}
 	n.mu.Lock()
+	s.silent = true
+	none := !n.anyLive(s)
 	for k, ch := range n.lost {
-		if k.key == s.id.key && (k.via == s.via || !n.liveVia(s, k.via)) {
+		if k.key == s.id.key && (k.via == s.via || none) {
 			delete(n.lost, k)
 			wake = append(wake, ch)
 		}
@@ -622,11 +627,11 @@ func (s *Session) judge(e *endNote) {
 	}
 }
 
-// liveVia reports whether a session with the key of lost, other than lost,
-// runs over via; node.mu is held.
-func (n *Node) liveVia(lost *Session, via string) bool {
+// anyLive reports whether the member of lost has another session that is
+// neither closed nor judged silent; node.mu is held.
+func (n *Node) anyLive(lost *Session) bool {
 	for _, inbound := range []bool{false, true} {
-		if o := n.sessions[sessionKey{lost.id.key, inbound}]; o != nil && o != lost && !o.closed && o.via == via {
+		if o := n.sessions[sessionKey{lost.id.key, inbound}]; o != nil && o != lost && !o.closed && !o.silent {
 			return true
 		}
 	}

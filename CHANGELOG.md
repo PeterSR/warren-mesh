@@ -7,6 +7,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `sdk/go/lib/handover.TCP` says whether a connection (a received socket included) is TCP. The package is under `lib/`, outside the compatibility promise.
+
 ### Changed
 
 - `sdk/go/lib/h2c` gains `Pings`, `DefaultPings`, `ServeConnPings` and `ConnClientPings` to set how an idle connection is probed (the defaults are unchanged). The package is under `lib/`, outside the compatibility promise.

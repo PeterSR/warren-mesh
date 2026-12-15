@@ -221,7 +221,6 @@ func TestFarSideSessionCloseLeavesStreamsUp(t *testing.T) {
 	if n := a.n.lostFired.Load() + b.n.lostFired.Load(); n != 0 {
 		t.Fatalf("%d stream channels were closed as lost after the far node closed a session on purpose", n)
 	}
-	carries(t, out, in, "after the far side closed a session")
 	up(t, out, "alpha's stream after the far node closed a session")
 	up(t, in, "beta's stream after it closed a session")
 	carries(t, out, in, "after the far side closed a session")
@@ -254,7 +253,6 @@ func TestALostLinkResetsOnlyItsStreams(t *testing.T) {
 	if n := a.n.lostFired.Load() + b.n.lostFired.Load(); n != 0 {
 		t.Fatalf("%d stream channels were closed as lost, but the stream's link was up", n)
 	}
-	carries(t, out, in, "over L2 after L1 was lost")
 	up(t, out, "beta's stream over L2 after L1 was lost")
 	up(t, in, "alpha's stream over L2 after L1 was lost")
 	carries(t, out, in, "over L2 after L1 was lost")
@@ -284,4 +282,38 @@ func TestALostSessionResetsStreamsOnLinksWithNone(t *testing.T) {
 	l1.hole.Store(true)
 	testwait.Closed(t, out.Done(), "alpha's end to be interrupted when the only session was lost")
 	testwait.Closed(t, in.Done(), "beta's end to be interrupted when the only session was lost")
+}
+
+// A member that is alive on another link keeps the streams on a link that has
+// no session: only when it has no session left anywhere are those reset.
+func TestAStreamOnALinkWithoutASessionStaysWhileTheMemberIsAliveElsewhere(t *testing.T) {
+	h, a, b := liveNodes(t)
+	taken := takeStreams(b.n)
+	l1, l2, l3 := &holeLink{h: h}, &holeLink{h: h}, &holeLink{h: h}
+	defer l1.release()
+	defer l2.release()
+	defer l3.release()
+	s1, err := a.n.Connect(WithVia(a.ctx, "L1"), l1, b.name, b.fp())
+	must(t, err)
+	defer s1.Close()
+	s2, err := b.n.Connect(WithVia(b.ctx, "L2"), l2, a.name, a.fp())
+	must(t, err)
+	defer s2.Close()
+	out, err := a.n.OpenStream(WithVia(a.ctx, "L3"), l3, b.name, b.fp(), nil)
+	must(t, err)
+	defer out.Close()
+	in, _ := testwait.Recv(t, taken, "beta's handler to take the stream")
+	defer in.Close()
+
+	l1.hole.Store(true)
+	testwait.For(t, "both pipes of both sessions over L1 to be judged", func() bool { return a.n.judged.Load() >= 2 && b.n.judged.Load() >= 2 })
+	if n := a.n.lostFired.Load() + b.n.lostFired.Load(); n != 0 {
+		t.Fatalf("%d stream channels were closed as lost, but the member is alive over L2", n)
+	}
+	carries(t, out, in, "over L3 after L1 was lost")
+	up(t, out, "alpha's stream over L3 after L1 was lost")
+
+	l2.hole.Store(true)
+	testwait.Closed(t, out.Done(), "alpha's end to be interrupted once no session was left")
+	testwait.Closed(t, in.Done(), "beta's end to be interrupted once no session was left")
 }

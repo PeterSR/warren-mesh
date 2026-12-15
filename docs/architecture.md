@@ -571,18 +571,21 @@ reads as lost too. Both are rare and cost an unneeded reopen. Limiting what
 the pipes keep unsent (`TCP_NOTSENT_LOWAT`) is a possible follow-up.
 
 A lost session interrupts every stream to and from that member over the same
-link (`lostChan`, keyed by member and link, in the stream guard), and those on
-the member's other links that have no live session with it (a stream dial falls
-back to another link, and nothing else would end those). Streams on a link
-that has a live session stay, so a member that roams to another link does not
-lose the streams it opened there. A roam to a new address on the same link can
-reset streams opened on the new path during the up to 6 seconds before the old
-session is declared lost. The interrupt is an abort of the local socket, so
-the caller sees the stream end (EOF on a read, a broken pipe on a write). The
-table has an entry per member and link a stream was opened on. A stream opened
-while no session to the member is up gets the signal if a session comes up
-later and is lost. Streams carry no pings of their own: a service that needs
-an end to end check does it inside the stream.
+link (`lostChan`, keyed by member and link, in the stream guard). It also ends
+the streams on the member's other links when the member has no live session
+left on any link (a stream dial falls back to another link, and nothing else
+would end those); while a session runs elsewhere the member is alive and they
+stay. So streams on a link that has a live session stay when another link
+goes silent. Sessions are one per member and direction, so a member that roams
+to a new link cannot have a session there in the same direction until the old
+one is dropped: streams opened on the new link during the up to 6 seconds
+before the old session is declared lost can be reset, unless the session of the
+other direction already runs on the new link. The interrupt is an abort of the
+local socket, so the caller sees the stream end (EOF on a read, a broken pipe
+on a write). The table has an entry per member and link a stream was opened on.
+A stream opened while no session to the member is up gets the signal if a
+session comes up later and is lost. Streams carry no pings of their own: a
+service that needs an end to end check does it inside the stream.
 
 Opening a stream to a remote service over an up link costs one link dial, one
 mutual TLS handshake (1 round trip on TLS 1.3), one upgrade request (1 round

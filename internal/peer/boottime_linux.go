@@ -12,7 +12,7 @@ import (
 func silenceClock() time.Duration {
 	var ts unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
-		return time.Duration(time.Now().Round(0).UnixNano())
+		panic(err) // cannot fail on a supported kernel, and wall time must not be mixed in
 	}
 	return time.Duration(ts.Nano())
 }
