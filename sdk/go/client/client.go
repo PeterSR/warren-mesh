@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -193,9 +194,6 @@ const CodeUnendorsed = "unendorsed"
 // CodeUnendorsed; a variable so tests can shorten it.
 var unendorsedWait = 5 * time.Second
 
-// after is time.After; tests swap it to see the waits Redial picks.
-var after = time.After
-
 // retryable says whether a refusal from Warren is worth trying again: 5xx
 // (Warren or the target is busy or going away), 404 (the endpoint or target
 // is not there yet, as when Warren is restarting), 408 and 429. Every other
@@ -206,18 +204,26 @@ func retryable(status int) bool {
 
 // Present keeps this service present (up) until ctx ends, renewing the
 // presence if Warren restarts. protocols may be nil (the component's own).
-// A network error (Warren is not there), 5xx, 404, 408 or 429 are retried
-// every second. Any other 4xx (a bad protocol list, say) cannot get better
-// by asking again: Present returns it as an *Error.
+// A network error (Warren is not there), 5xx, 404, 408 or 429 is retried
+// after 100 ms, growing to a second. After a presence that held for a while
+// (Warren stopped) the first 20 failed renewals are 100 ms apart, so a
+// restarted Warren has the service again within a fraction of a second. A
+// presence that ended at once grows from 100 ms to a second, and one that
+// another Present of this instance replaced is renewed after a second. Any
+// other 4xx (a bad protocol list, say) cannot get better by asking again:
+// Present returns it as an *Error.
 func (c *Client) Present(ctx context.Context, protocols []string) error {
 	body := "{}"
 	if protocols != nil {
 		b, _ := json.Marshal(map[string]any{"protocols": protocols})
 		body = string(b)
 	}
+	fails, wait := presentFastTries, time.Duration(0)
 	for ctx.Err() == nil {
 		req, _ := http.NewRequestWithContext(ctx, "PUT", "http://warren/v1/service/presence", strings.NewReader(body))
 		req.Header.Set("X-Warren-Instance", c.instance)
+		start := now()
+		held, replaced, failed := false, false, true
 		resp, err := c.hc.Do(req)
 		if err == nil {
 			if resp.StatusCode >= 400 && !retryable(resp.StatusCode) {
@@ -225,15 +231,73 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 				resp.Body.Close()
 				return e
 			}
+			// Warren answers 200 as soon as the presence is registered and
+			// holds the body open for as long as it lasts, so how long it held
+			// is known only once the body has ended.
+			tail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
+			if resp.StatusCode < 400 {
+				held, replaced = presentEnded(start, now(), tail)
+				failed = false
+			}
 		}
+		fails, wait = presentWait(fails, wait, held, replaced, failed)
 		select {
-		case <-time.After(time.Second):
+		case <-after(jitter(wait)):
 		case <-ctx.Done():
 		}
 	}
 	return ctx.Err()
+}
+
+// presentEnded says how a presence that ended (2xx) did: whether it held for
+// a while, and whether another Present of the instance replaced it (tail is
+// the start of its body).
+func presentEnded(start, end time.Time, tail []byte) (held, replaced bool) {
+	return end.Sub(start) > presentHeld, strings.Contains(string(tail), `"ended":"replaced"`)
+}
+
+// after is time.After and now is time.Now; tests swap them to see the waits
+// Redial and Present pick and to move the clock.
+var (
+	after = time.After
+	now   = time.Now
+)
+
+// presentHeld is how long a presence must have lasted for its end to count
+// as Warren stopping rather than a loop of Presents replacing each other.
+const presentHeld = 2 * time.Second
+
+// presentFastTries is how many failed renewals in a row, after a presence
+// that held, wait the fast 100 ms before the wait grows.
+const presentFastTries = 20
+
+// presentWait is Present's schedule. After a presence that held (Warren
+// stopped) the renewals are 100 ms apart for the first presentFastTries
+// failures (Warren is back within a second), then the wait doubles to a
+// second. A presence that ended at once, or failed beyond the fast phase,
+// grows from 100 ms to a second, and one that another Present replaced waits
+// a second, so two loops cannot replace each other many times a second.
+func presentWait(fails int, wait time.Duration, held, replaced, failed bool) (int, time.Duration) {
+	const fast, slow = 100 * time.Millisecond, time.Second
+	switch {
+	case replaced:
+		return presentFastTries, slow
+	case held:
+		return 0, fast
+	case failed && fails < presentFastTries:
+		return fails + 1, fast
+	default:
+		return presentFastTries, min(max(wait*2, fast), slow)
+	}
+}
+
+// jitter spreads d by up to 30% either way, so the streams of one program do
+// not all dial again in the same instant after a restart. A variable so
+// tests can pin it.
+var jitter = func(d time.Duration) time.Duration {
+	return d - d*3/10 + time.Duration(rand.Int64N(int64(d)*6/10+1))
 }
 
 // Dial opens a stream to the service at address ("svc@node"), speaking
@@ -280,19 +344,25 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 
 // Redial keeps one stream to address open: it dials, calls use with the
 // stream, and when use returns (the stream ended, or Warren restarted and cut
-// it) dials again after a backoff that grows from 100 ms to 30 s and starts
-// over once a stream has held for 10 s. A Warren restart cuts every stream,
-// so a long-lived stream needs this or its own copy of it. use owns the
-// stream and should close it. Redial returns when ctx ends, or when Warren
-// refuses the open for a reason that will not change (a 4xx other than 404,
-// 408 and 429: bad address, or this service is not allowed to open it). A 403
-// with code CodeUnendorsed is the exception: endorsements reach nodes
-// asynchronously, so Redial keeps trying, never faster than every 5 seconds.
+// it) dials again. A stream that held for 10 s is redialled at once, and the
+// retries after it are every 100 ms for the first 20 failures (a Warren
+// restart takes under a second), then with a backoff that grows from 200 ms
+// to 30 s. A Redial that has not yet held a stream backs off from 200 ms, so
+// many of them started against a target that is not up do not each hammer
+// the local Warren. Each wait is spread by up to 30% either way, so the
+// streams of one program do not dial in lockstep.
+// A Warren restart cuts every stream, so a long-lived stream needs this or
+// its own copy of it. use owns the stream and should close it. Redial returns
+// when ctx ends, or when Warren refuses the open for a reason that will not
+// change (a 4xx other than 404, 408 and 429: bad address, or this service is
+// not allowed to open it). A 403 with code CodeUnendorsed is the exception:
+// endorsements reach nodes asynchronously, so Redial keeps trying, never
+// faster than every 5 seconds (after the jitter, so that is a hard minimum).
 func (c *Client) Redial(ctx context.Context, address, protocol string, use func(net.Conn) error) error {
-	const minWait, maxWait = 100 * time.Millisecond, 30 * time.Second
-	wait := minWait
+	// Outside the fast phase until a stream has held.
+	fails, wait := redialFastTries, time.Duration(0)
 	for ctx.Err() == nil {
-		start := time.Now()
+		start := now()
 		conn, err := c.Dial(ctx, address, protocol)
 		unendorsed := false
 		if err != nil {
@@ -308,11 +378,10 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 			_ = use(conn)
 			conn.Close()
 		}
-		if time.Since(start) > 10*time.Second {
-			wait = minWait
-		}
-		// The floor is only for this sleep: the backoff keeps its own state.
-		d := wait
+		fails, wait = redialWait(fails, wait, err == nil && now().Sub(start) > 10*time.Second)
+		// The floor is only for this sleep, after the jitter: the schedule
+		// keeps its own state.
+		d := jitter(wait)
 		if unendorsed {
 			d = max(d, unendorsedWait)
 		}
@@ -320,9 +389,27 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 		case <-after(d):
 		case <-ctx.Done():
 		}
-		wait = min(wait*2, maxWait)
 	}
 	return ctx.Err()
+}
+
+// redialFastTries is how many failures in a row, after a stream that held,
+// wait the fast 100 ms before the wait grows.
+const redialFastTries = 20
+
+// redialWait is Redial's schedule: after a stream that held (held), no wait
+// and a fresh count of failures; then 100 ms for the first 20 failures in a
+// row, then a wait that doubles from 200 ms to 30 s.
+func redialWait(fails int, wait time.Duration, held bool) (int, time.Duration) {
+	const fast, maxWait = 100 * time.Millisecond, 30 * time.Second
+	switch {
+	case held:
+		return 0, 0
+	case fails < redialFastTries:
+		return fails + 1, fast
+	default:
+		return fails + 1, min(max(wait*2, 2*fast), maxWait)
+	}
 }
 
 // Stream is a stream opened to this service.

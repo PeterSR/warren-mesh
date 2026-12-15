@@ -22,7 +22,8 @@ import (
 
 var (
 	binsOnce sync.Once
-	binsDir  string
+	binsDir  string // the devbins output, set only once it is built
+	binsRoot string // the temporary directory that holds it
 	binsErr  error
 )
 
@@ -36,11 +37,11 @@ func builtBins(t *testing.T) string {
 			binsErr = err
 			return
 		}
-		if binsDir, err = os.MkdirTemp("", "devbins"); err != nil {
+		if binsRoot, err = os.MkdirTemp("", "devbins"); err != nil {
 			binsErr = err
 			return
 		}
-		dir := filepath.Join(binsDir, "bin")
+		dir := filepath.Join(binsRoot, "bin")
 		cmd := exec.Command("go", "run", "./scripts/devbins", "-o", dir)
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -57,8 +58,8 @@ func builtBins(t *testing.T) string {
 
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if binsDir != "" {
-		os.RemoveAll(filepath.Dir(binsDir))
+	if binsRoot != "" {
+		os.RemoveAll(binsRoot)
 	}
 	os.Exit(code)
 }
