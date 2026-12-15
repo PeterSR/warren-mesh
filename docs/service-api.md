@@ -223,13 +223,16 @@ that carries nothing for hours stays open.
 
 A stream ends when either side closes it, when the member loses its
 membership or the grant that allowed the stream ends, or when Warren decides
-the link to the other node is dead. Warren probes each peer session about
-every 3 seconds of silence and declares the peer dead if a probe is not
-answered within 3 more, so a node that was killed or cut off the network
-is noticed in at most about 6 seconds. Every stream to or from that node is
-then reset: your read or write fails with a connection reset, and no end of
-file is sent, so it cannot be mistaken for a clean end. Open the stream again
-to recover.
+the link to the other node is dead. Warren probes each peer session after
+2 seconds of silence and declares the peer dead if the probe is not answered
+within 4 more, so a node that was killed or cut off the network is noticed in
+about 6 seconds. A node that closes its session on purpose is not dead: its
+streams stay. When the peer is declared dead, every stream to or from that
+node is reset, and your read or write fails with a connection reset. (If the
+far Warren was killed, its kernel may close the channel first, and you see an
+end of file or a reset, whichever arrives first.) A stream opened while no
+session to that node is up gets no such signal. Open the stream again to
+recover.
 
 That is all Warren promises. It adds no keepalive of its own inside a stream,
 and a service that wants to know sooner than the link does, or that the other

@@ -541,23 +541,32 @@ before the open is proved). The `IdleTimeout` in the supervisor API is that
 local API's and does not touch streams.
 
 A quiet stream cannot tell that its peer is gone, so liveness is the
-session's job. Each session to a peer runs HTTP/2 over two pipes, and each
-pipe pings after 3 seconds without a frame and closes after 3 seconds
-without an answer (`peer.SessionPings`). When a pipe ends on its own (ping
-unanswered, transport broke, far end closed it) rather than because this node
-closed the session, the node interrupts every stream to and from that peer
-(`Node.lostChan`, in the stream guard). An interrupt resets the sockets, so
-the caller sees a reset. The bound is 6 seconds, plus the time the session
-takes to notice a cleanly closed connection (none). Streams carry no pings
-of their own: a service that needs an end to end check does it inside the
-stream.
+session's job. Each session to a peer runs HTTP/2 over two pipes. A pipe
+pings after 2 seconds without a frame and closes after a ping stays
+unanswered for 4 seconds, so a dead peer is declared in about 6 seconds
+(the answer can queue behind a sync page on a slow link, hence the generous
+timeout). An idle session costs a ping and its answer per pipe every few
+seconds, roughly 100 to 200 bytes per second per peer with TCP overhead.
+
+When a pipe ends and this node did not close the session, and the pipe did
+not end with an EOF or a reset from the far node (which means its kernel is
+alive and it closed the pipe on purpose, as a guard, a failed sync or a
+policy change does), the session is lost. When the last session with that
+member is lost, the node interrupts every stream to and from it (`lostChan`,
+in the stream guard). Another live session with the member, for example on a
+new path after roaming, keeps the streams. An interrupt resets the sockets,
+so the caller sees a reset. A stream opened while no session to the peer is
+up gets no loss signal. Streams carry no pings of their own: a service that
+needs an end to end check does it inside the stream.
 
 Opening a stream to a remote service over an up link costs one link dial, one
-TLS handshake (mutual, 1 round trip on TLS 1.3), one upgrade request (1 round
-trip) and the dial of the target's socket on the far node, so about 3 round
-trips on a TCP link: roughly 3 times the round trip time plus CPU. Over an in-memory pipe (no network, so the handshake and request alone) an open took 1.1 to 2.4 ms on a development machine, so on a LAN or the internet the round trips dominate. Reusing the session's
-connection would need a stream framing inside HTTP/2 with half close and
-interrupt semantics, which is a redesign, and is not done.
+mutual TLS handshake (1 round trip on TLS 1.3), one upgrade request (1 round
+trip) and the dial of the target's socket on the far node: about 3 round trips
+on a TCP link, plus CPU. Over an in-memory pipe, with no network, an open took
+1.1 to 2.4 ms on a development machine, so on a LAN or the internet the round
+trips dominate. Reusing the session's connection would need a stream framing
+inside HTTP/2 with half close and interrupt semantics, which is a redesign,
+and is not done.
 
 ## Services and streams
 

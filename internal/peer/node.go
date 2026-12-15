@@ -5,11 +5,14 @@ package peer
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/linkapi"
@@ -164,7 +167,7 @@ func New(engine *receive.Engine, key *nodekey.Key, opt Options) (*Node, error) {
 	}
 	n := &Node{
 		engine: engine, key: key, admit: opt.Admit, sponsoring: opt.Sponsoring, joined: opt.Joined, routes: opt.Routes, preauth: make(chan struct{}, maxPreauth),
-		acceptTimeout: acceptHandshakeTimeout, pings: SessionPings, lost: map[string]chan struct{}{},
+		acceptTimeout: acceptHandshakeTimeout, pings: sessionPings, lost: map[string]chan struct{}{},
 		storeEpoch: epoch, hostListen: !opt.DialOnly, hostRelay: !opt.NoRelay,
 		changed: make(chan struct{}), sessions: map[sessionKey]*Session{}, pulling: map[string]chan struct{}{},
 		leaveUploads: map[string]leaveUpload{},
@@ -183,17 +186,13 @@ func New(engine *receive.Engine, key *nodekey.Key, opt Options) (*Node, error) {
 	return n, nil
 }
 
-// SessionPings is how fast a session notices that its peer is gone: a pipe
-// that heard nothing for Send pings, and one ping unanswered for Timeout
-// ends the pipe, so a dead peer is declared within 6 s. The pings of the two
-// sides count as traffic for each other, so an idle session costs about one
-// tiny frame per pipe every few seconds.
-var SessionPings = h2c.Pings{Send: 3 * time.Second, Timeout: 3 * time.Second}
+// sessionPings: a pipe silent for 2 s pings, and a ping unanswered for 4 s
+// ends it, so a dead peer is declared in about 6 s. The timeout is generous
+// because the answer can queue behind a sync page on a slow link.
+var sessionPings = h2c.Pings{Send: 2 * time.Second, Timeout: 4 * time.Second}
 
-// lostChan is closed when a session with key ends without this node having
-// ended it (the transport broke, a ping went unanswered, or the far end
-// closed it). A stream to key takes it before its channel exists, so a loss
-// in between is not missed.
+// lostChan is closed when the last session with key ends from loss. A stream
+// takes it before its channel exists, so a loss in between is not missed.
 func (n *Node) lostChan(key string) <-chan struct{} {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -203,17 +202,6 @@ func (n *Node) lostChan(key string) <-chan struct{} {
 		n.lost[key] = ch
 	}
 	return ch
-}
-
-// peerLost wakes every stream guard of key: the link they ride is down.
-func (n *Node) peerLost(key string) {
-	n.mu.Lock()
-	ch := n.lost[key]
-	delete(n.lost, key)
-	n.mu.Unlock()
-	if ch != nil {
-		close(ch)
-	}
 }
 
 const relayGenerationKey = "relay-generation"
@@ -313,6 +301,11 @@ type Session struct {
 	client      *http.Client
 	clientReady chan struct{}
 	closed      bool
+	// ended is set (under node.mu) once a pipe of the session ended on its
+	// own, so a later check for another live session skips this one.
+	ended bool
+	// peerEnded: a pipe read EOF or a reset, so the far node ended it.
+	peerEnded atomic.Bool
 }
 
 func (s *Session) Key() string           { return s.id.key }
@@ -434,6 +427,7 @@ func (n *Node) pairedClient(ctx context.Context, key string) (*http.Client, erro
 // route's backoff. c is not moved afterwards: the transport closes it through
 // this handle.
 func (s *Session) setClient(c *own.Conn) *http.Client {
+	s.noteEnd(c)
 	client, gone := h2c.ConnClientPings(c, s.node.pings)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.client = client
@@ -510,19 +504,68 @@ func (s *Session) watch() {
 	}
 }
 
-func (s *Session) serve(c *own.Conn) {
-	defer s.Close()
-	_ = h2c.ServeConnPings(s.ctx, c, s.node.counted(http.HandlerFunc(s.servePeer)), s.node.pings)
-	s.lostUnlessClosed()
+// noteEnd makes c record whether the far node ended it, before h2 uses it.
+func (s *Session) noteEnd(c *own.Conn) {
+	_ = c.Layer(func(under net.Conn) net.Conn { return &endNote{Conn: under, ended: &s.peerEnded} })
 }
 
-// lostUnlessClosed tells the streams of the peer that a pipe of the session
-// ended on its own. Close cancels the context before it closes a pipe, so a
-// live context here means this node did not end it.
-func (s *Session) lostUnlessClosed() {
-	if s.ctx.Err() == nil {
-		s.node.peerLost(s.id.key)
+// endNote sees an EOF or a reset: the far kernel is alive and closed the pipe
+// on purpose, so it is not a lost peer. A lost ping closes the pipe with no
+// failed read, and a transport error (timeout, unreachable) is neither.
+type endNote struct {
+	net.Conn // own:ok a read observer in the view own.Layer swaps in, as TLS is
+	ended    *atomic.Bool
+}
+
+func (e *endNote) note(err error) {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) {
+		e.ended.Store(true)
 	}
+}
+
+func (e *endNote) Read(b []byte) (int, error) {
+	n, err := e.Conn.Read(b)
+	e.note(err)
+	return n, err
+}
+
+func (e *endNote) Write(b []byte) (int, error) {
+	n, err := e.Conn.Write(b)
+	e.note(err)
+	return n, err
+}
+
+// lostUnlessClosed runs when a pipe of the session ended. Unless this node
+// closed the session or the far node ended the pipe, the peer is lost: its
+// streams are reset, once no other session with the key is left. Marking the
+// session ended and firing are one step under node.mu.
+func (s *Session) lostUnlessClosed() {
+	n := s.node
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if s.closed || s.ended {
+		return
+	}
+	s.ended = true
+	if s.peerEnded.Load() {
+		return
+	}
+	for _, inbound := range []bool{false, true} {
+		if o := n.sessions[sessionKey{s.id.key, inbound}]; o != nil && o != s && !o.closed && !o.ended {
+			return
+		}
+	}
+	if ch := n.lost[s.id.key]; ch != nil {
+		delete(n.lost, s.id.key)
+		close(ch)
+	}
+}
+
+func (s *Session) serve(c *own.Conn) {
+	defer s.Close()
+	s.noteEnd(c)
+	_ = h2c.ServeConnPings(s.ctx, c, s.node.counted(http.HandlerFunc(s.servePeer)), s.node.pings)
+	s.lostUnlessClosed()
 }
 
 func (s *Session) pull(client *http.Client) {

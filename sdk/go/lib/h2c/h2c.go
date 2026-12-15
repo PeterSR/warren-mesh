@@ -21,11 +21,12 @@ const MaxStreams = 256
 
 // Pings sets when an idle connection is probed: Send is how long nothing may
 // arrive before a ping goes out, Timeout how long its answer may take. A
-// connection whose peer is dead ends within Send+Timeout.
+// connection whose peer is dead ends within Send+Timeout. A zero Send turns
+// pings off and a zero Timeout means 15 s.
 type Pings struct{ Send, Timeout time.Duration }
 
 // DefaultPings suits the plugin sockets and the SDK.
-var DefaultPings = Pings{Send: 30 * time.Second, Timeout: 15 * time.Second}
+func DefaultPings() Pings { return Pings{Send: 30 * time.Second, Timeout: 15 * time.Second} }
 
 func config(p Pings) *http.HTTP2Config {
 	return &http.HTTP2Config{MaxConcurrentStreams: MaxStreams, StrictMaxConcurrentRequests: true, SendPingTimeout: p.Send, PingTimeout: p.Timeout}
@@ -41,7 +42,7 @@ func protocols() *http.Protocols {
 // c over: c is closed by the time it returns, so no request is served after
 // that.
 func ServeConn(ctx context.Context, c *own.Conn, h http.Handler) error {
-	return ServeConnPings(ctx, c, h, DefaultPings)
+	return ServeConnPings(ctx, c, h, DefaultPings())
 }
 
 // ServeConnPings is ServeConn with its own ping timing.
@@ -66,7 +67,7 @@ func IsDialError(err error) bool {
 // Client is an HTTP/2 client over the connections dial makes. It keeps one
 // open while idle.
 func Client(dial func(ctx context.Context) (net.Conn, error)) *http.Client {
-	return clientPings(dial, DefaultPings)
+	return clientPings(dial, DefaultPings())
 }
 
 func clientPings(dial func(ctx context.Context) (net.Conn, error), p Pings) *http.Client {
@@ -112,7 +113,7 @@ func ConnClient(c *own.Conn) *http.Client {
 // Keep after this call: the transport's Close would then be refused, close
 // nothing, and gone would not fire from the transport.
 func ConnClientGone(c *own.Conn) (*http.Client, <-chan struct{}) {
-	return ConnClientPings(c, DefaultPings)
+	return ConnClientPings(c, DefaultPings())
 }
 
 // ConnClientPings is ConnClientGone with its own ping timing.
