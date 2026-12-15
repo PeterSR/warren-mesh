@@ -89,8 +89,11 @@ func RefuseStream(c *own.Conn, status int, code, detail string) {
 // is not the incarnation inc, the one membership was checked against, and
 // stops watching when the stream ends (c.Done). It frees nothing: the
 // stream's owner closes c, and an interrupted stream ends the owner's pipe.
+// It also interrupts when lost closes: a session with the peer ended on its
+// own, which is how a dead peer or a broken link is found (see SessionPings),
+// since an idle stream carries no traffic of its own to find it with.
 // It reports false, with c interrupted, if the node cannot run it any more.
-func (n *Node) guard(ctx context.Context, key string, inc uint64, c *own.Conn, inbound bool) bool {
+func (n *Node) guard(ctx context.Context, key string, inc uint64, c *own.Conn, inbound bool, lost <-chan struct{}) bool {
 	if !n.spawn(func() {
 		for {
 			current, _, allowed, changed := n.engine.Channel(key)
@@ -110,6 +113,9 @@ func (n *Node) guard(ctx context.Context, key string, inc uint64, c *own.Conn, i
 				return
 			case <-changed:
 			case <-settings:
+			case <-lost:
+				c.Interrupt()
+				return
 			case <-ctx.Done():
 				c.Interrupt()
 				return
@@ -133,6 +139,7 @@ func (n *Node) answerStream(ctx context.Context, c *own.Conn, key string, o open
 		_ = refuse(c, http.StatusForbidden, "not-member", err)
 		return nil
 	}
+	lost := n.lostChan(key)
 	n.mu.Lock()
 	h := n.streams
 	n.mu.Unlock()
@@ -141,7 +148,7 @@ func (n *Node) answerStream(ctx context.Context, c *own.Conn, key string, o open
 		return nil
 	}
 	return func() {
-		n.guard(ctx, key, inc, c, true)
+		n.guard(ctx, key, inc, c, true, lost)
 		handed := c.Keep()
 		if !n.spawn(func() { h(ctx, key, req, handed) }) {
 			_ = handed.Close() // still ours: nobody took it
@@ -171,6 +178,7 @@ func (n *Node) OpenStream(ctx context.Context, link Link, address, expected stri
 	if !allowed {
 		return nil, receive.ErrNotMember
 	}
+	lost := n.lostChan(expected)
 	c, err := dial(ctx, link, address, expected, n.key)
 	if err != nil {
 		return nil, &RouteError{Err: err}
@@ -193,7 +201,7 @@ func (n *Node) OpenStream(ctx context.Context, link Link, address, expected stri
 	}); err != nil {
 		return nil, err
 	}
-	if !n.guard(context.Background(), expected, inc, c, false) {
+	if !n.guard(context.Background(), expected, inc, c, false, lost) {
 		return nil, errors.New("peer: the node is shutting down") // the deferred CloseUnlessKept closes c
 	}
 	return c.Keep(), nil

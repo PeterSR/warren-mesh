@@ -72,6 +72,8 @@ type Node struct {
 	openSpent atomic.Int64
 	// acceptTimeout is acceptHandshakeTimeout; tests shorten it.
 	acceptTimeout time.Duration
+	// pings is how a session's pipes probe a silent peer; tests shorten it.
+	pings h2c.Pings
 
 	mu                    sync.Mutex
 	listen, relay         bool
@@ -82,6 +84,7 @@ type Node struct {
 	pulling               map[string]chan struct{}
 	leaveUploads          map[string]leaveUpload
 	streams               StreamHandler
+	lost                  map[string]chan struct{}
 	extra                 func(key string) http.Handler
 	manage                ManageHandler
 
@@ -161,8 +164,8 @@ func New(engine *receive.Engine, key *nodekey.Key, opt Options) (*Node, error) {
 	}
 	n := &Node{
 		engine: engine, key: key, admit: opt.Admit, sponsoring: opt.Sponsoring, joined: opt.Joined, routes: opt.Routes, preauth: make(chan struct{}, maxPreauth),
-		acceptTimeout: acceptHandshakeTimeout,
-		storeEpoch:    epoch, hostListen: !opt.DialOnly, hostRelay: !opt.NoRelay,
+		acceptTimeout: acceptHandshakeTimeout, pings: SessionPings, lost: map[string]chan struct{}{},
+		storeEpoch: epoch, hostListen: !opt.DialOnly, hostRelay: !opt.NoRelay,
 		changed: make(chan struct{}), sessions: map[sessionKey]*Session{}, pulling: map[string]chan struct{}{},
 		leaveUploads: map[string]leaveUpload{},
 	}
@@ -178,6 +181,39 @@ func New(engine *receive.Engine, key *nodekey.Key, opt Options) (*Node, error) {
 	}
 	engine.SetDirectChannel(n.hasDirect)
 	return n, nil
+}
+
+// SessionPings is how fast a session notices that its peer is gone: a pipe
+// that heard nothing for Send pings, and one ping unanswered for Timeout
+// ends the pipe, so a dead peer is declared within 6 s. The pings of the two
+// sides count as traffic for each other, so an idle session costs about one
+// tiny frame per pipe every few seconds.
+var SessionPings = h2c.Pings{Send: 3 * time.Second, Timeout: 3 * time.Second}
+
+// lostChan is closed when a session with key ends without this node having
+// ended it (the transport broke, a ping went unanswered, or the far end
+// closed it). A stream to key takes it before its channel exists, so a loss
+// in between is not missed.
+func (n *Node) lostChan(key string) <-chan struct{} {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	ch := n.lost[key]
+	if ch == nil {
+		ch = make(chan struct{})
+		n.lost[key] = ch
+	}
+	return ch
+}
+
+// peerLost wakes every stream guard of key: the link they ride is down.
+func (n *Node) peerLost(key string) {
+	n.mu.Lock()
+	ch := n.lost[key]
+	delete(n.lost, key)
+	n.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
 }
 
 const relayGenerationKey = "relay-generation"
@@ -398,7 +434,7 @@ func (n *Node) pairedClient(ctx context.Context, key string) (*http.Client, erro
 // route's backoff. c is not moved afterwards: the transport closes it through
 // this handle.
 func (s *Session) setClient(c *own.Conn) *http.Client {
-	client, gone := h2c.ConnClientGone(c)
+	client, gone := h2c.ConnClientPings(c, s.node.pings)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.client = client
 	// Wait joins the watcher. Once Wait has begun the watcher is skipped:
@@ -408,6 +444,7 @@ func (s *Session) setClient(c *own.Conn) *http.Client {
 		joined.Go(&s.node.wg, func() {
 			select {
 			case <-gone:
+				s.lostUnlessClosed()
 				s.Close()
 			case <-s.ctx.Done():
 			}
@@ -475,7 +512,17 @@ func (s *Session) watch() {
 
 func (s *Session) serve(c *own.Conn) {
 	defer s.Close()
-	_ = h2c.ServeConn(s.ctx, c, s.node.counted(http.HandlerFunc(s.servePeer)))
+	_ = h2c.ServeConnPings(s.ctx, c, s.node.counted(http.HandlerFunc(s.servePeer)), s.node.pings)
+	s.lostUnlessClosed()
+}
+
+// lostUnlessClosed tells the streams of the peer that a pipe of the session
+// ended on its own. Close cancels the context before it closes a pipe, so a
+// live context here means this node did not end it.
+func (s *Session) lostUnlessClosed() {
+	if s.ctx.Err() == nil {
+		s.node.peerLost(s.id.key)
+	}
 }
 
 func (s *Session) pull(client *http.Client) {

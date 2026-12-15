@@ -531,6 +531,34 @@ member, moves a mesh onto it when the other links of that member are stopped
 reaches directly over a route. Objects spread through other members (above);
 streams and the service directory do not.
 
+### Stream liveness and cost
+
+A stream is its own channel: a link connection, a mutual TLS handshake and a
+request that upgrades to raw bytes. Nothing on that path has an idle timeout
+(the timeouts that exist bound the handshake and the open, and are cleared
+once the stream is up; the 5 and 10 second limits on incoming channels apply
+before the open is proved). The `IdleTimeout` in the supervisor API is that
+local API's and does not touch streams.
+
+A quiet stream cannot tell that its peer is gone, so liveness is the
+session's job. Each session to a peer runs HTTP/2 over two pipes, and each
+pipe pings after 3 seconds without a frame and closes after 3 seconds
+without an answer (`peer.SessionPings`). When a pipe ends on its own (ping
+unanswered, transport broke, far end closed it) rather than because this node
+closed the session, the node interrupts every stream to and from that peer
+(`Node.lostChan`, in the stream guard). An interrupt resets the sockets, so
+the caller sees a reset. The bound is 6 seconds, plus the time the session
+takes to notice a cleanly closed connection (none). Streams carry no pings
+of their own: a service that needs an end to end check does it inside the
+stream.
+
+Opening a stream to a remote service over an up link costs one link dial, one
+TLS handshake (mutual, 1 round trip on TLS 1.3), one upgrade request (1 round
+trip) and the dial of the target's socket on the far node, so about 3 round
+trips on a TCP link: roughly 3 times the round trip time plus CPU. Over an in-memory pipe (no network, so the handshake and request alone) an open took 1.1 to 2.4 ms on a development machine, so on a LAN or the internet the round trips dominate. Reusing the session's
+connection would need a stream framing inside HTTP/2 with half close and
+interrupt semantics, which is a redesign, and is not done.
+
 ## Services and streams
 
 A **Service** object gives a Program an address in the mesh, `service@node`:

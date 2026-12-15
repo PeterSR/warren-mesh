@@ -7,6 +7,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A peer that stops answering is declared dead in about 6 seconds instead of 45: sessions between nodes ping after 3 seconds of silence and give a probe 3 seconds to be answered. Plugin sockets and the SDK keep the 30 and 15 second probes.
+
+### Fixed
+
+- A stream whose peer vanished without closing (the node killed, the network cut) stayed open until the OS gave up on the TCP connection or forever when idle. Warren now resets every stream to and from a peer when its session ends on its own, so both ends see a reset within about 6 seconds. Streams still carry no keepalive of their own and are never closed for being idle ([service API](docs/service-api.md#how-long-a-stream-lives)).
+
 ## [0.1.2] - 2026-12-15
 
 ### Security

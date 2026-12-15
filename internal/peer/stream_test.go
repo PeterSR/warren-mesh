@@ -98,7 +98,7 @@ func TestGuardInterruptsAStreamOfAnotherIncarnation(t *testing.T) {
 	defer far.Close()
 	c := own.Wrap(mine)
 	defer c.Close()
-	a.n.guard(a.ctx, b.fp(), inc+2, c, false)
+	a.n.guard(a.ctx, b.fp(), inc+2, c, false, nil)
 	testwait.Closed(t, c.Done(), "the guard to interrupt a stream of another incarnation")
 }
 
