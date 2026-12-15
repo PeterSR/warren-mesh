@@ -7,6 +7,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-15
+
+### Security
+
+- Releases are built with Go 1.26.12, which fixes five vulnerabilities in the standard library's `net/http` and `mime/multipart` (GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052).
+
 ### Added
 
 - `warren describe <kind> <name>`: a summary of one object (signer, the kind's columns, the Program's state, the objects that name it, its spec); also `describe peer <name>` and `describe member <name>`.
@@ -15,30 +21,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `warren api-resources` lists what the verbs take: each resource with its short names, whether it is a kind or a view, and the verbs it supports (get, describe, apply, edit, delete, logs, stop, start). A verb a resource does not support is refused with "X does not support Y".
 - `logs`, `stop` and `start` act on the kinds the registry marks runnable (only Program today). A bare name is looked for in every runnable kind; one match is acted on, several are refused with their `kind/name`, and `kind/name` picks one (`warren stop program/web`).
 - `sdk/go/meshtest`: a test helper for programs that run on Warren. `meshtest.Bins(t)` returns a directory of prebuilt Warren binaries named by `WARREN_TEST_BIN` (skips with the command when unset, fails with `WARREN_TEST_REQUIRE=1`), and `meshtest.New(t, meshtest.Options{})` starts a mesh of real nodes on the test host with scratch directories, loopback and ephemeral ports, and cleanup that survives a killed test binary (a lock on each root tells the next run its owner is gone); `Node.Command` and `Node.Run` run programs with the node's environment and PATH. `go run ./scripts/devbins -o <dir>` builds the binary set from the module registry with the release Go. It needs only `sdk/go` in the user's `go.mod` ([docs/testing-with-warren.md](docs/testing-with-warren.md)). Outside the compatibility promise until it has been released.
-
-### Changed
-
-- Commands are grouped. The lifecycle commands moved under two nouns: `warren mesh init|invite|join|leave|endorse|rollout skip` and `warren node install|uninstall|run|burrow|add|gc|db rollback|clock reset|check-upgrade|journal-info`. The old top level names are gone, with no alias (`add-node` too). Resource verbs (`get`, `describe`, `edit`, `apply`, `delete`, `logs`, `stop`, `start`), `status`, `members`, `peers`, `secret`, `bundle`, `preset` and `artifact` stay. The supervisor SDK, the burrow's remote install and the install script call the new names, so an existing install must be reinstalled: a node installed by an earlier version cannot start the new binary, or self-update to it, because its supervisor still calls `warren run`.
-
-- The `warren` command prints text by default instead of the control API's JSON: tables for `status`, `members`, `peers` and `get`, and one line for `mesh init`, `mesh join`, `mesh leave`, `node gc`, `mesh endorse`, `node clock reset`, `mesh rollout skip` and `peers label`, and `secret reveal` (without a value name) shows a table where it printed JSON. **Scripts that read the old JSON must pass `-o json`**, which prints what the default printed before (`get -o yaml` is now the whole answer as `-o json` says it, and `-o manifest` is the per-object documents). Every command that shows an answer takes `-o text|wide|json|yaml|name` (also `--output`) and `--no-headers`; text is the default whether or not standard output is a terminal. `warren get` takes a kind by its plural, singular or short name (`programs`, `prog`). `-o name` prints `kind/name` with a lower case kind, which `get` and `delete` take back; an unknown kind is refused. The objects list of the control API has a new `generation` field, and `get` shows it. `invite` still prints the code alone, and `-o json` gives `{"code": ...}` ([control API](docs/control-api.md#output-of-the-warren-command)). `apply`, `delete`, `stop`, `start`, `secret create` and `node add` now exit 1 with `not made: ...` on stderr, in text mode too, when an object was not made (not accepted, stale base, held, rolled back by its guard); they used to exit 0. `-o name` on a change lists only the objects that took effect. `-o` and `--no-headers` are refused where they would be ignored. `apply -f` keeps every number as written, so `get -o manifest | apply -f` gives back the same numbers, and refuses what JSON cannot say (`.inf`, `0x1F`, `+1`, `1_000`).
-
-### SDK
-
-- The Go SDK is now its own module, `github.com/warren-mesh/warren-mesh/sdk/go`, with packages at
-  `github.com/warren-mesh/warren-mesh/sdk/go/<pkg>`. Releases up to v0.1.1 shipped the SDK inside the
-  root module at `.../sdk/<pkg>`. The import paths differ, so there is no ambiguous import: rewrite
-  imports of `.../sdk/` to `.../sdk/go/` and run
-  `go get github.com/warren-mesh/warren-mesh/sdk/go@vNEXT && go mod tidy`, which also drops the root
-  module requirement if nothing else needs it. The SDK and Warren are tagged together, so the SDK has
-  the same version number as the Warren release.
-- The helpers that were internal to Warren (file and lock helpers, descriptor hand over, connection
-  ownership, upgrade, h2c, semver and others) are new under `sdk/go/lib/`, and the test helpers under
-  `sdk/go/testkit/`. Both are outside the compatibility promise and may change in any release.
-- `tcplink.MaxPending` and `tcplink.MaxPendingPerHost` are exported.
-- `go install <module>@<version>` of a Warren program is no longer a supported way to build it: releases
-  come from the release binaries and `install.sh`.
-
-### Added
 
 - A StoreAccess role with `keys: true` may ask `store.sock` for a key derived from the node key (`POST /v1/store/keys/derive`), separated by mesh id, program and purpose; and any role may read `GET /v1/store/self` (mesh id, node key, program, `active` or `leaving`). `sdk/store` gains `Self` and `DeriveKey`. An older Warren refuses the new `keys` field ([store API](docs/store-api.md#derived-keys)).
 
@@ -52,6 +34,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Commands are grouped. The lifecycle commands moved under two nouns: `warren mesh init|invite|join|leave|endorse|rollout skip` and `warren node install|uninstall|run|burrow|add|gc|db rollback|clock reset|check-upgrade|journal-info`. The old top level names are gone, with no alias (`add-node` too). Resource verbs (`get`, `describe`, `edit`, `apply`, `delete`, `logs`, `stop`, `start`), `status`, `members`, `peers`, `secret`, `bundle`, `preset` and `artifact` stay. The supervisor SDK, the burrow's remote install and the install script call the new names, so an existing install must be reinstalled: a node installed by an earlier version cannot start the new binary, or self-update to it, because its supervisor still calls `warren run`.
+
+- The `warren` command prints text by default instead of the control API's JSON: tables for `status`, `members`, `peers` and `get`, and one line for `mesh init`, `mesh join`, `mesh leave`, `node gc`, `mesh endorse`, `node clock reset`, `mesh rollout skip` and `peers label`, and `secret reveal` (without a value name) shows a table where it printed JSON. **Scripts that read the old JSON must pass `-o json`**, which prints what the default printed before (`get -o yaml` is now the whole answer as `-o json` says it, and `-o manifest` is the per-object documents). Every command that shows an answer takes `-o text|wide|json|yaml|name` (also `--output`) and `--no-headers`; text is the default whether or not standard output is a terminal. `warren get` takes a kind by its plural, singular or short name (`programs`, `prog`). `-o name` prints `kind/name` with a lower case kind, which `get` and `delete` take back; an unknown kind is refused. The objects list of the control API has a new `generation` field, and `get` shows it. `invite` still prints the code alone, and `-o json` gives `{"code": ...}` ([control API](docs/control-api.md#output-of-the-warren-command)). `apply`, `delete`, `stop`, `start`, `secret create` and `node add` now exit 1 with `not made: ...` on stderr, in text mode too, when an object was not made (not accepted, stale base, held, rolled back by its guard); they used to exit 0. `-o name` on a change lists only the objects that took effect. `-o` and `--no-headers` are refused where they would be ignored. `apply -f` keeps every number as written, so `get -o manifest | apply -f` gives back the same numbers, and refuses what JSON cannot say (`.inf`, `0x1F`, `+1`, `1_000`).
+
 - A node that has begun to leave keeps answering reads on `store.sock` (view, watch, `self`, derive, artifact download) to its programs until the wipe, and refuses every write. Before, every call was refused from that moment, so a link plugin that restarted during a leave could not rebuild its routes and the Leave stayed stranded ([store API](docs/store-api.md#while-the-node-is-leaving)).
 - `client.Dial` and the streams `client.Listen` hands out, like the admission plugin's session connection, are now backed by an internal connection type that has exactly one owner, instead of a bare `*net.UnixConn` (or a wrapper that appeared only when bytes were buffered). They are still `net.Conn`s and `client.CloseWrite` still half-closes them; it also closes a connection whose `CloseWrite` reports `errors.ErrUnsupported`, as it closes one with no `CloseWrite` (v0.1.1 and earlier returned the error and left it open); any other half close error is returned and leaves the connection open. What a program loses: `io.Copy` between a stream and a TCP connection no longer splices in the kernel (`TCPConn.ReadFrom` and `WriteTo` special-case `*net.UnixConn`), so each byte now passes through a user-space buffer; a type assertion to `*net.UnixConn`, `syscall.Conn` or `File()` (handing the descriptor to a child) no longer works; and `CloseRead` and the buffer-size setters are gone. A stream was a bare `*net.UnixConn` whenever no bytes were buffered behind the handshake, which on Linux was nearly always, so a program may well have relied on it, though it was never promised. The streams are `*own.Conn`s, and Go lets a program reach their exported methods by interface assertion: do not. `NetConn()` hands out the raw socket, so closing or half-closing it bypasses the connection's one owner, and `Keep()` moves ownership, after which the stream's own `Close` returns an error and closes nothing. `client.Dial` also checks that Warren switched to `warren-stream` (a bare 101 is an `*client.Error` that `Redial` does not retry), and a refusal with no error code carries the HTTP status text as its `Code`, from every call of the client.
 - A link plugin built on `sdk/link` now gives each connection it carries one owner, like the client SDK above. What a plugin author may notice: cancelling the context given to `Client.Run` or `Client.Incoming` now ends the channels they carry, in the handshake and while bytes are copied, including a context that had already ended when copying starts, where nothing is copied and both ends are closed at once (before, a cancelled context left a copying channel running until either end closed it, and a handshake with Warren ignored it), and a copy cut that way drops what had not been copied yet. A connection that is neither a socket nor takes deadlines cannot be woken by an interrupt, so the link closes it when the copy aborts, whatever the cause (a cancel, a copy error, a half close the other end cannot take), as v0.1.1 and earlier did when a copy ended with an error; a cancel is answered with nothing, also when it lands during a dial; a CONNECT request that does not arrive within 10 seconds now ends the connection without a 400, since the step that ran out of time has cut the connection (a request that arrives and does not parse still gets its 400); the connection a `Network` dials, and the one given to `Incoming`, are closed by the link as before, and when it is an `*own.Conn` the link now takes the handle over, so a handle the plugin kept can no longer close it. The socket that is handed over to Warren is never wrapped, and the plugin keeps its copy until Warren acknowledges, also across a cancel: once the ask has been read, a cancel does not cut the exchange short (sending the socket and waiting for the acknowledgement), which ends with the acknowledgement, the end of the connection or the hand over wait, and the plugin's connection to Warren is closed before the copy of the socket (the protocol document says the same). Nothing in the public API of `sdk/link` changed.
@@ -60,6 +46,22 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A stream to another node no longer picks a route at random among the routes to that node, which could pick one on a link that was stopped and fail at once with `502 offline` while another link carried the session (seen when moving a mesh from tcp to WireGuard). It takes a route on a link that is up, one on the link that carries the session first, and goes on to the next route if establishing the channel or authenticating the member fails before the stream open is sent. The routes of a stopped link, which stay when they were pinned or learned, now show `link down` in `status` instead of `up`, and are not dialled until the link is back.
   A route whose stream dial failed is tried after otherwise equal routes for 30 seconds, or until a successful stream or dial clears the failure.
+
+### SDK
+
+- The Go SDK is now its own module, `github.com/warren-mesh/warren-mesh/sdk/go`, with packages at
+  `github.com/warren-mesh/warren-mesh/sdk/go/<pkg>`. Releases up to v0.1.1 shipped the SDK inside the
+  root module at `.../sdk/<pkg>`. The import paths differ, so there is no ambiguous import: rewrite
+  imports of `.../sdk/` to `.../sdk/go/` and run
+  `go get github.com/warren-mesh/warren-mesh/sdk/go@v0.1.2 && go mod tidy`, which also drops the root
+  module requirement if nothing else needs it. The SDK and Warren are tagged together, so the SDK has
+  the same version number as the Warren release.
+- The helpers that were internal to Warren (file and lock helpers, descriptor hand over, connection
+  ownership, upgrade, h2c, semver and others) are new under `sdk/go/lib/`, and the test helpers under
+  `sdk/go/testkit/`. Both are outside the compatibility promise and may change in any release.
+- `tcplink.MaxPending` and `tcplink.MaxPendingPerHost` are exported.
+- `go install <module>@<version>` of a Warren program is no longer a supported way to build it: releases
+  come from the release binaries and `install.sh`.
 
 ## [0.1.1] - 2026-12-06
 
@@ -125,6 +127,7 @@ Initial release.
 - A node serves its peers only the artifacts its own mesh names, since the store is shared by every mesh on the machine. A node that fetched a bundle but is in any state short of applied (such as `conflict`, `held`, `waiting-for-signer`, or a core preset waiting for its core binary) does not serve it or the artifacts it already fetched, so with the creator offline those nodes cannot help their peers ([updates](docs/updates.md#the-artifact-store)).
 - Releases for linux, darwin and windows on amd64 and arm64, with presets and bundles signed by minisign release keys built into `warren` ([RELEASING.md](RELEASING.md)).
 
-[Unreleased]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/warren-mesh/warren-mesh/releases/tag/v0.1.0

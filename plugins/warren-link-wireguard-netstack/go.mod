@@ -3,7 +3,7 @@ module github.com/warren-mesh/warren-mesh/plugins/warren-link-wireguard-netstack
 go 1.26.3
 
 require (
-	github.com/warren-mesh/warren-mesh/sdk/go v0.0.0-00010101000000-000000000000
+	github.com/warren-mesh/warren-mesh/sdk/go v0.1.2
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sys v0.50.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee

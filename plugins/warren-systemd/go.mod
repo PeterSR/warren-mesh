@@ -3,7 +3,7 @@ module github.com/warren-mesh/warren-mesh/plugins/warren-systemd
 go 1.26.3
 
 require (
-	github.com/warren-mesh/warren-mesh/sdk/go v0.0.0-00010101000000-000000000000
+	github.com/warren-mesh/warren-mesh/sdk/go v0.1.2
 	golang.org/x/sys v0.50.0
 )
 
