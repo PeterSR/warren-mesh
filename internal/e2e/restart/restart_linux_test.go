@@ -206,10 +206,12 @@ func restartGap(t *testing.T, m *meshtest.Mesh, logPath string, idx int) (signal
 	// The age wait is a poll on the clock, as a session age is not observable
 	// from here. A peer session that has lived longer than redialAfter (5 s,
 	// internal/mesh) is redialled at once when it ends; a younger one backs
-	// off, which is not the restart of a node that has been up for a while.
+	// off, and a stream that has held less than 10 s (client.Redial's rule)
+	// is redialled with a backoff too: neither is the restart of a node and
+	// a stream that have been up for a while.
 	log := readLog(logPath)
 	upSince := log[len(log)-1].at
-	testwait.For(t, "the peer sessions to be old enough", func() bool { return time.Since(upSince) > 6*time.Second })
+	testwait.For(t, "the stream and the peer sessions to be old enough", func() bool { return time.Since(upSince) > 11*time.Second })
 	before := len(readLog(logPath))
 	n := m.Nodes()[idx]
 	pid := warrenPID(n)

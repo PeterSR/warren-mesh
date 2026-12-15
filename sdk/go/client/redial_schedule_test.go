@@ -10,6 +10,10 @@ import (
 // 100 ms (Warren is back within about a second), and only a long run of
 // failures backs off.
 func TestRedialWait(t *testing.T) {
+	// A new Redial starts outside the fast phase.
+	if _, wait := redialWait(redialFastTries, 0, false); wait != 200*time.Millisecond {
+		t.Fatalf("first failure of a new Redial: wait %v, want 200ms", wait)
+	}
 	fails, wait := redialWait(7, 3*time.Second, true)
 	if fails != 0 || wait != 0 {
 		t.Fatalf("after a stream that held: %d failures, wait %v", fails, wait)

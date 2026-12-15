@@ -209,8 +209,9 @@ func retryable(status int) bool {
 // (Warren stopped) the first 20 failed renewals are 100 ms apart, so a
 // restarted Warren has the service again within a fraction of a second. A
 // presence that ended at once grows from 100 ms to a second, and one that
-// another Present of this instance replaced is renewed after a second. Any other 4xx (a bad protocol list, say) cannot get better
-// by asking again: Present returns it as an *Error.
+// another Present of this instance replaced is renewed after a second. Any
+// other 4xx (a bad protocol list, say) cannot get better by asking again:
+// Present returns it as an *Error.
 func (c *Client) Present(ctx context.Context, protocols []string) error {
 	body := "{}"
 	if protocols != nil {
@@ -344,9 +345,11 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 // Redial keeps one stream to address open: it dials, calls use with the
 // stream, and when use returns (the stream ended, or Warren restarted and cut
 // it) dials again. A stream that held for 10 s is redialled at once, and the
-// retries after it start over: every 100 ms for the first 20 failures since
-// the last stream that held (a Warren restart takes about a second), then
-// with a backoff that grows from 200 ms to 30 s. Each wait is spread by up
+// retries after it are every 100 ms for the first 20 failures (a Warren
+// restart takes about a second), then with a backoff that grows from 200 ms
+// to 30 s. A Redial that has not yet held a stream backs off from 200 ms, so
+// many of them started against a target that is not up do not each hammer
+// the local Warren. Each wait is spread by up
 // to 30% either way, so the streams of one program do not dial in lockstep.
 // A Warren restart cuts every stream, so a long-lived stream needs this or
 // its own copy of it. use owns the stream and should close it. Redial returns
@@ -356,7 +359,8 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 // endorsements reach nodes asynchronously, so Redial keeps trying, never
 // faster than every 5 seconds (after the jitter, so that is a hard minimum).
 func (c *Client) Redial(ctx context.Context, address, protocol string, use func(net.Conn) error) error {
-	fails, wait := 0, time.Duration(0)
+	// Outside the fast phase until a stream has held.
+	fails, wait := redialFastTries, time.Duration(0)
 	for ctx.Err() == nil {
 		start := now()
 		conn, err := c.Dial(ctx, address, protocol)
@@ -389,15 +393,19 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 	return ctx.Err()
 }
 
+// redialFastTries is how many failures in a row, after a stream that held,
+// wait the fast 100 ms before the wait grows.
+const redialFastTries = 20
+
 // redialWait is Redial's schedule: after a stream that held (held), no wait
 // and a fresh count of failures; then 100 ms for the first 20 failures in a
 // row, then a wait that doubles from 200 ms to 30 s.
 func redialWait(fails int, wait time.Duration, held bool) (int, time.Duration) {
-	const fast, fastTries, maxWait = 100 * time.Millisecond, 20, 30 * time.Second
+	const fast, maxWait = 100 * time.Millisecond, 30 * time.Second
 	switch {
 	case held:
 		return 0, 0
-	case fails < fastTries:
+	case fails < redialFastTries:
 		return fails + 1, fast
 	default:
 		return fails + 1, min(max(wait*2, 2*fast), maxWait)

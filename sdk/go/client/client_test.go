@@ -186,7 +186,7 @@ func TestRedialHeldRule(t *testing.T) {
 		name string
 		move time.Duration
 		want time.Duration // after the pinned jitter
-	}{{"held", 11 * time.Second, 0}, {"short", time.Second, 70 * time.Millisecond}} {
+	}{{"held", 11 * time.Second, 0}, {"short", time.Second, 140 * time.Millisecond}} {
 		t.Run(c.name, func(t *testing.T) {
 			defer client.PinJitterLow()()
 			var offset atomic.Int64
