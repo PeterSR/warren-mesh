@@ -354,7 +354,7 @@ carried over to the new process, and a stream that was open ends for both
 ends. Warren does not try to keep it alive. It keeps the interruption short
 instead. Measured with two nodes on one host (SIGTERM to Warren, the
 supervisor starts it again), from the old process stopping to a new stream
-carrying a round trip: about 0.2 to 0.8 s, of which the supervisor's relaunch
+carrying a round trip: about 0.3 to 0.5 s, of which the supervisor's relaunch
 and Warren's startup are 0.2 to 0.3 s. The rest is the plugin Links
 reconnecting (100 ms first retry), the peer session coming back, and the
 service's presence being renewed (100 ms). A peer session younger than 5 s is

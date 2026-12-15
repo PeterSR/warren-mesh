@@ -223,7 +223,7 @@ func restartGap(t *testing.T, m *meshtest.Mesh, logPath string, idx int) (signal
 	var ev []event
 	// The bound only catches a gross regression (a stream that does not come
 	// back, or a backoff that has grown far past the fast phase): a restart
-	// took 0.2 to 0.8 s when this was measured and 1.2 to 3 s before it was
+	// took 0.3 to 0.5 s when this was measured and 1.2 to 3 s before it was
 	// shortened, so a slower Redial or Present can still pass. Do not tighten
 	// it; the schedules are pinned by unit tests.
 	testwait.ForUpTo(t, restartBound, "the stream to break and work again", func() bool {
