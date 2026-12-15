@@ -14,7 +14,7 @@ import (
 // release sets it to the tag's core without its v; a release candidate's
 // suffix is stamped at build time (prerelease), not kept here, so a
 // development build always sorts below every candidate of its release.
-const Release = "0.1.2"
+const Release = "0.1.3"
 
 // channel is "release" in the builds the release workflow makes, which stamps
 // it and prerelease with -ldflags "-X github.com/warren-mesh/warren-mesh/sdk/go/version.channel=release
