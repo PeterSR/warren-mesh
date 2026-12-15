@@ -16,6 +16,7 @@ const (
 	BadRequest    = "bad-request"
 	TooLarge      = "too-large"
 	Refused       = "refused"
+	Unendorsed    = "unendorsed"
 	NoTarget      = "no-target"
 	NoService     = "no-service"
 	Version       = "version"
@@ -36,6 +37,7 @@ var statuses = map[string]int{
 	BadRequest:    http.StatusBadRequest,
 	TooLarge:      http.StatusRequestEntityTooLarge,
 	Refused:       http.StatusForbidden,
+	Unendorsed:    http.StatusForbidden,
 	NoTarget:      http.StatusNotFound,
 	NoService:     http.StatusNotFound,
 	Version:       http.StatusConflict,

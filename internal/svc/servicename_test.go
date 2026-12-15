@@ -114,6 +114,123 @@ func TestStreamAndQueryPinnedClaims(t *testing.T) {
 	} else if err, ok := err.(net.Error); ok && err.Timeout() {
 		t.Fatal("verified stream did not close on revocation")
 	}
-	refused("caller@laptop")
+	wire.Set(HeaderFrom, "caller@laptop")
+	rc, err := a.OpenStream(ctx, b.Self(), wire)
+	if rc != nil {
+		rc.Close()
+	}
+	wantErr(t, err, 403, "unendorsed")
 	testwait.For(t, "revoked query match removed", func() bool { return len(query(uid)) == 0 })
+}
+
+// A caller that fails only on a claim that can still arrive is told
+// unendorsed; a caller that fails on the address stays refused; and the same
+// open succeeds once the endorsement lands.
+func TestStreamUnendorsedThenEndorsed(t *testing.T) {
+	a, b := pair(t, "laptop", "server")
+	ctx := context.Background()
+	notes := publish(t, b, object.KindServiceName, "notes", struct{}{})
+	uid := notes.Object.Metadata.UID
+	allow := selector.PeerRules{{Address: "caller@laptop", ServiceName: uid}}
+	if err := b.reg.Add(Spec{ID: "echo", Allow: allow}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.reg.Add(Spec{ID: "caller", Reach: rules("echo@server")}); err != nil {
+		t.Fatal(err)
+	}
+	serveIn(t, b, "echo", echoAll(make(chan inbound, 4)))
+	present(t, b, "echo")
+	waitDir(t, a, "echo@server", true)
+	open := func(from string) error {
+		wire := http.Header{}
+		wire.Set(HeaderTo, "echo@server")
+		wire.Set(HeaderFrom, from)
+		c, err := a.OpenStream(ctx, b.Self(), wire)
+		if c != nil {
+			c.Close()
+		}
+		return err
+	}
+	wantErr(t, open("caller@laptop"), 403, "unendorsed")
+	wantErr(t, open("other@laptop"), 403, "refused")
+	// The code survives the hop through the caller's own node.
+	if c, err := openStream(a.sock("caller"), "echo@server", ""); err == nil {
+		c.Close()
+		t.Fatal("opened without the endorsement")
+	} else {
+		wantErr(t, err, 403, "unendorsed")
+	}
+	if _, err := b.Engine().EndorseServiceClaim(a.Self(), "ServiceName:"+uid, false); err != nil {
+		t.Fatal(err)
+	}
+	testwait.For(t, "endorsement lets the caller in", func() bool { return open("caller@laptop") == nil })
+}
+
+// The caller-side reach check answers like the allow check: unendorsed when
+// the target fails it only on a claim that can still arrive, refused when a
+// non-claim part fails.
+func TestReachUnendorsedThenEndorsed(t *testing.T) {
+	a, b := pair(t, "laptop", "server")
+	notes := publish(t, a, object.KindServiceName, "notes", struct{}{})
+	uid := notes.Object.Metadata.UID
+	if err := b.reg.Add(Spec{ID: "echo", Allow: rules("caller@laptop")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.reg.Add(Spec{ID: "caller", Reach: selector.PeerRules{{Address: "echo@*", ServiceName: uid}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.reg.Add(Spec{ID: "narrow", Reach: selector.PeerRules{{Address: "other@*", ServiceName: uid}}}); err != nil {
+		t.Fatal(err)
+	}
+	serveIn(t, b, "echo", echoAll(make(chan inbound, 4)))
+	present(t, b, "echo")
+	waitDir(t, a, "echo@server", true)
+	if c, err := openStream(a.sock("narrow"), "echo@server", ""); err == nil {
+		c.Close()
+		t.Fatal("opened outside reach")
+	} else {
+		wantErr(t, err, 403, "refused")
+	}
+	if c, err := openStream(a.sock("caller"), "echo@server", ""); err == nil {
+		c.Close()
+		t.Fatal("opened before the target held the claim")
+	} else {
+		wantErr(t, err, 403, "unendorsed")
+	}
+	if _, err := a.Engine().EndorseServiceClaim(b.Self(), "ServiceName:"+uid, false); err != nil {
+		t.Fatal(err)
+	}
+	testwait.For(t, "endorsement puts the target in reach", func() bool {
+		c, err := openStream(a.sock("caller"), "echo@server", "")
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	})
+}
+
+// A node-wide inbound policy that fails on a claim stays refused: only the
+// service's own allow rules can answer unendorsed.
+func TestInboundPolicyClaimStaysRefused(t *testing.T) {
+	a, b := pair(t, "laptop", "server")
+	ctx := context.Background()
+	notes := publish(t, b, object.KindServiceName, "notes", struct{}{})
+	uid := notes.Object.Metadata.UID
+	publish(t, b, object.KindNodePolicy, "node", map[string]any{
+		"accept":  []any{},
+		"inbound": selector.PeerRules{{Address: "caller@laptop", ServiceName: uid}},
+	})
+	if err := b.reg.Add(Spec{ID: "echo", Allow: rules("caller@laptop")}); err != nil {
+		t.Fatal(err)
+	}
+	serveIn(t, b, "echo", echoAll(make(chan inbound, 4)))
+	present(t, b, "echo")
+	wire := http.Header{}
+	wire.Set(HeaderTo, "echo@server")
+	wire.Set(HeaderFrom, "caller@laptop")
+	c, err := a.OpenStream(ctx, b.Self(), wire)
+	if c != nil {
+		c.Close()
+	}
+	wantErr(t, err, 403, "refused")
 }
