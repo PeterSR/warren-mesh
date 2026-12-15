@@ -89,7 +89,7 @@ func RefuseStream(c *own.Conn, status int, code, detail string) {
 // is not the incarnation inc, the one membership was checked against, and
 // stops watching when the stream ends (c.Done). It frees nothing: the
 // stream's owner closes c, and an interrupted stream ends the owner's pipe.
-// It also interrupts when lost closes: a session with the peer over this link was lost.
+// It also interrupts when lost closes (the session over this link was lost).
 // It reports false, with c interrupted, if the node cannot run it any more.
 func (n *Node) guard(ctx context.Context, key string, inc uint64, c *own.Conn, inbound bool, lost <-chan struct{}) bool {
 	if !n.spawn(func() {

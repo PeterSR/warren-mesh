@@ -9,6 +9,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `sdk/go/lib/h2c` gains `Pings`, `DefaultPings`, `ServeConnPings` and `ConnClientPings` to set how an idle connection is probed (the defaults are unchanged). The package is under `lib/`, outside the compatibility promise.
 - A peer that stops answering is declared dead in about 6 seconds instead of 45: sessions between nodes ping after 2 seconds of silence and give a probe 4 seconds to be answered. Plugin sockets and the SDK keep the 30 and 15 second probes.
 
 ### Fixed

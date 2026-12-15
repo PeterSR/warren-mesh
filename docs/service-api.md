@@ -233,8 +233,7 @@ sees end of file and a write fails with a broken pipe, the same as when the far
 side closes it. Treat an end you did not ask for as a lost stream and open it
 again. (If the far Warren was killed, its kernel may close the channel first,
 with the same effect.) A stream to a node that had no session up when the
-stream opened has nothing to lose: it gets the signal if a session comes up
-later and is lost.
+stream opened gets the signal if a session comes up later and is lost.
 
 That is all Warren promises. It adds no keepalive of its own inside a stream,
 and a service that wants to know sooner than the link does, or that the other

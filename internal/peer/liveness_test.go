@@ -117,7 +117,7 @@ func (l *holeLink) Dial(ctx context.Context, address string) (*own.Conn, error) 
 }
 
 // liveNodes makes two joined, listening nodes on real sockets that probe a
-// quiet peer every 50 ms and give up on an answer after (a scaled) 2 s.
+// quiet peer every 50 ms and give up on an answer after (a scaled) 4 s.
 func liveNodes(t *testing.T) (h *harness, a, b *testNode) {
 	t.Helper()
 	h = newHarness(t)
@@ -128,7 +128,7 @@ func liveNodes(t *testing.T) (h *harness, a, b *testNode) {
 	b.join(a)
 	must(t, a.n.SetPolicy(true, false))
 	must(t, b.n.SetPolicy(true, false))
-	fast := h2c.Pings{Send: 50 * time.Millisecond, Timeout: testwait.Scale(2 * time.Second)}
+	fast := h2c.Pings{Send: 50 * time.Millisecond, Timeout: testwait.Scale(4 * time.Second)}
 	a.n.pings, b.n.pings = fast, fast
 	return h, a, b
 }
@@ -214,9 +214,14 @@ func TestFarSideSessionCloseLeavesStreamsUp(t *testing.T) {
 	defer in.Close()
 
 	b.n.CloseSessions(a.fp(), time.Duration(1<<62))
-	// The session is removed after its loss was judged, so once it is gone
-	// the streams have had their chance to be reset.
-	testwait.For(t, "alpha to drop its session with beta", func() bool { return !a.hasSession(b.fp(), false) && !a.hasSession(b.fp(), true) })
+	// A session that is gone is not yet judged: wait for both its pipes.
+	testwait.For(t, "alpha to judge both pipes of its session with beta", func() bool { return a.n.judged.Load() >= 2 })
+	// The loss is decided before a pipe counts as judged, so no stream was
+	// woken for good if this is zero.
+	if n := a.n.lostFired.Load() + b.n.lostFired.Load(); n != 0 {
+		t.Fatalf("%d stream channels were closed as lost after the far node closed a session on purpose", n)
+	}
+	carries(t, out, in, "after the far side closed a session")
 	up(t, out, "alpha's stream after the far node closed a session")
 	up(t, in, "beta's stream after it closed a session")
 	carries(t, out, in, "after the far side closed a session")
@@ -245,7 +250,11 @@ func TestALostLinkResetsOnlyItsStreams(t *testing.T) {
 	defer in.Close()
 
 	l1.hole.Store(true)
-	testwait.For(t, "the sessions over L1 to be lost", func() bool { return !a.hasSession(b.fp(), false) && !b.hasSession(a.fp(), true) })
+	testwait.For(t, "both pipes of both sessions over L1 to be judged", func() bool { return a.n.judged.Load() >= 2 && b.n.judged.Load() >= 2 })
+	if n := a.n.lostFired.Load() + b.n.lostFired.Load(); n != 0 {
+		t.Fatalf("%d stream channels were closed as lost, but the stream's link was up", n)
+	}
+	carries(t, out, in, "over L2 after L1 was lost")
 	up(t, out, "beta's stream over L2 after L1 was lost")
 	up(t, in, "alpha's stream over L2 after L1 was lost")
 	carries(t, out, in, "over L2 after L1 was lost")
@@ -253,4 +262,26 @@ func TestALostLinkResetsOnlyItsStreams(t *testing.T) {
 	l2.hole.Store(true)
 	testwait.Closed(t, out.Done(), "beta's end to be interrupted when L2 went silent")
 	testwait.Closed(t, in.Done(), "alpha's end to be interrupted when L2 went silent")
+}
+
+// A stream on a link that has no session (the dial fell back to it) is reset
+// when the member's session over another link is lost: nothing else would.
+func TestALostSessionResetsStreamsOnLinksWithNone(t *testing.T) {
+	h, a, b := liveNodes(t)
+	taken := takeStreams(b.n)
+	l1, l3 := &holeLink{h: h}, &holeLink{h: h}
+	defer l1.release()
+	defer l3.release()
+	s, err := a.n.Connect(WithVia(a.ctx, "L1"), l1, b.name, b.fp())
+	must(t, err)
+	defer s.Close()
+	out, err := a.n.OpenStream(WithVia(a.ctx, "L3"), l3, b.name, b.fp(), nil)
+	must(t, err)
+	defer out.Close()
+	in, _ := testwait.Recv(t, taken, "beta's handler to take the stream")
+	defer in.Close()
+
+	l1.hole.Store(true)
+	testwait.Closed(t, out.Done(), "alpha's end to be interrupted when the only session was lost")
+	testwait.Closed(t, in.Done(), "beta's end to be interrupted when the only session was lost")
 }

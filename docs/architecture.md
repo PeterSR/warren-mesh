@@ -553,22 +553,36 @@ A pipe that ends is judged by silence, not by its error: when h2 gives up on a
 ping this node shuts the socket down, which reads as an EOF exactly as a far
 close does. The session is lost if nothing arrived on the pipe for longer than
 the ping interval plus half the answer timeout (a live peer is heard every
-couple of seconds and a far close arrives within one ping round), or if the
-read failed with a reset (a far host that rebooted, or a NAT or firewall that
-lost the flow, answers with one). A session this node closed on purpose
-(`Session.Close`: a guard, a policy change, the node stopping) is never judged,
-and neither is a pipe the far node closed, as a guard, a failed sync or a
-policy change there does.
+couple of seconds and a far close is assumed to arrive within one ping round),
+or if a read or write on a TCP pipe failed with a reset (a far host that
+rebooted, or a NAT or firewall that lost the flow, answers with one; on a unix
+socket link a reset only means the far end closed with data unread). Silence is
+measured with a clock that keeps running while the machine is suspended. A
+session this node closed on purpose (`Session.Close`: a guard, a policy
+change, a close from the API) is never judged. A session that ended by an
+error, a stop or a cancelled context is, and a healthy one is not lost by it.
+Nor is a pipe the far node closed, as a guard, a failed sync or a policy change
+there does.
+
+The threshold is a trade-off. It sits inside the range a healthy but stalled
+pipe can reach (an answer queued behind a large sync page), where a far close
+would read as lost, and a far close whose FIN is lost and retransmitted later
+reads as lost too. Both are rare and cost an unneeded reopen. Limiting what
+the pipes keep unsent (`TCP_NOTSENT_LOWAT`) is a possible follow-up.
 
 A lost session interrupts every stream to and from that member over the same
-link (`lostChan`, keyed by member and link, in the stream guard): streams on
-another link stay, so a roaming member whose old path went silent does not
-lose its streams on the new one. The interrupt is an abort of the local
-socket, so the caller sees the stream end (EOF on a read, a broken pipe on a
-write). The table has an entry only for the members and links streams were
-opened on. A stream opened while no session to the member is up gets the
-signal if a session comes up later and is lost. Streams carry no pings of
-their own: a service that needs an end to end check does it inside the stream.
+link (`lostChan`, keyed by member and link, in the stream guard), and those on
+the member's other links that have no live session with it (a stream dial falls
+back to another link, and nothing else would end those). Streams on a link
+that has a live session stay, so a member that roams to another link does not
+lose the streams it opened there. A roam to a new address on the same link can
+reset streams opened on the new path during the up to 6 seconds before the old
+session is declared lost. The interrupt is an abort of the local socket, so
+the caller sees the stream end (EOF on a read, a broken pipe on a write). The
+table has an entry per member and link a stream was opened on. A stream opened
+while no session to the member is up gets the signal if a session comes up
+later and is lost. Streams carry no pings of their own: a service that needs
+an end to end check does it inside the stream.
 
 Opening a stream to a remote service over an up link costs one link dial, one
 mutual TLS handshake (1 round trip on TLS 1.3), one upgrade request (1 round
