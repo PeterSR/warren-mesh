@@ -68,6 +68,7 @@ type Node struct {
 	peer     *peer.Node
 	invites  *invite.Book
 	pinned   map[routeKey]string
+	kick     chan struct{}        // a link came up: look at the routes now, not at the next tick
 	reported map[routeKey]bool    // routes the links reported, under mu
 	learnMu  sync.Mutex           // one learnRoute at a time
 	learned  []learnedRoute       // routes back to the nodes this one sponsored, under mu
@@ -175,7 +176,7 @@ func Open(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &Node{cfg: cfg, log: cfg.Log, key: k, db: db, links: map[string]*link{}, routes: map[routeKey]*routeState{}, pinned: map[routeKey]string{}, reported: map[routeKey]bool{}, asked: map[string]time.Time{}, joins: make(chan struct{}, 4)}
+	n := &Node{cfg: cfg, log: cfg.Log, key: k, db: db, links: map[string]*link{}, routes: map[routeKey]*routeState{}, pinned: map[routeKey]string{}, reported: map[routeKey]bool{}, asked: map[string]time.Time{}, joins: make(chan struct{}, 4), kick: make(chan struct{}, 1)}
 	n.ctx, n.cancel = context.WithCancel(context.Background())
 	fail := func(err error) (*Node, error) {
 		_ = db.Close()
@@ -486,6 +487,10 @@ func (n *Node) setRoutes(id string, rs []linkapi.Route) {
 		n.reported[routeKey{id, r.Address}] = true
 	}
 	if rs != nil {
+		select {
+		case n.kick <- struct{}{}:
+		default:
+		}
 		// The link is up (nil says it went down): its routes that were
 		// found with it down are not known to be anything yet, until
 		// their next look.
@@ -561,6 +566,7 @@ func (n *Node) run(ctx context.Context) {
 		n.dialRound(ctx)
 		select {
 		case <-t.C:
+		case <-n.kick:
 		case <-ctx.Done():
 			return
 		}

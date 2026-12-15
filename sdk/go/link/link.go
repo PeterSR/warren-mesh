@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
@@ -150,7 +151,11 @@ func (c *Client) Run(ctx context.Context) error {
 	if hi <= 0 {
 		hi = 30 * time.Second
 	}
-	back := lo
+	// The first retries are flat and short, so a Warren restart (which cuts
+	// this request) is reconnected to at once; a long run of failures backs
+	// off. A hold that lasted 30 s starts the count over.
+	const fastTries = 20
+	back, fails := lo, 0
 	for ctx.Err() == nil {
 		start := time.Now()
 		err := c.hold(ctx)
@@ -159,13 +164,18 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		c.log().Debug("link down", "err", err)
 		if time.Since(start) > 30*time.Second {
-			back = lo
+			back, fails = lo, 0
 		}
+		wait := back
+		if fails++; fails > fastTries {
+			back = min(back*2, hi)
+			wait = back
+		}
+		wait = wait - wait*3/10 + time.Duration(rand.Int64N(int64(wait)*6/10+1))
 		select {
-		case <-time.After(back):
+		case <-time.After(wait):
 		case <-ctx.Done():
 		}
-		back = min(back*2, hi)
 	}
 	return ctx.Err()
 }

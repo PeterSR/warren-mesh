@@ -44,6 +44,9 @@ type Plugin struct {
 // New makes a plugin.
 func New(cfg Config) *Plugin {
 	cfg.Tag = tailscale.NormaliseTag(cfg.Tag)
+	// The link client keeps its own default (a restarted Warren is
+	// reconnected to fast); the 1 s default is for the listen retry loop.
+	clientMin := cfg.BackoffMin
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 10 * time.Second
 	}
@@ -61,7 +64,7 @@ func New(cfg Config) *Plugin {
 	}
 	p := &Plugin{cfg: cfg, api: tailscale.NewLocalAPI(cfg.Socket), log: cfg.Log}
 	p.client = &link.Client{Socket: p.linkSock(), Net: tsNet{&p.selfIP}, Log: cfg.Log,
-		DialTimeout: cfg.DialTimeout, BackoffMin: cfg.BackoffMin, BackoffMax: cfg.BackoffMax}
+		DialTimeout: cfg.DialTimeout, BackoffMin: clientMin, BackoffMax: cfg.BackoffMax}
 	return p
 }
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -194,9 +195,11 @@ func retryable(status int) bool {
 // Present keeps this service present (up) until ctx ends, renewing the
 // presence if Warren restarts. protocols may be nil (the component's own).
 // A network error (Warren is not there), 5xx, 404, 408 or 429 is retried
-// after 100 ms, growing to a second; so is a presence that ended because
-// Warren stopped, so a restarted Warren has the service again as soon as it
-// can take it. Any other 4xx (a bad protocol list, say) cannot get better
+// after 100 ms, growing to a second. So is a presence that ended after it
+// held for a while (Warren stopped), so a restarted Warren has the service
+// again within a fraction of a second; one that ended at once, or because
+// another Present of this instance replaced it, is asked for again at the
+// slow pace. Any other 4xx (a bad protocol list, say) cannot get better
 // by asking again: Present returns it as an *Error.
 func (c *Client) Present(ctx context.Context, protocols []string) error {
 	body := "{}"
@@ -204,12 +207,12 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 		b, _ := json.Marshal(map[string]any{"protocols": protocols})
 		body = string(b)
 	}
-	// A held presence ends when Warren stops, so it is asked for again at
-	// once; failures back off from 100 ms to a second.
-	wait := 100 * time.Millisecond
+	var wait time.Duration
 	for ctx.Err() == nil {
 		req, _ := http.NewRequestWithContext(ctx, "PUT", "http://warren/v1/service/presence", strings.NewReader(body))
 		req.Header.Set("X-Warren-Instance", c.instance)
+		start := time.Now()
+		held, replaced := false, false
 		resp, err := c.hc.Do(req)
 		if err == nil {
 			if resp.StatusCode >= 400 && !retryable(resp.StatusCode) {
@@ -218,18 +221,45 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 				return e
 			}
 			if resp.StatusCode < 400 {
-				wait = 100 * time.Millisecond
+				held = time.Since(start) > presentHeld
+				tail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+				replaced = strings.Contains(string(tail), `"ended":"replaced"`)
 			}
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 		}
+		wait = presentWait(wait, held, replaced)
 		select {
-		case <-time.After(wait):
+		case <-time.After(jitter(wait)):
 		case <-ctx.Done():
 		}
-		wait = min(wait*2, time.Second)
 	}
 	return ctx.Err()
+}
+
+// presentHeld is how long a presence must have lasted for its end to count
+// as Warren stopping rather than a loop of Presents replacing each other.
+const presentHeld = 2 * time.Second
+
+// presentWait is Present's schedule: 100 ms after a presence that held,
+// growing to a second after one that did not or that failed, and a second
+// after one that another Present replaced.
+func presentWait(wait time.Duration, held, replaced bool) time.Duration {
+	const fast, slow = 100 * time.Millisecond, time.Second
+	switch {
+	case replaced:
+		return slow
+	case held:
+		return fast
+	default:
+		return min(max(wait*2, fast), slow)
+	}
+}
+
+// jitter spreads d by up to 30% either way, so the streams of one program do
+// not all dial again in the same instant after a restart.
+func jitter(d time.Duration) time.Duration {
+	return d - d*3/10 + time.Duration(rand.Int64N(int64(d)*6/10+1))
 }
 
 // Dial opens a stream to the service at address ("svc@node"), speaking
@@ -277,9 +307,10 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 // Redial keeps one stream to address open: it dials, calls use with the
 // stream, and when use returns (the stream ended, or Warren restarted and cut
 // it) dials again. A stream that held for 10 s is redialled at once, and the
-// retries after it start over: every 100 ms for the first 20 failures in a
-// row (a Warren restart takes about a second, and a person at a terminal
-// should barely notice), then with a backoff that grows from 200 ms to 30 s.
+// retries after it start over: every 100 ms for the first 20 failures since
+// the last stream that held (a Warren restart takes about a second), then
+// with a backoff that grows from 200 ms to 30 s. Each wait is spread by up
+// to 30% either way, so the streams of one program do not dial in lockstep.
 // A Warren restart cuts every stream, so a long-lived stream needs this or
 // its own copy of it. use owns the stream and should close it. Redial returns
 // when ctx ends, or when Warren refuses the open for a reason that will not
@@ -301,7 +332,7 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 		}
 		fails, wait = redialWait(fails, wait, err == nil && time.Since(start) > 10*time.Second)
 		select {
-		case <-time.After(wait):
+		case <-time.After(jitter(wait)):
 		case <-ctx.Done():
 		}
 	}

@@ -29,7 +29,8 @@ import (
 
 var (
 	binsOnce sync.Once
-	binsDir  string
+	binsDir  string // the devbins output, set only once it is built
+	binsRoot string // the temporary directory that holds it
 	binsErr  error
 )
 
@@ -46,11 +47,11 @@ func builtBins(t *testing.T) string {
 			binsErr = err
 			return
 		}
-		if binsDir, err = os.MkdirTemp("", "devbins"); err != nil {
+		if binsRoot, err = os.MkdirTemp("", "devbins"); err != nil {
 			binsErr = err
 			return
 		}
-		dir := filepath.Join(binsDir, "bin")
+		dir := filepath.Join(binsRoot, "bin")
 		cmd := exec.Command("go", "run", "./scripts/devbins", "-o", dir)
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -73,8 +74,8 @@ func TestMain(m *testing.M) {
 		return
 	}
 	code := m.Run()
-	if binsDir != "" {
-		os.RemoveAll(filepath.Dir(binsDir))
+	if binsRoot != "" {
+		os.RemoveAll(binsRoot)
 	}
 	os.Exit(code)
 }
@@ -200,10 +201,11 @@ const restartBound = 5 * time.Second
 // when the stream broke and when it worked again.
 func restartGap(t *testing.T, m *meshtest.Mesh, logPath string, idx int, sig syscall.Signal) (signalled, down, up time.Time) {
 	t.Helper()
-	// A peer session that has lived a few seconds is redialled at once when
-	// it ends (internal/mesh redialAfter); a younger one backs off, which is
-	// not the restart of a node that has been up for a while.
-	upSince := readLog(logPath)[len(readLog(logPath))-1].at
+	// A peer session that has lived longer than redialAfter (5 s,
+	// internal/mesh) is redialled at once when it ends; a younger one backs
+	// off, which is not the restart of a node that has been up for a while.
+	log := readLog(logPath)
+	upSince := log[len(log)-1].at
 	testwait.For(t, "the peer sessions to be old enough", func() bool { return time.Since(upSince) > 6*time.Second })
 	before := len(readLog(logPath))
 	n := m.Nodes()[idx]
@@ -216,9 +218,9 @@ func restartGap(t *testing.T, m *meshtest.Mesh, logPath string, idx int, sig sys
 		t.Fatal(err)
 	}
 	var ev []event
-	// The bound is a safety net far above what a restart costs (about a
-	// second before this was shortened, under half of it after): it fails a
-	// Redial that backs off like it used to, not a loaded machine.
+	// The bound is a safety net well above what a restart costs (0.3 to
+	// 0.8 s measured, 1.2 to 3 s before it was shortened): it fails a Redial
+	// that backs off like it used to, not a loaded machine.
 	testwait.ForUpTo(t, restartBound, "the stream to break and work again", func() bool {
 		ev = readLog(logPath)
 		return len(ev) >= before+2 && ev[len(ev)-1].kind == "up"

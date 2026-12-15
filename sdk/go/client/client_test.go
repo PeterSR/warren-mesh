@@ -71,25 +71,21 @@ func TestPresentRetriesA503(t *testing.T) {
 	}
 }
 
-// A presence that Warren ended (it stopped) is asked for again at once, not
-// after a second: until it lands the service cannot be reached, and a restart
-// should not cost the stream a second more than it must. The bound is far
-// under the old second and generous for a loaded machine.
-func TestPresentRenewsPromptlyAfterItEnds(t *testing.T) {
+// A presence that ended is renewed. The pace is TestPresentWait's.
+func TestPresentRenewsAfterItEnds(t *testing.T) {
 	var n atomic.Int32
 	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if n.Add(1) == 1 {
-			w.WriteHeader(200) // ends at once, as when Warren stops
-			return
-		}
 		w.WriteHeader(200)
+		if n.Add(1) == 1 {
+			return // ends at once, as when Warren stops
+		}
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- c.Present(ctx, nil) }()
-	testwait.ForUpTo(t, 800*time.Millisecond, "the presence to be asked for again", func() bool { return n.Load() >= 2 })
+	testwait.For(t, "the presence to be asked for again", func() bool { return n.Load() >= 2 })
 	cancel()
 	testwait.Recv(t, done, "Present to return")
 }

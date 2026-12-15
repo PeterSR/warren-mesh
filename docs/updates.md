@@ -357,9 +357,8 @@ supervisor starts it again), from the old process stopping to a new stream
 carrying a round trip: about 0.3 to 0.8 s, of which the supervisor's relaunch
 and Warren's startup are 0.2 to 0.3 s. The rest is the plugin Links
 reconnecting (100 ms first retry), the peer session coming back, and the
-service's presence being renewed (100 ms). A node that has run for less than
-5 s redials its peers with a backoff, so a restart soon after a start is
-slower.
+service's presence being renewed (100 ms). A peer session younger than 5 s is
+redialled with a backoff, so a restart soon after a start is slower.
 
 A program that holds a long-lived stream should use `client.Redial`
 (or do the same itself): the first dial after a stream that held for 10 s is

@@ -9,7 +9,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- A Warren restart costs a long-lived stream well under a second more than the restart itself (about 0.3 to 0.8 s in all on one host, from 1.2 to 3 s, longer with repeated restarts): `client.Redial` dials at once after a stream that held for 10 s and then every 100 ms for 20 tries before it backs off (it used to wait 100 ms growing to 30 s without starting over until a stream held 10 s); `client.Present` renews a presence that ended, or failed, after 100 ms growing to a second (it waited a second); a Link plugin built on `sdk/go/link` reconnects to a restarted Warren after 100 ms (`BackoffMin`, was 1 s); and Warren looks at a route whose link is down at its next round instead of a second later. What a restart costs a stream is in [docs/updates.md](docs/updates.md#what-a-restart-costs-a-stream).
+A Warren restart (or self-update) cut a long-lived stream for 1.2 to 1.6 s, and for 3 s or more when it repeated soon after, measured with two nodes on one host. It now costs about 0.3 to 0.8 s in all, most of it the supervisor starting Warren again. What a restart costs a stream is in [docs/updates.md](docs/updates.md#what-a-restart-costs-a-stream).
+
+- `client.Redial` dials at once after a stream that held for 10 s, then every 100 ms for 20 failures since the last stream that held, then backs off from 200 ms to 30 s. It used to wait 100 ms growing to 30 s, starting over only after a stream held 10 s. Waits are spread by up to 30% either way.
+- `client.Present` renews a presence that ended after holding for a while (Warren stopped) after 100 ms, and retries failures after 100 ms growing to a second. It waited a second. A presence replaced by another `Present` of the instance, or that ended at once, is still renewed at a second.
+- A Link plugin built on `sdk/go/link` (tcp, wireguard, ssh) reconnects to a restarted Warren after 100 ms, flat for 20 tries (`BackoffMin`, was 1 s growing). The tailscale plugin's listen retry keeps its 1 s default, and `sdk/go/admission` keeps its 1 s: an admission session is not on the stream path.
+- Warren looks at the routes of a link at once when the link comes up, and at the next round (within half a second) for a route whose link is down, instead of a second later.
 
 ## [0.1.2] - 2026-12-15
 
