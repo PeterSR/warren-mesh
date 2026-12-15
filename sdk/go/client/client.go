@@ -193,6 +193,9 @@ const CodeUnendorsed = "unendorsed"
 // CodeUnendorsed; a variable so tests can shorten it.
 var unendorsedWait = 5 * time.Second
 
+// after is time.After; tests swap it to see the waits Redial picks.
+var after = time.After
+
 // retryable says whether a refusal from Warren is worth trying again: 5xx
 // (Warren or the target is busy or going away), 404 (the endpoint or target
 // is not there yet, as when Warren is restarting), 408 and 429. Every other
@@ -308,7 +311,7 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 			wait = minWait
 		}
 		select {
-		case <-time.After(wait):
+		case <-after(wait):
 		case <-ctx.Done():
 		}
 		wait = min(wait*2, maxWait)

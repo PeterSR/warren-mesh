@@ -188,8 +188,8 @@ paths:
         code, for example `403 not-member` (the nodes do not prove membership
         of the same mesh to each other), `403 refused` (the remote node is not
         listening, `listen: false`), `403 unendorsed` (the target's `allow`
-        needs a claim the caller's node does not hold yet) or `503 not-available` (its policy cannot
-        be read now).
+        needs a claim the caller's node does not hold yet) or
+        `503 not-available` (its policy cannot be read now).
       parameters:
         - $ref: '#/components/parameters/Instance'
         - name: Connection

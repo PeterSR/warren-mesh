@@ -16,37 +16,40 @@ func (f factsFake) HasClaim(_, _ string) bool { return false }
 
 func TestClaimPending(t *testing.T) {
 	uid := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	yes := true
+	yes, no := true, false
 	peer := selector.Peer{Service: "x-backend", Node: factsFake{name: "laptop", key: "ed25519:k"}}
 	for _, c := range []struct {
-		name string
-		rule selector.PeerRule
-		want bool
+		name     string
+		rule     selector.PeerRule
+		want     bool
+		unpinned bool
 	}{
-		{"serviceName alone", selector.PeerRule{ServiceName: uid}, true},
-		{"address and serviceName", selector.PeerRule{Address: "x-backend@*", ServiceName: uid}, true},
-		{"verified", selector.PeerRule{Name: "x-*", Verified: &yes}, true},
-		{"node endorsed", selector.PeerRule{Name: "x-*", Node: &selector.NodeSelector{Endorsed: "label:a=b"}}, true},
-		{"node endorsed by", selector.PeerRule{Node: &selector.NodeSelector{Endorsed: "label:a=b", By: "self", Names: []string{"lap*"}}}, true},
-		{"wrong address", selector.PeerRule{Address: "other@*", ServiceName: uid}, false},
-		{"wrong name", selector.PeerRule{Name: "y-*", ServiceName: uid}, false},
-		{"wrong node name", selector.PeerRule{ServiceName: uid, Node: &selector.NodeSelector{Names: []string{"pi"}}}, false},
-		{"wrong node key", selector.PeerRule{ServiceName: uid, Node: &selector.NodeSelector{Keys: []string{"ed25519:z"}}}, false},
-		{"no claim part", selector.PeerRule{Name: "y-*"}, false},
-		{"operator", selector.PeerRule{Operator: true}, false},
+		{"serviceName alone", selector.PeerRule{ServiceName: uid}, true, false},
+		{"address and serviceName", selector.PeerRule{Address: "x-backend@*", ServiceName: uid}, true, false},
+		{"verified", selector.PeerRule{Name: "x-*", Verified: &yes}, true, false},
+		{"node endorsed", selector.PeerRule{Name: "x-*", Node: &selector.NodeSelector{Endorsed: "label:a=b"}}, true, false},
+		{"node endorsed by", selector.PeerRule{Node: &selector.NodeSelector{Endorsed: "label:a=b", By: "self", Names: []string{"lap*"}}}, true, false},
+		{"verified true, service not pinned", selector.PeerRule{Name: "x-*", Verified: &yes}, false, true},
+		{"verified false, pinned", selector.PeerRule{Name: "x-*", Verified: &no}, false, false},
+		{"wrong address", selector.PeerRule{Address: "other@*", ServiceName: uid}, false, false},
+		{"wrong name", selector.PeerRule{Name: "y-*", ServiceName: uid}, false, false},
+		{"wrong node name", selector.PeerRule{ServiceName: uid, Node: &selector.NodeSelector{Names: []string{"pi"}}}, false, false},
+		{"wrong node key", selector.PeerRule{ServiceName: uid, Node: &selector.NodeSelector{Keys: []string{"ed25519:z"}}}, false, false},
+		{"no claim part", selector.PeerRule{Name: "y-*"}, false, false},
+		{"operator", selector.PeerRule{Operator: true}, false, false},
 	} {
-		if got := claimPending(selector.PeerRules{c.rule}, peer); got != c.want {
+		if got := claimPending(selector.PeerRules{c.rule}, peer, !c.unpinned); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
 	// One rule that is only waiting is enough.
 	mixed := selector.PeerRules{{Name: "y-*"}, {ServiceName: uid}}
-	if !claimPending(mixed, peer) {
+	if !claimPending(mixed, peer, true) {
 		t.Error("mixed rules: want pending")
 	}
 	child := peer
 	child.Child = "c"
-	if claimPending(selector.PeerRules{{ServiceName: uid}}, child) {
+	if claimPending(selector.PeerRules{{ServiceName: uid}}, child, true) {
 		t.Error("a child caller never waits on a claim")
 	}
 }

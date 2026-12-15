@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -160,7 +161,15 @@ func TestRedial(t *testing.T) {
 // A 403 unendorsed is retried, and the wait between its tries has a floor;
 // any other 403 ends Redial.
 func TestRedialUnendorsed(t *testing.T) {
-	defer client.SetUnendorsedWait(time.Millisecond)()
+	floor := time.Second
+	defer client.SetUnendorsedWait(floor)()
+	var mu sync.Mutex
+	var waits []time.Duration
+	defer client.RecordRedialWaits(func(d time.Duration) {
+		mu.Lock()
+		waits = append(waits, d)
+		mu.Unlock()
+	})()
 	var n atomic.Int32
 	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if n.Add(1) <= 3 {
@@ -178,6 +187,17 @@ func TestRedialUnendorsed(t *testing.T) {
 	err := c.Redial(ctx, "x@y", "", func(net.Conn) error { cancel(); return nil })
 	if !errors.Is(err, context.Canceled) || n.Load() != 4 {
 		t.Fatalf("got %v after %d dials", err, n.Load())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(waits) < 3 {
+		t.Fatalf("waits %v", waits)
+	}
+	// Three refusals: each wait is at least the floor, and they still grow.
+	for i, w := range waits[:3] {
+		if w < floor || (i > 0 && w <= waits[i-1]) {
+			t.Fatalf("waits %v: want >= %v and growing", waits, floor)
+		}
 	}
 }
 

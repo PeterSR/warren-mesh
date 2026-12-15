@@ -341,7 +341,7 @@ func (r *Registry) toLocal(ctx context.Context, id, key string, caller selector.
 	from := callerAddress(caller, key)
 	if !ok {
 		if pending {
-			return nil, serr(403, "unendorsed", grammar.CleanDetail(from+" may not open streams to "+id+" until its endorsements arrive"))
+			return nil, serr(403, "unendorsed", grammar.CleanDetail(from+" may not open streams to "+id+" until its node's endorsements reach this node"))
 		}
 		return nil, serr(403, "refused", grammar.CleanDetail(from+" may not open streams to "+id))
 	}

@@ -87,7 +87,7 @@ func (e *Engine) CheckServicePeer(key string, peer selector.Peer, pinned string,
 	}
 	ok = rules == nil || matchesServiceRules(rules, peer)
 	ok = ok && *f.err == nil
-	return ok, verified, !ok && *f.err == nil && claimPending(rules, peer)
+	return ok, verified, !ok && *f.err == nil && e.mesh != "" && claimPending(rules, peer, pinned != "")
 }
 
 // ServiceFactsChanged wakes directory consumers after local peer labels change.
@@ -101,14 +101,20 @@ func (e *Engine) ServiceFactsChanged() {
 // an endorsement can still change (serviceName, verified, node endorsed and
 // by) and would match with them set aside. A part the peer's node controls
 // or that never changes by endorsement (address, name, node keys) keeps the
-// refusal final. A child caller never matches those parts at all.
-func claimPending(rules selector.PeerRules, peer selector.Peer) bool {
+// refusal final. verified waits on a claim only when the service is pinned
+// to a ServiceName and the rule wants true; otherwise it is a plain part. A
+// child caller never matches those parts at all.
+func claimPending(rules selector.PeerRules, peer selector.Peer, pinned bool) bool {
 	if peer.Child != "" {
 		return false
 	}
 	for _, rule := range rules {
 		relaxed := rule
-		relaxed.ServiceName, relaxed.Verified = "", nil
+		relaxed.ServiceName = ""
+		waitsVerified := pinned && rule.Verified != nil && *rule.Verified
+		if waitsVerified {
+			relaxed.Verified = nil
+		}
 		if n := rule.Node; n != nil {
 			c := *n
 			c.Endorsed, c.By = "", ""
@@ -117,11 +123,11 @@ func claimPending(rules selector.PeerRules, peer selector.Peer) bool {
 				relaxed.Node = nil
 			}
 		}
-		if rule.ServiceName == "" && rule.Verified == nil && (rule.Node == nil || rule.Node.Endorsed == "") {
+		if rule.ServiceName == "" && !waitsVerified && (rule.Node == nil || rule.Node.Endorsed == "") {
 			continue
 		}
 		bare := relaxed.Address == "" && relaxed.Name == "" && relaxed.Labels == "" && relaxed.Protocol == "" &&
-			relaxed.Node == nil && !relaxed.Operator
+			relaxed.Verified == nil && relaxed.Node == nil && !relaxed.Operator
 		if (bare || matchesServiceRules(selector.PeerRules{relaxed}, peer)) && rule.Validate() == nil {
 			return true
 		}
