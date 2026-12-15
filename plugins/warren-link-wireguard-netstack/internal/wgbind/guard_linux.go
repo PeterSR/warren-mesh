@@ -49,7 +49,7 @@ func attachEmptyDatagramFilter(fd int) error {
 // attaching before bind is the only way to leave no window in which an empty
 // datagram can be queued, with no fd hunting and a failed attach failing the
 // listen (so Open fails closed). Checked against
-// golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee on Go 1.26.11.
+// golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee on Go 1.26.12.
 // A wireguard-go upgrade MUST re-check this. A rename still builds and links
 // (the linkname then defines an orphan variable), so init panics if the list
 // is empty before our append: wireguard-go always appends its own hooks

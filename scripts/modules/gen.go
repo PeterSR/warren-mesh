@@ -290,7 +290,7 @@ func (t *tool) checkModules() []string {
 }
 
 // fixedGo matches a setup-go version that names one release, such as
-// go-version: "1.26.11". Values like stable and ${{ matrix.go }} are not fixed.
+// go-version: "1.26.12". Values like stable and ${{ matrix.go }} are not fixed.
 var fixedGo = regexp.MustCompile(`(?m)^\s*go-version:\s*["']?(\d+\.\d+\.\d+)["']?\s*(#.*)?$`)
 
 // checkReleaseGo compares every fixed go-version of the workflows with

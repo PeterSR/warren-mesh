@@ -23,7 +23,7 @@ const SDK = "sdk/go"
 // ReleaseGo is the Go release every release binary is built with. The release
 // workflow and every fixed go-version of the CI workflows carry the same
 // literal, which gen -check compares with this constant. Raise them together.
-const ReleaseGo = "1.26.11"
+const ReleaseGo = "1.26.12"
 
 // ToolchainRelease is the value of Binary.GoToolchain that ties a binary to
 // ReleaseGo.

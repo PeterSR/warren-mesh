@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # A fixed Go, so a release can be rebuilt bit for bit. Raise it with each Go patch release.
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: "**/go.sum"
           # A release is built from a clean module and build cache.
           cache: false
@@ -135,7 +135,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # The signing scripts are Go programs. The same fixed Go as the release job.
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: "**/go.sum"
           cache: false
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -204,6 +204,6 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: false
       - run: go run ./scripts/modules standalone "${GITHUB_REF_NAME#v}"
