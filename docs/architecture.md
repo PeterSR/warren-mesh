@@ -209,8 +209,8 @@ with a JSON error and the code in `X-Warren-Error`:
 | 403 | `untrusted` | join: the invite or the admission plugins refused, or 4 joins are already running |
 | 404 | `no-target` | an unknown peer endpoint |
 
-A `stream` open is refused by the service layer with `403 refused`, `404
-no-target`, `429 busy` or `502 offline` ([Services and streams](#services-and-streams)).
+A `stream` open is refused by the service layer with `403 refused`, `403
+unendorsed`, `404 no-target`, `429 busy` or `502 offline` ([Services and streams](#services-and-streams)).
 
 A `peer` open that succeeds is answered `101` with the answering node's own
 membership path, and the pipe switches to HTTP/2. The opener then dials a
@@ -749,7 +749,7 @@ can still write. The stream is closed when both directions have ended.
 Warren never reads or changes the bytes.
 
 When a stream cannot be opened, the caller gets a JSON error
-([service-api.md](service-api.md#errors)): `403 refused`, `404 no-target`,
+([service-api.md](service-api.md#errors)): `403 refused`, `403 unendorsed`, `404 no-target`,
 `429 busy`, `502 offline` (the service does not accept connections), `504
 lost`.
 

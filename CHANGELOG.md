@@ -9,11 +9,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The error code `unendorsed` (`403`) and `client.CodeUnendorsed`: a caller that fails some rule in the target's `allow`, or its own `reach`, only on a claim that can still arrive (a ServiceName, `verified` on a ServiceName-pinned service, a `label:` or `ServiceName:` `node.endorsed`; a revoked claim counts too).
 - `sdk/go/lib/handover.TCP` says whether a connection (a received socket included) is TCP. The package is under `lib/`, outside the compatibility promise.
+- `sdk/go/lib/h2c` gains `Pings`, `DefaultPings`, `ServeConnPings` and `ConnClientPings` to set how an idle connection is probed (the defaults are unchanged). The package is under `lib/`, outside the compatibility promise.
 
 ### Changed
 
-- `sdk/go/lib/h2c` gains `Pings`, `DefaultPings`, `ServeConnPings` and `ConnClientPings` to set how an idle connection is probed (the defaults are unchanged). The package is under `lib/`, outside the compatibility promise.
+- A stream refused only on such a claim now gets `403 unendorsed` instead of `403 refused`.
+- `client.Redial` no longer ends on every 403: a `403 unendorsed` is retried, never faster than every 5 seconds. Any other 403 still ends it.
 - A peer that stops answering is declared dead in about 6 seconds instead of 45: sessions between nodes ping after 2 seconds of silence and give a probe 4 seconds to be answered. Plugin sockets and the SDK keep the 30 and 15 second probes.
 
 ### Fixed

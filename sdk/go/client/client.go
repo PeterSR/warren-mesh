@@ -183,6 +183,19 @@ func (c *Client) Watch(ctx context.Context, q Query, f func([]Service)) error {
 	return ctx.Err()
 }
 
+// CodeUnendorsed is the code of a 403 for a caller that fails the target's
+// allow rules, or its own reach, only on claims that can still arrive (a
+// ServiceName, verified, node endorsed): the same open can succeed once the
+// endorsement reaches the node that checks the rule. Redial retries it, slowly.
+const CodeUnendorsed = "unendorsed"
+
+// unendorsedWait is the least Redial waits between tries that end in
+// CodeUnendorsed; a variable so tests can shorten it.
+var unendorsedWait = 5 * time.Second
+
+// after is time.After; tests swap it to see the waits Redial picks.
+var after = time.After
+
 // retryable says whether a refusal from Warren is worth trying again: 5xx
 // (Warren or the target is busy or going away), 404 (the endpoint or target
 // is not there yet, as when Warren is restarting), 408 and 429. Every other
@@ -272,17 +285,24 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 // so a long-lived stream needs this or its own copy of it. use owns the
 // stream and should close it. Redial returns when ctx ends, or when Warren
 // refuses the open for a reason that will not change (a 4xx other than 404,
-// 408 and 429: bad address, or this service is not allowed to open it).
+// 408 and 429: bad address, or this service is not allowed to open it). A 403
+// with code CodeUnendorsed is the exception: endorsements reach nodes
+// asynchronously, so Redial keeps trying, never faster than every 5 seconds.
 func (c *Client) Redial(ctx context.Context, address, protocol string, use func(net.Conn) error) error {
 	const minWait, maxWait = 100 * time.Millisecond, 30 * time.Second
 	wait := minWait
 	for ctx.Err() == nil {
 		start := time.Now()
 		conn, err := c.Dial(ctx, address, protocol)
+		unendorsed := false
 		if err != nil {
 			var e *Error
-			if errors.As(err, &e) && !retryable(e.Status) {
-				return err
+			if errors.As(err, &e) {
+				if e.Status == http.StatusForbidden && e.Code == CodeUnendorsed {
+					unendorsed = true
+				} else if !retryable(e.Status) {
+					return err
+				}
 			}
 		} else {
 			_ = use(conn)
@@ -291,8 +311,13 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 		if time.Since(start) > 10*time.Second {
 			wait = minWait
 		}
+		// The floor is only for this sleep: the backoff keeps its own state.
+		d := wait
+		if unendorsed {
+			d = max(d, unendorsedWait)
+		}
 		select {
-		case <-time.After(wait):
+		case <-after(d):
 		case <-ctx.Done():
 		}
 		wait = min(wait*2, maxWait)

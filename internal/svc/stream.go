@@ -180,8 +180,13 @@ func (r *Registry) open1(ctx context.Context, from origin, to, proto, sid string
 		cs = from.service.out
 	}
 	e := r.target(fp, name, childName)
-	if from.name() != Reserved && !r.reaches(reach, pin, e) {
-		return nil, serr(403, "refused", "target is outside reach")
+	if from.name() != Reserved {
+		if ok, pending := r.reachCheck(reach, pin, e); !ok {
+			if pending {
+				return nil, serr(403, "unendorsed", "target is outside reach until a claim it needs reaches this node, or is restored")
+			}
+			return nil, serr(403, "refused", "target is outside reach")
+		}
 	}
 	if proto == "" && len(e.Protocols) != 0 {
 		proto = e.Protocols[0]
@@ -280,11 +285,18 @@ func (r *Registry) target(key, name, child string) Entry {
 }
 
 func (r *Registry) reaches(rules selector.PeerRules, pin string, e Entry) bool {
+	ok, _ := r.reachCheck(rules, pin, e)
+	return ok
+}
+
+// reachCheck is reaches that also says whether the target fails the rules
+// only on claims that can still arrive.
+func (r *Registry) reachCheck(rules selector.PeerRules, pin string, e Entry) (ok, pending bool) {
 	if len(rules) == 0 {
-		return false
+		return false, false
 	}
-	match, _ := r.node.MatchServicePeer(e.key, e.facts(), pin, rules, false)
-	return match
+	ok, _, pending = r.node.CheckServicePeer(e.key, e.facts(), pin, rules, false)
+	return ok, pending
 }
 
 // toRemote opens a stream to a service on member fp. The result is the
@@ -337,9 +349,12 @@ func (r *Registry) toLocal(ctx context.Context, id, key string, caller selector.
 	if proto == "" && len(protos) > 0 {
 		proto = protos[0]
 	}
-	ok, verified, labels := r.authorize(spec, key, caller, proto, inbound)
+	ok, verified, labels, pending := r.authorize(spec, key, caller, proto, inbound)
 	from := callerAddress(caller, key)
 	if !ok {
+		if pending {
+			return nil, serr(403, "unendorsed", grammar.CleanDetail(from+" may not open streams to "+id+" until a claim it needs reaches this node, or is restored"))
+		}
 		return nil, serr(403, "refused", grammar.CleanDetail(from+" may not open streams to "+id))
 	}
 	if len(protos) > 0 && !slices.Contains(protos, proto) {
@@ -373,7 +388,7 @@ func (r *Registry) callerLabels(key string, caller selector.Caller) map[string]s
 	return r.target(key, caller.Service, "").Labels
 }
 
-func (r *Registry) authorize(spec Spec, key string, caller selector.Caller, proto string, inbound bool) (bool, string, map[string]string) {
+func (r *Registry) authorize(spec Spec, key string, caller selector.Caller, proto string, inbound bool) (ok bool, verified string, labels map[string]string, pending bool) {
 	r.authChecks.Add(1)
 	p := selector.Peer{Service: caller.Service, Child: caller.Child, Operator: !inbound && caller.Service == Reserved}
 	if proto != "" {
@@ -384,8 +399,8 @@ func (r *Registry) authorize(spec Spec, key string, caller selector.Caller, prot
 	if len(allow) == 0 {
 		allow = selector.PeerRules{{Operator: true}}
 	}
-	ok, verified := r.node.MatchServicePeer(key, p, spec.ServiceName, allow, inbound)
-	return ok, verified, p.Labels
+	ok, verified, pending = r.node.CheckServicePeer(key, p, spec.ServiceName, allow, inbound)
+	return ok, verified, p.Labels, pending
 }
 
 // watchGrant rechecks a delivered stream when caller facts or the callee's
@@ -405,7 +420,7 @@ func (r *Registry) watchGrant(sc *own.Conn, l *local, key string, caller selecto
 			changed, current, spec, ver := r.changed, r.locals[l.id] == l, l.spec, r.localVer
 			r.mu.Unlock()
 			if recheck || ver != seen {
-				ok, _, _ := r.authorize(spec, key, caller, proto, inbound)
+				ok, _, _, _ := r.authorize(spec, key, caller, proto, inbound)
 				if !current || !ok {
 					sc.Interrupt()
 					return
