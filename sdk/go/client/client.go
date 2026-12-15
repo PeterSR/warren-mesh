@@ -346,11 +346,11 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 // stream, and when use returns (the stream ended, or Warren restarted and cut
 // it) dials again. A stream that held for 10 s is redialled at once, and the
 // retries after it are every 100 ms for the first 20 failures (a Warren
-// restart takes about a second), then with a backoff that grows from 200 ms
+// restart takes under a second), then with a backoff that grows from 200 ms
 // to 30 s. A Redial that has not yet held a stream backs off from 200 ms, so
 // many of them started against a target that is not up do not each hammer
-// the local Warren. Each wait is spread by up
-// to 30% either way, so the streams of one program do not dial in lockstep.
+// the local Warren. Each wait is spread by up to 30% either way, so the
+// streams of one program do not dial in lockstep.
 // A Warren restart cuts every stream, so a long-lived stream needs this or
 // its own copy of it. use owns the stream and should close it. Redial returns
 // when ctx ends, or when Warren refuses the open for a reason that will not

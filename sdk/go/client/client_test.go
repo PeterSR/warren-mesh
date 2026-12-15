@@ -178,9 +178,9 @@ func TestRedial(t *testing.T) {
 }
 
 // A stream that held for 10 s (by the clock, which moves only while use runs)
-// is redialled at once; one that did not waits the schedule's 100 ms. Without
-// the rule a target that accepts and closes at once would be dialled with no
-// wait at all.
+// is redialled at once; one that did not waits the backoff (a new Redial
+// starts at 200 ms). Without the rule a target that accepts and closes at
+// once would be dialled with no wait at all.
 func TestRedialHeldRule(t *testing.T) {
 	for _, c := range []struct {
 		name string

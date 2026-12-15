@@ -177,7 +177,8 @@ func (c *Client) Run(ctx context.Context) error {
 
 // linkWait is the schedule of the reconnects to Warren: the first fastTries
 // retries wait back unchanged (short, so a Warren restart, which cuts the
-// held request, is reconnected to within BackoffMin), then the wait doubles up to hi.
+// held request, is reconnected to within BackoffMin), then the wait doubles
+// up to hi.
 func linkWait(fails int, back, hi time.Duration) (int, time.Duration, time.Duration) {
 	const fastTries = 20
 	if fails++; fails > fastTries {
