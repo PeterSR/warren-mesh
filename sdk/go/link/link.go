@@ -64,7 +64,7 @@ type Client struct {
 	Bootstrap    http.Handler
 
 	DialTimeout time.Duration // default 10 s
-	BackoffMin  time.Duration // default 1 s
+	BackoffMin  time.Duration // default 100 ms
 	BackoffMax  time.Duration // default 30 s
 
 	handoverWait time.Duration // default 10 s; tests change it
@@ -145,7 +145,7 @@ func (c *Client) Run(ctx context.Context) error {
 	c.wake() // a first send, if the state is ready already
 	lo, hi := c.BackoffMin, c.BackoffMax
 	if lo <= 0 {
-		lo = time.Second
+		lo = 100 * time.Millisecond
 	}
 	if hi <= 0 {
 		hi = 30 * time.Second

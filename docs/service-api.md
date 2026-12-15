@@ -414,11 +414,11 @@ c, err := client.New("")   // "" means $WARREN_PROGRAM_DIR
 | Call | What it does |
 |---|---|
 | `c.Self(ctx) (Self, error)` | `GET /v1/service/self`. |
-| `c.Present(ctx, protocols)` | Keeps the presence open until `ctx` ends, and opens it again if Warren restarts (retry every second). `protocols` may be nil. |
+| `c.Present(ctx, protocols)` | Keeps the presence open until `ctx` ends, and opens it again if Warren restarts (retry after 100 ms, growing to a second). `protocols` may be nil. |
 | `c.Find(ctx, Query{Selector, Name, Node, Protocol})` | One query. Returns `[]Service` and the version. |
 | `c.Watch(ctx, query, func([]Service))` | Calls the function with the matches now and after every change, until `ctx` ends. |
 | `c.Dial(ctx, "chat@server", "chat/1")` | Opens a stream. Returns a `net.Conn` that supports `CloseWrite`. An empty protocol means the target's first. |
-| `c.Redial(ctx, address, protocol, func(net.Conn) error)` | Keeps one stream open: dials again with backoff whenever it ends (a Warren restart cuts every stream). |
+| `c.Redial(ctx, address, protocol, func(net.Conn) error)` | Keeps one stream open: dials again whenever it ends: at once after a stream that held for 10 s, then every 100 ms for 20 tries, then with a backoff to 30 s (a Warren restart cuts every stream and takes a second or less; see [updates.md](updates.md#what-a-restart-costs-a-stream)). |
 | `c.Listen(ctx, func(*Stream))` | Serves `in.sock`: answers `101` for every stream and calls the function in its own goroutine. `Stream` is a `net.Conn` with `From`, `To`, `Protocol`, `Labels`, `CallerKey`, `Verified` and `ID`. |
 | `c.ListenFunc(ctx, accept, handle)` | `Listen` where `accept(from, protocol)` may refuse a stream with a status of 400 or above (code `refused`) before it is handed over. |
 | `client.CloseWrite(conn)` | Half close, for a stream or any connection that supports it. A connection with no `CloseWrite`, or one whose `CloseWrite` reports `errors.ErrUnsupported`, is closed instead. Any other error is returned and the connection stays open. |

@@ -631,13 +631,15 @@ func (n *Node) dialPeer(ctx context.Context, k routeKey) {
 	if !linkUp(l) {
 		// The link's program is stopped or has not come up: the route
 		// carries nothing and is not dialled. It stays (a pinned or learned
-		// route outlives its link's program) and is looked at again in a
-		// second, or when its backoff ends if that is later, so a link that
-		// goes down and up does not cut a long backoff short.
+		// route outlives its link's program) and is looked at again at the
+		// next round, or when its backoff ends if that is later, so a link
+		// that goes down and up does not cut a long backoff short. A restart
+		// brings the link back within a fraction of a second, and the first
+		// dial after it should not wait a second more.
 		n.mu.Lock()
 		if st := n.routes[k]; st != nil {
 			st.inflight, st.status = false, "link down"
-			st.next = later(st.next, n.cfg.Now().Add(time.Second))
+			st.next = later(st.next, n.cfg.Now())
 		}
 		n.mu.Unlock()
 		return

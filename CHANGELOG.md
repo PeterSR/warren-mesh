@@ -7,6 +7,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A Warren restart costs a long-lived stream well under a second more than the restart itself (about 0.3 to 0.8 s in all on one host, from 1.2 to 3 s, longer with repeated restarts): `client.Redial` dials at once after a stream that held for 10 s and then every 100 ms for 20 tries before it backs off (it used to wait 100 ms growing to 30 s without starting over until a stream held 10 s); `client.Present` renews a presence that ended, or failed, after 100 ms growing to a second (it waited a second); a Link plugin built on `sdk/go/link` reconnects to a restarted Warren after 100 ms (`BackoffMin`, was 1 s); and Warren looks at a route whose link is down at its next round instead of a second later. What a restart costs a stream is in [docs/updates.md](docs/updates.md#what-a-restart-costs-a-stream).
+
 ## [0.1.2] - 2026-12-15
 
 ### Security

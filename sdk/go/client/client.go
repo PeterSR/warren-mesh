@@ -193,8 +193,10 @@ func retryable(status int) bool {
 
 // Present keeps this service present (up) until ctx ends, renewing the
 // presence if Warren restarts. protocols may be nil (the component's own).
-// A network error (Warren is not there), 5xx, 404, 408 or 429 are retried
-// every second. Any other 4xx (a bad protocol list, say) cannot get better
+// A network error (Warren is not there), 5xx, 404, 408 or 429 is retried
+// after 100 ms, growing to a second; so is a presence that ended because
+// Warren stopped, so a restarted Warren has the service again as soon as it
+// can take it. Any other 4xx (a bad protocol list, say) cannot get better
 // by asking again: Present returns it as an *Error.
 func (c *Client) Present(ctx context.Context, protocols []string) error {
 	body := "{}"
@@ -202,6 +204,9 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 		b, _ := json.Marshal(map[string]any{"protocols": protocols})
 		body = string(b)
 	}
+	// A held presence ends when Warren stops, so it is asked for again at
+	// once; failures back off from 100 ms to a second.
+	wait := 100 * time.Millisecond
 	for ctx.Err() == nil {
 		req, _ := http.NewRequestWithContext(ctx, "PUT", "http://warren/v1/service/presence", strings.NewReader(body))
 		req.Header.Set("X-Warren-Instance", c.instance)
@@ -212,13 +217,17 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 				resp.Body.Close()
 				return e
 			}
+			if resp.StatusCode < 400 {
+				wait = 100 * time.Millisecond
+			}
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 		}
 		select {
-		case <-time.After(time.Second):
+		case <-time.After(wait):
 		case <-ctx.Done():
 		}
+		wait = min(wait*2, time.Second)
 	}
 	return ctx.Err()
 }
@@ -267,15 +276,17 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 
 // Redial keeps one stream to address open: it dials, calls use with the
 // stream, and when use returns (the stream ended, or Warren restarted and cut
-// it) dials again after a backoff that grows from 100 ms to 30 s and starts
-// over once a stream has held for 10 s. A Warren restart cuts every stream,
-// so a long-lived stream needs this or its own copy of it. use owns the
-// stream and should close it. Redial returns when ctx ends, or when Warren
-// refuses the open for a reason that will not change (a 4xx other than 404,
-// 408 and 429: bad address, or this service is not allowed to open it).
+// it) dials again. A stream that held for 10 s is redialled at once, and the
+// retries after it start over: every 100 ms for the first 20 failures in a
+// row (a Warren restart takes about a second, and a person at a terminal
+// should barely notice), then with a backoff that grows from 200 ms to 30 s.
+// A Warren restart cuts every stream, so a long-lived stream needs this or
+// its own copy of it. use owns the stream and should close it. Redial returns
+// when ctx ends, or when Warren refuses the open for a reason that will not
+// change (a 4xx other than 404, 408 and 429: bad address, or this service is
+// not allowed to open it).
 func (c *Client) Redial(ctx context.Context, address, protocol string, use func(net.Conn) error) error {
-	const minWait, maxWait = 100 * time.Millisecond, 30 * time.Second
-	wait := minWait
+	fails, wait := 0, time.Duration(0)
 	for ctx.Err() == nil {
 		start := time.Now()
 		conn, err := c.Dial(ctx, address, protocol)
@@ -288,16 +299,28 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 			_ = use(conn)
 			conn.Close()
 		}
-		if time.Since(start) > 10*time.Second {
-			wait = minWait
-		}
+		fails, wait = redialWait(fails, wait, err == nil && time.Since(start) > 10*time.Second)
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
 		}
-		wait = min(wait*2, maxWait)
 	}
 	return ctx.Err()
+}
+
+// redialWait is Redial's schedule: after a stream that held (held), no wait
+// and a fresh count of failures; then 100 ms for the first 20 failures in a
+// row, then a wait that doubles from 200 ms to 30 s.
+func redialWait(fails int, wait time.Duration, held bool) (int, time.Duration) {
+	const fast, fastTries, maxWait = 100 * time.Millisecond, 20, 30 * time.Second
+	switch {
+	case held:
+		return 0, 0
+	case fails < fastTries:
+		return fails + 1, fast
+	default:
+		return fails + 1, min(max(wait*2, 2*fast), maxWait)
+	}
 }
 
 // Stream is a stream opened to this service.
