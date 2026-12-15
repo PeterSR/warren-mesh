@@ -26,7 +26,7 @@ type Config struct {
 
 	Log          *slog.Logger
 	PollInterval time.Duration // tailscaled status poll; default 10 s
-	BackoffMin   time.Duration // default 1 s
+	BackoffMin   time.Duration // default 1 s for the listen retry and admission; the link client uses the SDK default (100 ms) when this is unset
 	BackoffMax   time.Duration // default 30 s
 	DialTimeout  time.Duration // default 10 s
 }

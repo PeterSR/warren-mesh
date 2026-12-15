@@ -65,8 +65,10 @@ type Client struct {
 	Bootstrap    http.Handler
 
 	DialTimeout time.Duration // default 10 s
-	BackoffMin  time.Duration // default 100 ms
-	BackoffMax  time.Duration // default 30 s
+	// BackoffMin is the wait before reconnecting to Warren: the first 20
+	// retries use it unchanged, then it doubles up to BackoffMax. Default 100 ms.
+	BackoffMin time.Duration
+	BackoffMax time.Duration // default 30 s
 
 	handoverWait time.Duration // default 10 s; tests change it
 	requestWait  time.Duration // default 10 s, for a CONNECT request to arrive; tests change it
@@ -151,10 +153,7 @@ func (c *Client) Run(ctx context.Context) error {
 	if hi <= 0 {
 		hi = 30 * time.Second
 	}
-	// The first retries are flat and short, so a Warren restart (which cuts
-	// this request) is reconnected to at once; a long run of failures backs
-	// off. A hold that lasted 30 s starts the count over.
-	const fastTries = 20
+	// A hold that lasted 30 s starts the retries over.
 	back, fails := lo, 0
 	for ctx.Err() == nil {
 		start := time.Now()
@@ -166,18 +165,31 @@ func (c *Client) Run(ctx context.Context) error {
 		if time.Since(start) > 30*time.Second {
 			back, fails = lo, 0
 		}
-		wait := back
-		if fails++; fails > fastTries {
-			back = min(back*2, hi)
-			wait = back
-		}
-		wait = wait - wait*3/10 + time.Duration(rand.Int64N(int64(wait)*6/10+1))
+		var wait time.Duration
+		fails, back, wait = linkWait(fails, back, hi)
 		select {
-		case <-time.After(wait):
+		case <-time.After(spread(wait)):
 		case <-ctx.Done():
 		}
 	}
 	return ctx.Err()
+}
+
+// linkWait is the schedule of the reconnects to Warren: the first fastTries
+// retries wait back unchanged (short, so a Warren restart, which cuts the
+// held request, is reconnected to at once), then the wait doubles up to hi.
+func linkWait(fails int, back, hi time.Duration) (int, time.Duration, time.Duration) {
+	const fastTries = 20
+	if fails++; fails > fastTries {
+		back = min(back*2, hi)
+	}
+	return fails, back, back
+}
+
+// spread varies d by up to 30% either way, so links and streams of one
+// machine do not retry in lockstep.
+func spread(d time.Duration) time.Duration {
+	return d - d*3/10 + time.Duration(rand.Int64N(int64(d)*6/10+1))
 }
 
 // held is one routes request that Warren keeps open.

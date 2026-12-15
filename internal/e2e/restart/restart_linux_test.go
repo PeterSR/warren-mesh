@@ -180,7 +180,9 @@ func readLog(path string) []event {
 	var out []event
 	for _, l := range strings.Split(string(raw), "\n") {
 		f := strings.Fields(l)
-		if len(f) != 2 {
+		// A nanosecond timestamp is 19 digits: a shorter one is a line
+		// that was read while it was being written.
+		if len(f) != 2 || len(f[1]) != 19 {
 			continue
 		}
 		ns, err := strconv.ParseInt(f[1], 10, 64)

@@ -13,7 +13,7 @@ A Warren restart (or self-update) cut a long-lived stream for 1.2 to 1.6 s, and 
 
 - `client.Redial` dials at once after a stream that held for 10 s, then every 100 ms for 20 failures since the last stream that held, then backs off from 200 ms to 30 s. It used to wait 100 ms growing to 30 s, starting over only after a stream held 10 s. Waits are spread by up to 30% either way.
 - `client.Present` renews a presence that ended after holding for a while (Warren stopped) after 100 ms, and retries failures after 100 ms growing to a second. It waited a second. A presence replaced by another `Present` of the instance, or that ended at once, is still renewed at a second.
-- A Link plugin built on `sdk/go/link` (tcp, wireguard, ssh) reconnects to a restarted Warren after 100 ms, flat for 20 tries (`BackoffMin`, was 1 s growing). The tailscale plugin's listen retry keeps its 1 s default, and `sdk/go/admission` keeps its 1 s: an admission session is not on the stream path.
+- A Link plugin built on `sdk/go/link` (tcp, wireguard, ssh) reconnects to a restarted Warren after 100 ms, flat for 20 tries (`BackoffMin`, was 1 s growing). A plugin that sets `BackoffMin` itself gets its value unchanged for the first 20 retries, then it doubles. The tailscale plugin's listen retry keeps its 1 s default, and `sdk/go/admission` keeps its 1 s: an admission session is not on the stream path.
 - Warren looks at the routes of a link at once when the link comes up, and at the next round (within half a second) for a route whose link is down, instead of a second later.
 
 ## [0.1.2] - 2026-12-15

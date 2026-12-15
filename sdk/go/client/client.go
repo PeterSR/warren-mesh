@@ -211,7 +211,7 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 	for ctx.Err() == nil {
 		req, _ := http.NewRequestWithContext(ctx, "PUT", "http://warren/v1/service/presence", strings.NewReader(body))
 		req.Header.Set("X-Warren-Instance", c.instance)
-		start := time.Now()
+		start := now()
 		held, replaced := false, false
 		resp, err := c.hc.Do(req)
 		if err == nil {
@@ -220,22 +220,37 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 				resp.Body.Close()
 				return e
 			}
-			if resp.StatusCode < 400 {
-				held = time.Since(start) > presentHeld
-				tail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-				replaced = strings.Contains(string(tail), `"ended":"replaced"`)
-			}
+			// Warren answers 200 as soon as the presence is registered and
+			// holds the body open for as long as it lasts, so how long it held
+			// is known only once the body has ended.
+			tail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
+			if resp.StatusCode < 400 {
+				held, replaced = presentEnded(start, now(), tail)
+			}
 		}
 		wait = presentWait(wait, held, replaced)
 		select {
-		case <-time.After(jitter(wait)):
+		case <-after(jitter(wait)):
 		case <-ctx.Done():
 		}
 	}
 	return ctx.Err()
 }
+
+// presentEnded says how a presence that ended (2xx) did: whether it held for
+// a while, and whether another Present of the instance replaced it (tail is
+// the start of its body).
+func presentEnded(start, end time.Time, tail []byte) (held, replaced bool) {
+	return end.Sub(start) > presentHeld, strings.Contains(string(tail), `"ended":"replaced"`)
+}
+
+// after and now are the clocks of the schedules, which tests replace.
+var (
+	after = time.After
+	now   = time.Now
+)
 
 // presentHeld is how long a presence must have lasted for its end to count
 // as Warren stopping rather than a loop of Presents replacing each other.
@@ -332,7 +347,7 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 		}
 		fails, wait = redialWait(fails, wait, err == nil && time.Since(start) > 10*time.Second)
 		select {
-		case <-time.After(jitter(wait)):
+		case <-after(jitter(wait)):
 		case <-ctx.Done():
 		}
 	}
