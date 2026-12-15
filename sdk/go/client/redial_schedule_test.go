@@ -36,22 +36,39 @@ func TestRedialWait(t *testing.T) {
 	}
 }
 
-// A presence that Warren ended after it held (it stopped) is asked for again
-// without the second's wait, and one that ended at once or was replaced by
-// another Present of the instance is not, or two loops would replace each
-// other many times a second. The schedule is pure, so no clock is needed.
+// After a presence that held (Warren stopped) the renewals are 100 ms apart
+// for 20 failures, then grow to a second; one that ended at once grows from
+// 100 ms; one that was replaced waits a second, so two loops cannot replace
+// each other many times a second. The schedule is pure, so no clock is needed.
 func TestPresentWait(t *testing.T) {
 	const fast, slow = 100 * time.Millisecond, time.Second
-	if got := presentWait(slow, true, false); got != fast {
-		t.Fatalf("after a presence that held: %v, want %v", got, fast)
+	fails, wait := presentWait(presentFastTries, slow, true, false, false)
+	if fails != 0 || wait != fast {
+		t.Fatalf("after a presence that held: %d, %v", fails, wait)
 	}
-	if got := presentWait(fast, true, true); got != slow {
-		t.Fatalf("after a replaced presence: %v, want %v", got, slow)
+	for i := 0; i < presentFastTries; i++ {
+		if fails, wait = presentWait(fails, wait, false, false, true); wait != fast {
+			t.Fatalf("failure %d after a held presence: %v, want %v", i+1, wait, fast)
+		}
 	}
-	var wait time.Duration
-	for _, want := range []time.Duration{fast, 2 * fast, 4 * fast, 8 * fast, slow, slow} {
-		if wait = presentWait(wait, false, false); wait != want {
-			t.Fatalf("failing: %v, want %v", wait, want)
+	for _, want := range []time.Duration{2 * fast, 4 * fast, 8 * fast, slow, slow} {
+		if fails, wait = presentWait(fails, wait, false, false, true); wait != want {
+			t.Fatalf("slow phase: %v, want %v", wait, want)
+		}
+	}
+	// Ended at once: no fast phase, grows from 100 ms.
+	fails, wait = presentWait(0, fast, false, false, false)
+	if fails != presentFastTries || wait != 2*fast {
+		t.Fatalf("ended at once: %d, %v", fails, wait)
+	}
+	if _, wait = presentWait(0, fast, true, true, false); wait != slow {
+		t.Fatalf("replaced: %v, want %v", wait, slow)
+	}
+	// A new Present with no history grows from 100 ms.
+	fails, wait = presentFastTries, 0
+	for _, want := range []time.Duration{fast, 2 * fast, 4 * fast} {
+		if fails, wait = presentWait(fails, wait, false, false, true); wait != want {
+			t.Fatalf("first failures: %v, want %v", wait, want)
 		}
 	}
 }

@@ -205,11 +205,11 @@ func retryable(status int) bool {
 // Present keeps this service present (up) until ctx ends, renewing the
 // presence if Warren restarts. protocols may be nil (the component's own).
 // A network error (Warren is not there), 5xx, 404, 408 or 429 is retried
-// after 100 ms, growing to a second. So is a presence that ended after it
-// held for a while (Warren stopped), so a restarted Warren has the service
-// again within a fraction of a second; one that ended at once, or because
-// another Present of this instance replaced it, is asked for again at the
-// slow pace. Any other 4xx (a bad protocol list, say) cannot get better
+// after 100 ms, growing to a second. After a presence that held for a while
+// (Warren stopped) the first 20 failed renewals are 100 ms apart, so a
+// restarted Warren has the service again within a fraction of a second. A
+// presence that ended at once grows from 100 ms to a second, and one that
+// another Present of this instance replaced is renewed after a second. Any other 4xx (a bad protocol list, say) cannot get better
 // by asking again: Present returns it as an *Error.
 func (c *Client) Present(ctx context.Context, protocols []string) error {
 	body := "{}"
@@ -217,12 +217,12 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 		b, _ := json.Marshal(map[string]any{"protocols": protocols})
 		body = string(b)
 	}
-	var wait time.Duration
+	fails, wait := presentFastTries, time.Duration(0)
 	for ctx.Err() == nil {
 		req, _ := http.NewRequestWithContext(ctx, "PUT", "http://warren/v1/service/presence", strings.NewReader(body))
 		req.Header.Set("X-Warren-Instance", c.instance)
 		start := now()
-		held, replaced := false, false
+		held, replaced, failed := false, false, true
 		resp, err := c.hc.Do(req)
 		if err == nil {
 			if resp.StatusCode >= 400 && !retryable(resp.StatusCode) {
@@ -238,9 +238,10 @@ func (c *Client) Present(ctx context.Context, protocols []string) error {
 			resp.Body.Close()
 			if resp.StatusCode < 400 {
 				held, replaced = presentEnded(start, now(), tail)
+				failed = false
 			}
 		}
-		wait = presentWait(wait, held, replaced)
+		fails, wait = presentWait(fails, wait, held, replaced, failed)
 		select {
 		case <-after(jitter(wait)):
 		case <-ctx.Done():
@@ -267,24 +268,34 @@ var (
 // as Warren stopping rather than a loop of Presents replacing each other.
 const presentHeld = 2 * time.Second
 
-// presentWait is Present's schedule: 100 ms after a presence that held,
-// growing to a second after one that did not or that failed, and a second
-// after one that another Present replaced.
-func presentWait(wait time.Duration, held, replaced bool) time.Duration {
+// presentFastTries is how many failed renewals in a row, after a presence
+// that held, wait the fast 100 ms before the wait grows.
+const presentFastTries = 20
+
+// presentWait is Present's schedule. After a presence that held (Warren
+// stopped) the renewals are 100 ms apart for the first presentFastTries
+// failures (Warren is back within a second), then the wait doubles to a
+// second. A presence that ended at once, or failed beyond the fast phase,
+// grows from 100 ms to a second, and one that another Present replaced waits
+// a second, so two loops cannot replace each other many times a second.
+func presentWait(fails int, wait time.Duration, held, replaced, failed bool) (int, time.Duration) {
 	const fast, slow = 100 * time.Millisecond, time.Second
 	switch {
 	case replaced:
-		return slow
+		return presentFastTries, slow
 	case held:
-		return fast
+		return 0, fast
+	case failed && fails < presentFastTries:
+		return fails + 1, fast
 	default:
-		return min(max(wait*2, fast), slow)
+		return presentFastTries, min(max(wait*2, fast), slow)
 	}
 }
 
 // jitter spreads d by up to 30% either way, so the streams of one program do
-// not all dial again in the same instant after a restart.
-func jitter(d time.Duration) time.Duration {
+// not all dial again in the same instant after a restart. A variable so
+// tests can pin it.
+var jitter = func(d time.Duration) time.Duration {
 	return d - d*3/10 + time.Duration(rand.Int64N(int64(d)*6/10+1))
 }
 
@@ -347,7 +358,7 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 func (c *Client) Redial(ctx context.Context, address, protocol string, use func(net.Conn) error) error {
 	fails, wait := 0, time.Duration(0)
 	for ctx.Err() == nil {
-		start := time.Now()
+		start := now()
 		conn, err := c.Dial(ctx, address, protocol)
 		unendorsed := false
 		if err != nil {
@@ -363,7 +374,7 @@ func (c *Client) Redial(ctx context.Context, address, protocol string, use func(
 			_ = use(conn)
 			conn.Close()
 		}
-		fails, wait = redialWait(fails, wait, err == nil && time.Since(start) > 10*time.Second)
+		fails, wait = redialWait(fails, wait, err == nil && now().Sub(start) > 10*time.Second)
 		// The floor is only for this sleep, after the jitter: the schedule
 		// keeps its own state.
 		d := jitter(wait)

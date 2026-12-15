@@ -81,7 +81,11 @@ func TestPresentMeasuresHoldAtTheEndOfTheBody(t *testing.T) {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 		w.(http.Flusher).Flush()
-		<-reading // the client is reading the body
+		select {
+		case <-reading: // the client is reading the body
+		case <-r.Context().Done():
+			return // the test ended while the client had not read yet
+		}
 		if rounds.Add(1) == 3 {
 			offset.Store(int64(10 * presentHeld))
 		}

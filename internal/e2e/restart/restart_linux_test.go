@@ -201,9 +201,10 @@ const restartBound = 5 * time.Second
 // restartGap restarts the Warren of mesh node idx while the caller on node
 // a holds a stream to echo on node b, and returns when the signal went out,
 // when the stream broke and when it worked again.
-func restartGap(t *testing.T, m *meshtest.Mesh, logPath string, idx int, sig syscall.Signal) (signalled, down, up time.Time) {
+func restartGap(t *testing.T, m *meshtest.Mesh, logPath string, idx int) (signalled, down, up time.Time) {
 	t.Helper()
-	// A peer session that has lived longer than redialAfter (5 s,
+	// The age wait is a poll on the clock, as a session age is not observable
+	// from here. A peer session that has lived longer than redialAfter (5 s,
 	// internal/mesh) is redialled at once when it ends; a younger one backs
 	// off, which is not the restart of a node that has been up for a while.
 	log := readLog(logPath)
@@ -216,13 +217,15 @@ func restartGap(t *testing.T, m *meshtest.Mesh, logPath string, idx int, sig sys
 		t.Fatalf("no Warren process of node %s", n.Name())
 	}
 	signalled = time.Now()
-	if err := syscall.Kill(pid, sig); err != nil {
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	var ev []event
-	// The bound is a safety net well above what a restart costs (0.3 to
-	// 0.8 s measured, 1.2 to 3 s before it was shortened): it fails a Redial
-	// that backs off like it used to, not a loaded machine.
+	// The bound only catches a gross regression (a stream that does not come
+	// back, or a backoff that has grown far past the fast phase): a restart
+	// took 0.2 to 0.8 s when this was measured and 1.2 to 3 s before it was
+	// shortened, so a slower Redial or Present can still pass. Do not tighten
+	// it; the schedules are pinned by unit tests.
 	testwait.ForUpTo(t, restartBound, "the stream to break and work again", func() bool {
 		ev = readLog(logPath)
 		return len(ev) >= before+2 && ev[len(ev)-1].kind == "up"
@@ -249,7 +252,7 @@ func TestRedialAfterRestart(t *testing.T) {
 		name string
 		idx  int
 	}{{"callee", 1}, {"caller", 0}, {"callee", 1}} {
-		sig, down, up := restartGap(t, m, logPath, c.idx, syscall.SIGTERM)
+		sig, down, up := restartGap(t, m, logPath, c.idx)
 		t.Logf("restart of the %s: stream broke after %v, worked again %v later, %v in all", c.name,
 			down.Sub(sig).Round(time.Millisecond), up.Sub(down).Round(time.Millisecond), up.Sub(sig).Round(time.Millisecond))
 	}

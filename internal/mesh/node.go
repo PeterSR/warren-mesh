@@ -68,7 +68,7 @@ type Node struct {
 	peer     *peer.Node
 	invites  *invite.Book
 	pinned   map[routeKey]string
-	kick     chan struct{}        // a link came up: look at the routes now, not at the next tick
+	kick     chan struct{}        // a link reported routes (every non-nil report while it is up): look at the routes now, not at the next tick
 	reported map[routeKey]bool    // routes the links reported, under mu
 	learnMu  sync.Mutex           // one learnRoute at a time
 	learned  []learnedRoute       // routes back to the nodes this one sponsored, under mu
