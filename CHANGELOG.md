@@ -18,7 +18,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- A stream whose peer vanished without closing (the node killed, the network cut) stayed open until the OS gave up on the TCP connection, or forever when idle. When a session with a peer goes silent (a ping unanswered, or a reset), Warren now ends every stream to and from it over the same link, so both ends see the stream end within about 6 seconds. A session the far node closes on purpose leaves the streams alone, and so do streams on another link. Streams still carry no keepalive of their own and are never closed for being idle ([service API](docs/service-api.md#how-long-a-stream-lives)).
+- A stream whose peer vanished without closing (the node killed, the network cut) stayed open until the OS gave up on the TCP connection, or forever when idle. When a session with a peer goes silent (a ping unanswered, or a reset), Warren now ends every stream to and from it over the same link, so both ends see the stream end within about 6 seconds. A session the far node closes on purpose leaves the streams alone, streams on another link stay while the member still has a session up on some link. Streams still carry no keepalive of their own and are never closed for being idle ([service API](docs/service-api.md#how-long-a-stream-lives)).
 
 ## [0.1.2] - 2026-12-15
 

@@ -580,7 +580,11 @@ goes silent. Sessions are one per member and direction, so a member that roams
 to a new link cannot have a session there in the same direction until the old
 one is dropped: streams opened on the new link during the up to 6 seconds
 before the old session is declared lost can be reset, unless the session of the
-other direction already runs on the new link. The interrupt is an abort of the
+other direction already runs on the new link. A session still handshaking counts as live, so if the member's last live
+session then ends without being judged lost (a handshake timeout, a guard or
+policy close, or an end with recent data), streams on links without a session
+are not reset by Warren: the service's own in-stream ping catches that. The
+interrupt is an abort of the
 local socket, so the caller sees the stream end (EOF on a read, a broken pipe
 on a write). The table has an entry per member and link a stream was opened on.
 A stream opened while no session to the member is up gets the signal if a
