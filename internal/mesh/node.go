@@ -283,6 +283,12 @@ func (n *Node) MatchServicePeer(key string, p selector.Peer, pin string, rules s
 	return n.engine.MatchServicePeer(key, p, pin, rules, inbound)
 }
 
+// CheckServicePeer is MatchServicePeer that also says whether a refusal waits
+// only on claims or endorsements that may still arrive.
+func (n *Node) CheckServicePeer(key string, p selector.Peer, pin string, rules selector.PeerRules, inbound bool) (bool, string, bool) {
+	return n.engine.CheckServicePeer(key, p, pin, rules, inbound)
+}
+
 // ServiceFactsChanged signals a possible change in membership or selector facts.
 func (n *Node) ServiceFactsChanged() <-chan struct{} { return n.engine.State().Changed }
 

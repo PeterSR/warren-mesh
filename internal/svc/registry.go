@@ -57,6 +57,7 @@ type Mesh interface {
 	Name() string
 	Self() string
 	MatchServicePeer(key string, p selector.Peer, pin string, rules selector.PeerRules, inbound bool) (bool, string)
+	CheckServicePeer(key string, p selector.Peer, pin string, rules selector.PeerRules, inbound bool) (ok bool, verified string, pending bool)
 	ServiceFactsChanged() <-chan struct{}
 	// NameOf and KeyOf translate between active members' keys and names.
 	NameOf(key string) string

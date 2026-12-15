@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -173,6 +174,100 @@ func TestRedial(t *testing.T) {
 	var e *client.Error
 	if !errors.As(err, &e) || e.Status != 403 || used.Load() != 3 {
 		t.Fatalf("got %v after %d streams", err, used.Load())
+	}
+}
+
+// A 403 unendorsed is retried, and the wait between its tries has a floor;
+// any other 403 ends Redial.
+func TestRedialUnendorsed(t *testing.T) {
+	floor := time.Second
+	defer client.SetUnendorsedWait(floor)()
+	var mu sync.Mutex
+	var waits []time.Duration
+	defer client.RecordRedialWaits(func(d time.Duration) {
+		mu.Lock()
+		waits = append(waits, d)
+		mu.Unlock()
+	})()
+	var n atomic.Int32
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) <= 3 {
+			w.Header().Set("X-Warren-Error", "unendorsed")
+			w.WriteHeader(403)
+			io.WriteString(w, `{"error":"unendorsed","detail":"not yet"}`)
+			return
+		}
+		hj, _, _ := http.NewResponseController(w).Hijack()
+		io.WriteString(hj, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n")
+		hj.Close()
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := c.Redial(ctx, "x@y", "", func(net.Conn) error { cancel(); return nil })
+	if !errors.Is(err, context.Canceled) || n.Load() != 4 {
+		t.Fatalf("got %v after %d dials", err, n.Load())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(waits) < 3 {
+		t.Fatalf("waits %v", waits)
+	}
+	for _, w := range waits[:3] {
+		if w < floor {
+			t.Fatalf("waits %v: want each >= %v", waits, floor)
+		}
+	}
+}
+
+// The floor is for the sleep after an unendorsed answer only: a later 503
+// waits the normal backoff, not an inflated one.
+func TestRedialUnendorsedFloorIsNotSticky(t *testing.T) {
+	floor := 5 * time.Second
+	defer client.SetUnendorsedWait(floor)()
+	var mu sync.Mutex
+	var waits []time.Duration
+	defer client.RecordRedialWaits(func(d time.Duration) {
+		mu.Lock()
+		waits = append(waits, d)
+		mu.Unlock()
+	})()
+	var n atomic.Int32
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch n.Add(1) {
+		case 1, 2:
+			w.Header().Set("X-Warren-Error", "unendorsed")
+			w.WriteHeader(403)
+			io.WriteString(w, `{"error":"unendorsed","detail":"not yet"}`)
+		case 3:
+			w.Header().Set("X-Warren-Error", "offline")
+			w.WriteHeader(503)
+			io.WriteString(w, `{"error":"offline","detail":"down"}`)
+		default:
+			hj, _, _ := http.NewResponseController(w).Hijack()
+			io.WriteString(hj, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n")
+			hj.Close()
+		}
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := c.Redial(ctx, "x@y", "", func(net.Conn) error { cancel(); return nil })
+	if !errors.Is(err, context.Canceled) || n.Load() != 4 {
+		t.Fatalf("got %v after %d dials", err, n.Load())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(waits) < 3 || waits[0] < floor || waits[1] < floor || waits[2] >= floor {
+		t.Fatalf("waits %v: want two >= %v, then a normal one below it", waits, floor)
+	}
+}
+
+// Dial returns the unendorsed refusal as it is.
+func TestDialUnendorsed(t *testing.T) {
+	c := hijacked(t, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nX-Warren-Error: unendorsed\r\n\r\n", nil, true)
+	_, err := c.Dial(context.Background(), "x@y", "")
+	var e *client.Error
+	if !errors.As(err, &e) || e.Status != 403 || e.Code != client.CodeUnendorsed {
+		t.Fatalf("got %v", err)
 	}
 }
 

@@ -14,15 +14,23 @@ import (
 // pinned is the ServiceName uid of the local service issuing the query or
 // receiving the stream. The returned name includes the full verified uid.
 func (e *Engine) MatchServicePeer(key string, peer selector.Peer, pinned string, rules selector.PeerRules, inbound bool) (bool, string) {
+	ok, verified, _ := e.CheckServicePeer(key, peer, pinned, rules, inbound)
+	return ok, verified
+}
+
+// CheckServicePeer is MatchServicePeer that also reports, for a refusal,
+// whether the peer fails only on claims or endorsements that can still
+// arrive (see claimPending).
+func (e *Engine) CheckServicePeer(key string, peer selector.Peer, pinned string, rules selector.PeerRules, inbound bool) (ok bool, verified string, pending bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.fault != nil || (e.mesh != "" && (e.departure != "" || !e.view.Active(e.Self()) || !e.view.Active(key))) ||
 		(e.mesh == "" && (inbound || key != e.Self())) {
-		return false, ""
+		return false, "", false
 	}
 	p, err := e.policy()
 	if err != nil || (inbound && !p.listen) {
-		return false, ""
+		return false, "", false
 	}
 	all := rules
 	if inbound && p.inbound != nil {
@@ -41,23 +49,22 @@ func (e *Engine) MatchServicePeer(key string, peer selector.Peer, pinned string,
 	}
 	f, err := e.peerNodeFacts(p, key, labels, platform)
 	if err != nil {
-		return false, ""
+		return false, "", false
 	}
 	if peer.Child != "" && f.Name() == "" {
-		return false, ""
+		return false, "", false
 	}
 	peer.Node = f
-	verified := ""
 	if peer.Child == "" && e.mesh != "" {
 		if pinned != "" {
 			local, err := e.serviceNameHeld(e.Self(), pinned)
 			if err != nil {
-				return false, ""
+				return false, "", false
 			}
 			if local != "" {
 				remote, err := e.serviceNameHeld(key, pinned)
 				if err != nil {
-					return false, ""
+					return false, "", false
 				}
 				if remote != "" {
 					verified = remote + "#" + pinned
@@ -67,7 +74,7 @@ func (e *Engine) MatchServicePeer(key string, peer selector.Peer, pinned string,
 		for _, uid := range uids {
 			name, err := e.serviceNameHeld(key, uid)
 			if err != nil {
-				return false, ""
+				return false, "", false
 			}
 			if name != "" {
 				peer.ServiceNameUIDs = append(peer.ServiceNameUIDs, uid)
@@ -76,10 +83,11 @@ func (e *Engine) MatchServicePeer(key string, peer selector.Peer, pinned string,
 	}
 	peer.Verified = verified != ""
 	if inbound && p.inbound != nil && !matchesServiceRules(p.inbound, peer) {
-		return false, ""
+		return false, "", false
 	}
-	ok := rules == nil || matchesServiceRules(rules, peer)
-	return ok && *f.err == nil, verified
+	ok = rules == nil || matchesServiceRules(rules, peer)
+	ok = ok && *f.err == nil
+	return ok, verified, !ok && *f.err == nil && e.mesh != "" && claimPending(rules, peer, pinned != "")
 }
 
 // ServiceFactsChanged wakes directory consumers after local peer labels change.
@@ -87,6 +95,44 @@ func (e *Engine) ServiceFactsChanged() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.signal()
+}
+
+// claimPending reports whether some rule would match the peer if its claim
+// parts were set: serviceName, verified (only on a pinned service, when it
+// wants true) and node endorsed for label: and ServiceName: claims, which
+// endorsements can still bring. Everything else is final; a child never waits.
+func claimPending(rules selector.PeerRules, peer selector.Peer, pinned bool) bool {
+	if peer.Child != "" {
+		return false
+	}
+	for _, rule := range rules {
+		relaxed := rule
+		relaxed.ServiceName = ""
+		waitsVerified := pinned && rule.Verified != nil && *rule.Verified
+		if waitsVerified {
+			relaxed.Verified = nil
+		}
+		waitsEndorsed := rule.Node != nil && (strings.HasPrefix(rule.Node.Endorsed, "label:") || strings.HasPrefix(rule.Node.Endorsed, "ServiceName:"))
+		if n := rule.Node; n != nil {
+			c := *n
+			if waitsEndorsed {
+				c.Endorsed, c.By = "", ""
+			}
+			relaxed.Node = &c
+			if c.Labels == "" && len(c.Names) == 0 && len(c.Keys) == 0 && c.Platform == "" && c.Endorsed == "" && !c.IsEverything() {
+				relaxed.Node = nil
+			}
+		}
+		if rule.ServiceName == "" && !waitsVerified && !waitsEndorsed {
+			continue
+		}
+		bare := relaxed.Address == "" && relaxed.Name == "" && relaxed.Labels == "" && relaxed.Protocol == "" &&
+			relaxed.Verified == nil && relaxed.Node == nil && !relaxed.Operator
+		if (bare || matchesServiceRules(selector.PeerRules{relaxed}, peer)) && rule.Validate() == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesServiceRules(rules selector.PeerRules, peer selector.Peer) bool {
