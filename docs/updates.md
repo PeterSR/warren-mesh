@@ -346,6 +346,29 @@ into the artifact store by sha256 like any artifact. Then:
    replays, reverses only identities still at their candidate digests,
    restores the applied records and fences the version (`rolled-back`).
 
+### What a restart costs a stream
+
+A Warren restart or self-update (on the caller's node or the callee's) cuts
+every service stream that runs through it: the bytes on the stream are not
+carried over to the new process, and a stream that was open ends for both
+ends. Warren does not try to keep it alive. It keeps the interruption short
+instead. Measured with two nodes on one host (SIGTERM to Warren, the
+supervisor starts it again), from the old process stopping to a new stream
+carrying a round trip: about 0.3 to 0.6 s, of which the supervisor's relaunch
+and Warren's startup are 0.2 to 0.3 s. The rest is the plugin Links
+reconnecting (100 ms first retry), the peer session coming back, and the
+service's presence being renewed (100 ms). A peer session younger than 5 s is
+redialled with a backoff, and so is the stream of a new `Redial` that has not
+yet held for 10 s (from 200 ms), so a restart soon after a program starts is
+slower.
+
+A program that holds a long-lived stream should use `client.Redial`
+(or do the same itself): the first dial after a stream that held for 10 s is
+at once, and the next ones come every 100 ms for 20 tries, so the stream is
+back as soon as the restarted Warren and the target accept it. After that the
+wait doubles from 200 ms to 30 s. The program decides what it needs on the
+new stream (a terminal session replays or resumes at its own level).
+`internal/e2e/restart` measures this.
 
 ### ServiceNames
 

@@ -72,6 +72,25 @@ func TestPresentRetriesA503(t *testing.T) {
 	}
 }
 
+// A presence that ended is renewed. The pace is TestPresentWait's.
+func TestPresentRenewsAfterItEnds(t *testing.T) {
+	var n atomic.Int32
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		if n.Add(1) == 1 {
+			return // ends at once, as when Warren stops
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Present(ctx, nil) }()
+	testwait.For(t, "the presence to be asked for again", func() bool { return n.Load() >= 2 })
+	cancel()
+	testwait.Recv(t, done, "Present to return")
+}
+
 func TestDialHonoursCancelWithoutDeadline(t *testing.T) {
 	arrived := make(chan struct{}, 1)
 	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { arrived <- struct{}{}; <-r.Context().Done() }))
@@ -158,14 +177,56 @@ func TestRedial(t *testing.T) {
 	}
 }
 
+// A stream that held for 10 s (by the clock, which moves only while use runs)
+// is redialled at once; one that did not waits the backoff (a new Redial
+// starts at 200 ms). Without the rule a target that accepts and closes at
+// once would be dialled with no wait at all.
+func TestRedialHeldRule(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		move time.Duration
+		want time.Duration // after the pinned jitter
+	}{{"held", 11 * time.Second, 0}, {"short", time.Second, 140 * time.Millisecond}} {
+		t.Run(c.name, func(t *testing.T) {
+			defer client.PinJitterLow()()
+			var offset atomic.Int64
+			base := time.Unix(1000, 0)
+			defer client.SetClock(func() time.Time { return base.Add(time.Duration(offset.Load())) })()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			waits := make(chan time.Duration, 1)
+			defer client.RecordWaits(func(d time.Duration) {
+				select {
+				case waits <- d:
+				default:
+				}
+				cancel()
+			})()
+			cl := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hj, _, _ := http.NewResponseController(w).Hijack()
+				io.WriteString(hj, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: warren-stream\r\n\r\n")
+				hj.Close()
+			}))
+			err := cl.Redial(ctx, "x@y", "", func(net.Conn) error { offset.Add(int64(c.move)); return nil })
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("got %v", err)
+			}
+			if got := <-waits; got != c.want {
+				t.Fatalf("wait %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // A 403 unendorsed is retried, and the wait between its tries has a floor;
 // any other 403 ends Redial.
 func TestRedialUnendorsed(t *testing.T) {
 	floor := time.Second
 	defer client.SetUnendorsedWait(floor)()
+	defer client.PinJitterLow()()
 	var mu sync.Mutex
 	var waits []time.Duration
-	defer client.RecordRedialWaits(func(d time.Duration) {
+	defer client.RecordWaits(func(d time.Duration) {
 		mu.Lock()
 		waits = append(waits, d)
 		mu.Unlock()
@@ -203,11 +264,12 @@ func TestRedialUnendorsed(t *testing.T) {
 // The floor is for the sleep after an unendorsed answer only: a later 503
 // waits the normal backoff, not an inflated one.
 func TestRedialUnendorsedFloorIsNotSticky(t *testing.T) {
-	floor := time.Second
+	floor := 5 * time.Second
 	defer client.SetUnendorsedWait(floor)()
+	defer client.PinJitterLow()()
 	var mu sync.Mutex
 	var waits []time.Duration
-	defer client.RecordRedialWaits(func(d time.Duration) {
+	defer client.RecordWaits(func(d time.Duration) {
 		mu.Lock()
 		waits = append(waits, d)
 		mu.Unlock()
