@@ -40,6 +40,8 @@ type harness struct {
 	mu    sync.Mutex
 	nodes map[string]*testNode
 	now   time.Time
+	// pipe makes the two ends of a channel: net.Pipe, or real sockets.
+	pipe func() (net.Conn, net.Conn)
 }
 
 type testNode struct {
@@ -129,12 +131,16 @@ func (h *harness) Dial(ctx context.Context, address string) (*own.Conn, error) {
 		h.mu.Unlock()
 		return nil, net.ErrClosed
 	}
-	client, server := net.Pipe()
+	pipe := h.pipe
+	if pipe == nil {
+		pipe = net.Pipe
+	}
+	client, server := pipe()
 	p.wg.Add(1)
 	h.mu.Unlock()
 	go func() {
 		defer p.wg.Done()
-		p.n.Incoming(p.ctx, own.Wrap(server), "test-route", nil)
+		p.n.Incoming(WithVia(p.ctx, viaOf(ctx)), own.Wrap(server), "test-route", nil)
 	}()
 	return own.Wrap(client), nil
 }

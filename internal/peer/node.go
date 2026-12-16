@@ -5,11 +5,14 @@ package peer
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/internal/linkapi"
@@ -17,6 +20,7 @@ import (
 	"github.com/warren-mesh/warren-mesh/internal/receive"
 	"github.com/warren-mesh/warren-mesh/internal/store"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/h2c"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/handover"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/joined"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
@@ -72,6 +76,8 @@ type Node struct {
 	openSpent atomic.Int64
 	// acceptTimeout is acceptHandshakeTimeout; tests shorten it.
 	acceptTimeout time.Duration
+	// pings is how a session's pipes probe a silent peer; tests shorten it.
+	pings h2c.Pings
 
 	mu                    sync.Mutex
 	listen, relay         bool
@@ -82,6 +88,10 @@ type Node struct {
 	pulling               map[string]chan struct{}
 	leaveUploads          map[string]leaveUpload
 	streams               StreamHandler
+	lost                  map[lostKey]chan struct{}
+	judged                atomic.Int64   // pipes judged, for tests
+	lostFired             atomic.Int64   // stream channels a loss closed, for tests
+	seenVia               map[string]int // pipes that carried data, per link, for tests
 	extra                 func(key string) http.Handler
 	manage                ManageHandler
 
@@ -161,8 +171,8 @@ func New(engine *receive.Engine, key *nodekey.Key, opt Options) (*Node, error) {
 	}
 	n := &Node{
 		engine: engine, key: key, admit: opt.Admit, sponsoring: opt.Sponsoring, joined: opt.Joined, routes: opt.Routes, preauth: make(chan struct{}, maxPreauth),
-		acceptTimeout: acceptHandshakeTimeout,
-		storeEpoch:    epoch, hostListen: !opt.DialOnly, hostRelay: !opt.NoRelay,
+		acceptTimeout: acceptHandshakeTimeout, pings: sessionPings, lost: map[lostKey]chan struct{}{}, seenVia: map[string]int{},
+		storeEpoch: epoch, hostListen: !opt.DialOnly, hostRelay: !opt.NoRelay,
 		changed: make(chan struct{}), sessions: map[sessionKey]*Session{}, pulling: map[string]chan struct{}{},
 		leaveUploads: map[string]leaveUpload{},
 	}
@@ -178,6 +188,30 @@ func New(engine *receive.Engine, key *nodekey.Key, opt Options) (*Node, error) {
 	}
 	engine.SetDirectChannel(n.hasDirect)
 	return n, nil
+}
+
+// sessionPings: a pipe silent for 2 s pings, and a ping unanswered for 4 s
+// ends it, so a dead peer is declared in about 6 s. The timeout is generous
+// because the answer can queue behind a sync page on a slow link.
+var sessionPings = h2c.Pings{Send: 2 * time.Second, Timeout: 4 * time.Second}
+
+// lostKey names a path to a member: the link its sessions and streams run over.
+type lostKey struct{ key, via string }
+
+// lostChan is closed when a session with key over via is lost, which ends the
+// streams on that link and leaves the ones on another. A stream takes it
+// before its channel exists, so a loss in between is not missed. There is an
+// entry per member and link a stream was opened on, so at most members x links.
+func (n *Node) lostChan(key, via string) <-chan struct{} {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	k := lostKey{key, via}
+	ch := n.lost[k]
+	if ch == nil {
+		ch = make(chan struct{})
+		n.lost[k] = ch
+	}
+	return ch
 }
 
 const relayGenerationKey = "relay-generation"
@@ -277,6 +311,12 @@ type Session struct {
 	client      *http.Client
 	clientReady chan struct{}
 	closed      bool
+	// deliberate is set by a close this node chose (Close); the judging of
+	// a lost peer skips such a session. An error path ends the session with
+	// end, which leaves it unset.
+	deliberate atomic.Bool
+	// silent is set (under node.mu) when a pipe of the session was judged lost.
+	silent bool
 }
 
 func (s *Session) Key() string           { return s.id.key }
@@ -285,8 +325,16 @@ func (s *Session) Done() <-chan struct{} { return s.ctx.Done() }
 // GuardClosed reports whether the session was closed for a lockout guard.
 func (s *Session) GuardClosed() bool { return s.guardClosed.Load() }
 
-// Close retires both pipes and invalidates their clients.
+// Close retires both pipes and invalidates their clients. It is a choice of
+// this node: its streams are not reset for it.
 func (s *Session) Close() {
+	s.deliberate.Store(true)
+	s.end()
+}
+
+// end is Close without the choice: a session that failed ends this way, so
+// a silent peer behind the failure still resets its streams.
+func (s *Session) end() {
 	n := s.node
 	n.mu.Lock()
 	if s.closed {
@@ -318,6 +366,11 @@ func (s *Session) Client() *http.Client {
 }
 
 type viaKey struct{}
+
+func viaOf(ctx context.Context) string {
+	v, _ := ctx.Value(viaKey{}).(string)
+	return v
+}
 
 // WithVia names link as the one the sessions opened or answered under ctx run
 // over, for SessionLinks.
@@ -398,7 +451,8 @@ func (n *Node) pairedClient(ctx context.Context, key string) (*http.Client, erro
 // route's backoff. c is not moved afterwards: the transport closes it through
 // this handle.
 func (s *Session) setClient(c *own.Conn) *http.Client {
-	client, gone := h2c.ConnClientGone(c)
+	note := s.noteEnd(c)
+	client, gone := h2c.ConnClientPings(c, s.node.pings)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.client = client
 	// Wait joins the watcher. Once Wait has begun the watcher is skipped:
@@ -408,9 +462,12 @@ func (s *Session) setClient(c *own.Conn) *http.Client {
 		joined.Go(&s.node.wg, func() {
 			select {
 			case <-gone:
-				s.Close()
 			case <-s.ctx.Done():
 			}
+			// Either way the pipe is over; an error elsewhere in the session
+			// (a failed pull) must not hide a lost peer.
+			s.judge(note)
+			s.end()
 		})
 	}
 	return client
@@ -444,28 +501,29 @@ func (n *Node) session(ctx context.Context, key string, inbound bool, c *own.Con
 	n.noteSession(key, 1)
 	joined.Go(&n.wg, func() {
 		<-ctx.Done()
-		s.Close()
+		s.end() // not a choice: a pull error or a stop cancels it, and judge decides
 	})
 	joined.Go(&n.wg, s.watch)
 	return s, nil
 }
 
 func (s *Session) watch() {
-	defer s.Close()
 	n := s.node
 	for {
 		inc, _, allowed, changed := n.engine.Channel(s.id.key)
 		if n.refreshPolicy() != nil {
+			s.Close()
 			return
 		}
 		n.mu.Lock()
 		policy, listen := n.changed, n.listen
 		n.mu.Unlock()
 		if !allowed || inc != s.incarnation || (s.id.inbound && !listen) {
+			s.Close()
 			return
 		}
 		select {
-		case <-s.ctx.Done():
+		case <-s.ctx.Done(): // ended by an error or a loss, not by a choice here
 			return
 		case <-changed:
 		case <-policy:
@@ -473,13 +531,143 @@ func (s *Session) watch() {
 	}
 }
 
+// noteEnd makes c record what arrives, before h2 uses it. The first read of a
+// pipe takes node.mu once (seenVia, for tests), so nothing may wait on a
+// session pipe's h2 progress while it holds node.mu.
+func (s *Session) noteEnd(c *own.Conn) *endNote {
+	return noteEnd(c, func() {
+		s.node.mu.Lock()
+		s.node.seenVia[s.via]++
+		s.node.mu.Unlock()
+	})
+}
+
+func noteEnd(c *own.Conn, onSeen func()) *endNote {
+	e := &endNote{tcp: handover.TCP(c.NetConn()), onSeen: onSeen}
+	e.last.Store(int64(silenceClock()))
+	_ = c.Layer(func(under net.Conn) net.Conn { e.Conn = under; return e })
+	return e
+}
+
+// endNote tells a lost peer from a pipe the far node closed. When h2 gives up
+// on a ping this node's close shuts the socket down, so the read that ends
+// looks like an EOF, the same as a close by the far node: the error cannot
+// tell them apart, silence can. A live peer's pings and answers arrive every
+// couple of seconds, a lost ping ends the pipe after Send+Timeout of silence
+// and a far close arrives within one ping round.
+//
+// The threshold (Send+Timeout/2) is a trade-off: it sits inside the range a
+// healthy but stalled pipe can reach (an answer queued behind a large sync
+// page), where a far close would then read as lost; and a far close whose FIN
+// is lost on the way (retransmitted later) reads as lost too. Both are rare,
+// and the cost is an unneeded reopen of the streams. A TCP_NOTSENT_LOWAT on
+// the pipes, to keep answers from queueing, is a possible follow-up.
+type endNote struct {
+	net.Conn // own:ok a read observer in the view own.Layer swaps in, as TLS is
+	tcp      bool
+	last     atomic.Int64 // silenceClock when data last arrived
+	reset    atomic.Bool
+	seen     atomic.Bool // data arrived at least once
+	onSeen   func()
+}
+
+func (e *endNote) Read(b []byte) (int, error) {
+	n, err := e.Conn.Read(b)
+	if n > 0 {
+		if !e.seen.Swap(true) && e.onSeen != nil {
+			e.onSeen()
+		}
+		e.last.Store(int64(silenceClock()))
+	}
+	e.noteReset(err)
+	return n, err
+}
+
+// Write sees a reset too: on Linux the error is reported once, and a write
+// that hit it leaves the reader with a plain EOF.
+func (e *endNote) Write(b []byte) (int, error) {
+	n, err := e.Conn.Write(b)
+	e.noteReset(err)
+	return n, err
+}
+
+// noteReset records a reset on a TCP pipe: a far host that rebooted, or a NAT
+// or firewall that lost the flow, answers with one, and a close by the far
+// node's own sends a FIN. On a unix socket (ssh, WireGuard netstack) a reset
+// only means the far end closed it with data unread, so it counts for nothing.
+func (e *endNote) noteReset(err error) {
+	if e.tcp && errors.Is(err, syscall.ECONNRESET) {
+		e.reset.Store(true)
+	}
+}
+
+// CloseWrite passes the half close through, as own's views do.
+func (e *endNote) CloseWrite() error {
+	if cw, ok := e.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return fmt.Errorf("peer: %T has no half close: %w", e.Conn, errors.ErrUnsupported)
+}
+
+// lost reports whether the pipe ended for want of an answer. A pipe that never
+// carried data is never a loss, a reset included: it says nothing about the
+// link. The idle second session of a pair (its pull waits behind the first
+// session's) is closed by the far server's 10 s wait for a first request, and
+// its client side never sent one. (A peer that dies before sending anything
+// is not found this way either.)
+func (e *endNote) lost(p h2c.Pings) bool {
+	return e.seen.Load() && (e.reset.Load() || silenceClock()-time.Duration(e.last.Load()) > p.Send+p.Timeout/2)
+}
+
+// judge runs when a pipe of the session ended. Unless this node chose to close
+// the session, a pipe that carried data and then went silent is a lost peer:
+// the streams over the same link are reset. So are those on the member's other
+// links if it has no live session left on any link (a stream dial falls back to
+// another link, and nothing else would end those); while a session runs
+// elsewhere the member is alive and they stay.
+func (s *Session) judge(e *endNote) {
+	n := s.node
+	defer n.judged.Add(1)
+	if s.deliberate.Load() || !e.lost(n.pings) {
+		return
+	}
+	var wake []chan struct{}
+	n.mu.Lock()
+	s.silent = true
+	none := !n.anyLive(s)
+	for k, ch := range n.lost {
+		if k.key == s.id.key && (k.via == s.via || none) {
+			delete(n.lost, k)
+			wake = append(wake, ch)
+		}
+	}
+	n.mu.Unlock()
+	for _, ch := range wake {
+		close(ch)
+		n.lostFired.Add(1)
+	}
+}
+
+// anyLive reports whether the member of lost has another session that is
+// neither closed nor judged silent; node.mu is held.
+func (n *Node) anyLive(lost *Session) bool {
+	for _, inbound := range []bool{false, true} {
+		if o := n.sessions[sessionKey{lost.id.key, inbound}]; o != nil && o != lost && !o.closed && !o.silent {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Session) serve(c *own.Conn) {
-	defer s.Close()
-	_ = h2c.ServeConn(s.ctx, c, s.node.counted(http.HandlerFunc(s.servePeer)))
+	defer s.end()
+	note := s.noteEnd(c)
+	_ = h2c.ServeConnPings(s.ctx, c, s.node.counted(http.HandlerFunc(s.servePeer)), s.node.pings)
+	s.judge(note)
 }
 
 func (s *Session) pull(client *http.Client) {
-	defer s.Close()
+	defer s.end()
 	n := s.node
 	key := s.id.key
 	var slot chan struct{}

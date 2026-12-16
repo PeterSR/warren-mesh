@@ -531,6 +531,78 @@ member, moves a mesh onto it when the other links of that member are stopped
 reaches directly over a route. Objects spread through other members (above);
 streams and the service directory do not.
 
+### Stream liveness and cost
+
+A stream is its own channel: a link connection, a mutual TLS handshake and a
+request that upgrades to raw bytes. Nothing on that path has an idle timeout
+(the timeouts that exist bound the handshake and the open, and are cleared
+once the stream is up; the 5 and 10 second limits on incoming channels apply
+before the open is proved). The `IdleTimeout` in the supervisor API is that
+local API's and does not touch streams.
+
+A quiet stream cannot tell that its peer is gone, so liveness is the
+session's job. Each session to a peer runs HTTP/2 over two pipes. A pipe
+pings after 2 seconds without a frame and closes after a ping stays
+unanswered for 4 seconds, so a dead peer is declared in about 6 seconds
+(the answer can queue behind a sync page on a slow link, hence the generous
+timeout). An idle session costs about 145 bytes per second in each direction
+per peer on TCP, more over WireGuard, and a ping every 2 seconds keeps a
+phone's radio awake.
+
+A pipe that ends is judged by silence, not by its error: when h2 gives up on a
+ping this node shuts the socket down, which reads as an EOF exactly as a far
+close does. The session is lost if nothing arrived on the pipe for longer than
+the ping interval plus half the answer timeout (a live peer is heard every
+couple of seconds and a far close is assumed to arrive within one ping round),
+or if a read or write on a TCP pipe failed with a reset (a far host that
+rebooted, or a NAT or firewall that lost the flow, answers with one; on a unix
+socket link a reset only means the far end closed with data unread). Silence is
+measured with a clock that keeps running while the machine is suspended. A
+pipe that never carried data, such as the idle second session of a pair (only
+one of the two sessions pulls, and the far server closes the one that sends no
+request after 10 seconds), is never a loss. A
+session this node closed on purpose (`Session.Close`: a guard, a policy
+change, a close from the API) is never judged. A session that ended by an
+error, a stop or a cancelled context is, and a healthy one is not lost by it.
+Nor is a pipe the far node closed, as a guard, a failed sync or a policy change
+there does.
+
+The threshold is a trade-off. It sits inside the range a healthy but stalled
+pipe can reach (an answer queued behind a large sync page), where a far close
+would read as lost, and a far close whose FIN is lost and retransmitted later
+reads as lost too. Both are rare and cost an unneeded reopen. Limiting what
+the pipes keep unsent (`TCP_NOTSENT_LOWAT`) is a possible follow-up.
+
+A lost session interrupts every stream to and from that member over the same
+link (`lostChan`, keyed by member and link, in the stream guard). It also ends
+the streams on the member's other links when the member has no live session
+left on any link (a stream dial falls back to another link, and nothing else
+would end those); while a session runs elsewhere the member is alive and they
+stay. So streams on a link that has a live session stay when another link
+goes silent. Sessions are one per member and direction, so a member that roams
+to a new link cannot have a session there in the same direction until the old
+one is dropped: streams opened on the new link during the up to 6 seconds
+before the old session is declared lost can be reset, unless the session of the
+other direction already runs on the new link. A session still handshaking counts as live, so if the member's last live
+session then ends without being judged lost (a handshake timeout, a guard or
+policy close, or an end with recent data), streams on links without a session
+are not reset by Warren: the service's own in-stream ping catches that. The
+interrupt is an abort of the
+local socket, so the caller sees the stream end (EOF on a read, a broken pipe
+on a write). The table has an entry per member and link a stream was opened on.
+A stream opened while no session to the member is up gets the signal if a
+session comes up later and is lost. Streams carry no pings of their own: a
+service that needs an end to end check does it inside the stream.
+
+Opening a stream to a remote service over an up link costs one link dial, one
+mutual TLS handshake (1 round trip on TLS 1.3), one upgrade request (1 round
+trip) and the dial of the target's socket on the far node: about 3 round trips
+on a TCP link, plus CPU. Over an in-memory pipe, with no network, an open took
+1.1 to 2.4 ms on a development machine, so on a LAN or the internet the round
+trips dominate. Reusing the session's connection would need a stream framing
+inside HTTP/2 with half close and interrupt semantics, which is a redesign,
+and is not done.
+
 ## Services and streams
 
 A **Service** object gives a Program an address in the mesh, `service@node`:
