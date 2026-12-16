@@ -7,26 +7,31 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-16
+
 ### Added
 
-- The error code `unendorsed` (`403`) and `client.CodeUnendorsed`: a caller that fails some rule in the target's `allow`, or its own `reach`, only on a claim that can still arrive (a ServiceName, `verified` on a ServiceName-pinned service, a `label:` or `ServiceName:` `node.endorsed`; a revoked claim counts too).
-- `sdk/go/lib/handover.TCP` says whether a connection (a received socket included) is TCP. The package is under `lib/`, outside the compatibility promise.
-- `sdk/go/lib/h2c` gains `Pings`, `DefaultPings`, `ServeConnPings` and `ConnClientPings` to set how an idle connection is probed (the defaults are unchanged). The package is under `lib/`, outside the compatibility promise.
+- The error code `unendorsed` (`403`): a caller that fails some rule in the target's `allow`, or its own `reach`, only on a claim that can still arrive (a ServiceName, `verified` on a ServiceName-pinned service, a `label:` or `ServiceName:` `node.endorsed`; a revoked claim counts too) is refused with `403 unendorsed` instead of `403 refused`, so it can tell that a retry may succeed.
 
 ### Changed
 
-- A stream refused only on such a claim now gets `403 unendorsed` instead of `403 refused`.
-- `client.Redial` no longer ends on every 403: a `403 unendorsed` is retried, never faster than every 5 seconds. Any other 403 still ends it.
 - A Warren restart (or self-update) cut a long-lived stream for 1.2 to 1.6 s, and for 3 s or more when it repeated soon after, measured with two nodes on one host. It now costs about 0.3 to 0.6 s in all, most of it the supervisor starting Warren again. What a restart costs a stream is in [docs/updates.md](docs/updates.md#what-a-restart-costs-a-stream).
-- `client.Redial` dials at once after a stream that held for 10 s, then every 100 ms for 20 failures, then backs off from 200 ms to 30 s. It used to wait 100 ms growing to 30 s, starting over only after a stream held 10 s. A new Redial that has not yet held a stream backs off from 200 ms. Waits are spread by up to 30% either way. It no longer ends on every 403: a `403 unendorsed` is retried, never faster than every 5 seconds (a hard minimum, applied after the jitter). Any other 403 still ends it.
-- `client.Present` renews a presence that ended after holding for a while (Warren stopped) after 100 ms, flat for 20 failed renewals before it grows to a second (it waited a second). A presence that ended at once grows from 100 ms to a second, and one replaced by another `Present` of the instance is renewed after a second, so two loops do not replace each other many times a second.
-- A Link plugin built on `sdk/go/link` (tcp, wireguard, ssh) reconnects to a restarted Warren after 100 ms, flat for 20 tries (`BackoffMin`, was 1 s growing). A plugin that sets `BackoffMin` itself gets its value unchanged for the first 20 retries, then it doubles. The tailscale plugin's listen retry keeps its 1 s default, and `sdk/go/admission` keeps its 1 s: an admission session is not on the stream path.
 - Warren looks at the routes of a link at once when the link comes up, and at the next round (within half a second) for a route whose link is down, instead of a second later.
 - A peer that stops answering is declared dead in about 6 seconds instead of 45: sessions between nodes ping after 2 seconds of silence and give a probe 4 seconds to be answered. Plugin sockets and the SDK keep the 30 and 15 second probes.
+- The links that ship (tcp, wireguard, ssh) reconnect to a restarted Warren after 100 ms, flat for 20 tries, instead of after 1 s growing.
 
 ### Fixed
 
-- A stream whose peer vanished without closing (the node killed, the network cut) stayed open until the OS gave up on the TCP connection, or forever when idle. When a session with a peer goes silent (a ping unanswered, or a reset), Warren now ends every stream to and from it over the same link, so both ends see the stream end within about 6 seconds. A session the far node closes on purpose leaves the streams alone, streams on another link stay while the member still has a session up on some link. Streams still carry no keepalive of their own and are never closed for being idle ([service API](docs/service-api.md#how-long-a-stream-lives)).
+- A stream whose peer vanished without closing (the node killed, the network cut) stayed open until the OS gave up on the TCP connection, or forever when idle. When a session with a peer goes silent (a ping unanswered, or a reset), Warren now ends every stream to and from it over the same link, so both ends see the stream end within about 6 seconds. A session the far node closes on purpose leaves the streams alone, and streams on another link stay while the member still has a session up on some link. Streams still carry no keepalive of their own and are never closed for being idle ([service API](docs/service-api.md#how-long-a-stream-lives)).
+
+### SDK
+
+- `client.CodeUnendorsed` names the new `unendorsed` error code.
+- `client.Redial` no longer ends on every 403: a `403 unendorsed` is retried, never faster than every 5 seconds (a hard minimum, applied after the jitter). Any other 403 still ends it.
+- `client.Redial` dials at once after a stream that held for 10 s, then every 100 ms for 20 failures, then backs off from 200 ms to 30 s. It used to wait 100 ms growing to 30 s, starting over only after a stream held 10 s. A new Redial that has not yet held a stream backs off from 200 ms. Waits are spread by up to 30% either way.
+- `client.Present` renews a presence that ended after holding for a while (Warren stopped) after 100 ms, flat for 20 failed renewals before it grows to a second (it waited a second). A presence that ended at once grows from 100 ms to a second, and one replaced by another `Present` of the instance is renewed after a second, so two loops do not replace each other many times a second.
+- A Link plugin built on `sdk/go/link` reconnects to a restarted Warren after 100 ms, flat for 20 tries (`BackoffMin`, was 1 s growing). A plugin that sets `BackoffMin` itself gets its value unchanged for the first 20 retries, then it doubles. The tailscale plugin's listen retry keeps its 1 s default, and `sdk/go/admission` keeps its 1 s: an admission session is not on the stream path.
+- `sdk/go/lib/handover.TCP` says whether a connection (a received socket included) is TCP, and `sdk/go/lib/h2c` gains `Pings`, `DefaultPings`, `ServeConnPings` and `ConnClientPings` to set how an idle connection is probed (the defaults are unchanged). Both packages are under `lib/`, outside the compatibility promise.
 
 ## [0.1.2] - 2026-12-15
 
@@ -148,7 +153,8 @@ Initial release.
 - A node serves its peers only the artifacts its own mesh names, since the store is shared by every mesh on the machine. A node that fetched a bundle but is in any state short of applied (such as `conflict`, `held`, `waiting-for-signer`, or a core preset waiting for its core binary) does not serve it or the artifacts it already fetched, so with the creator offline those nodes cannot help their peers ([updates](docs/updates.md#the-artifact-store)).
 - Releases for linux, darwin and windows on amd64 and arm64, with presets and bundles signed by minisign release keys built into `warren` ([RELEASING.md](RELEASING.md)).
 
-[Unreleased]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/warren-mesh/warren-mesh/releases/tag/v0.1.0

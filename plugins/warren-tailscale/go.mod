@@ -3,7 +3,7 @@ module github.com/warren-mesh/warren-mesh/plugins/warren-tailscale
 go 1.26.3
 
 require (
-	github.com/warren-mesh/warren-mesh/sdk/go v0.1.2
+	github.com/warren-mesh/warren-mesh/sdk/go v0.1.3
 	go.yaml.in/yaml/v3 v3.0.6
 )
 
