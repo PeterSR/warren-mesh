@@ -531,7 +531,9 @@ func (s *Session) watch() {
 	}
 }
 
-// noteEnd makes c record what arrives, before h2 uses it.
+// noteEnd makes c record what arrives, before h2 uses it. The first read of a
+// pipe takes node.mu once (seenVia, for tests), so nothing may wait on a
+// session pipe's h2 progress while it holds node.mu.
 func (s *Session) noteEnd(c *own.Conn) *endNote {
 	return noteEnd(c, func() {
 		s.node.mu.Lock()
@@ -618,11 +620,11 @@ func (e *endNote) lost(p h2c.Pings) bool {
 }
 
 // judge runs when a pipe of the session ended. Unless this node chose to close
-// the session, a pipe that carried data and then went silent is a lost peer: the streams over the
-// same link are reset. So are those on the member's other links if it has no
-// live session left on any link (a stream dial falls back to another link, and
-// nothing else would end those); while a session runs elsewhere the member is
-// alive and they stay.
+// the session, a pipe that carried data and then went silent is a lost peer:
+// the streams over the same link are reset. So are those on the member's other
+// links if it has no live session left on any link (a stream dial falls back to
+// another link, and nothing else would end those); while a session runs
+// elsewhere the member is alive and they stay.
 func (s *Session) judge(e *endNote) {
 	n := s.node
 	defer n.judged.Add(1)

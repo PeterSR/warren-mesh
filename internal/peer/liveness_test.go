@@ -142,9 +142,9 @@ func liveNodesWith(t *testing.T, p h2c.Pings) (h *harness, a, b *testNode) {
 	return h, a, b
 }
 
-// settle waits until both nodes have heard data on both pipes of their session
-// over the link named via: a pipe that never carried data is never judged
-// lost, so the peer must not go silent before every pipe has heard from it.
+// settle waits until both nodes have heard data on two pipes over the link
+// named via: a pipe that never carried data is never judged lost, so the peer
+// must not go silent before the pipes have heard from it.
 func settle(t *testing.T, via string, a, b *testNode) {
 	t.Helper()
 	seen := func(n *testNode) int {
