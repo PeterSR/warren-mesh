@@ -3,7 +3,7 @@ module github.com/warren-mesh/warren-mesh/plugins/warren-exec
 go 1.26.3
 
 require (
-	github.com/warren-mesh/warren-mesh/sdk/go v0.1.2
+	github.com/warren-mesh/warren-mesh/sdk/go v0.1.3
 	golang.org/x/sys v0.50.0
 )
 
