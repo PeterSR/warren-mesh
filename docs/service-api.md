@@ -453,6 +453,7 @@ c, err := client.New("")   // "" means $WARREN_PROGRAM_DIR
 | `c.Find(ctx, Query{Selector, Name, Node, Protocol})` | One query. Returns `[]Service` and the version. |
 | `c.Watch(ctx, query, func([]Service))` | Calls the function with the matches now and after every change, until `ctx` ends. |
 | `c.Dial(ctx, "chat@server", "chat/1")` | Opens a stream. Returns a `net.Conn` that supports `CloseWrite`. An empty protocol means the target's first. |
+| `c.DialURL(ctx, "warren:chat@server", "chat/1")` | `Dial` for the [URL form](#the-url-form). A bad URL is an error before anything is connected. |
 | `c.Redial(ctx, address, protocol, func(net.Conn) error)` | Keeps one stream open: dials again whenever it ends. The first dial after a stream that held for 10 s is at once, then every 100 ms for 20 tries, then with a backoff up to 30 s. A Redial that has not yet held a stream starts with the backoff, from 200 ms. A `403 unendorsed` is retried too, with a floor of 5 s between tries; any other 403 ends it. A Warren restart cuts every stream and takes a second or less; see [updates.md](updates.md#what-a-restart-costs-a-stream). |
 | `c.Listen(ctx, func(*Stream))` | Serves `in.sock`: answers `101` for every stream and calls the function in its own goroutine. `Stream` is a `net.Conn` with `From`, `To`, `Protocol`, `Labels`, `CallerKey`, `Verified` and `ID`. |
 | `c.ListenFunc(ctx, accept, handle)` | `Listen` where `accept(from, protocol)` may refuse a stream with a status of 400 or above (code `refused`) before it is handed over. |
@@ -461,6 +462,43 @@ c, err := client.New("")   // "" means $WARREN_PROGRAM_DIR
 | `c.Secrets(ctx, since)` | `GET /v1/secrets`; with a `since` version it holds until the list changes. |
 
 Refusals come back as `*client.Error`, with `Status`, `Code` and `Detail`.
+
+### The URL form
+
+`warren:service@node` is one service address as one string, for a config file
+that may also name something that is not on the mesh (a `unix:` path, say).
+The node is a node name, a child or a key:
+
+```
+warren:browser@laptop
+warren:browser@researcher.server
+warren:browser@ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM
+```
+
+It names exactly one thing to dial, and `selector.ParseURL` refuses the rest
+with an error that says why:
+
+| Refused | Why |
+|---|---|
+| no `warren:` prefix, or another case (`WARREN:`) | There is one spelling. |
+| `warren://...` | What follows is not a host: a key has a colon, and a child is not a DNS name. |
+| `*` and the service `-` | These belong to rules, and name nothing to dial. |
+| `[link]` | Warren picks the route. The brackets have no effect on a dial. |
+| `?`, `#`, `%`, whitespace | `?` is reserved. There is no fragment and nothing is percent encoded. |
+| a padded or non canonical key, `_` or more than 24 bytes in a part of `<child>.<node>` | Warren does not take them as a target. |
+
+The URL says where, not what is spoken, so the caller passes the protocol, as
+with `Dial`. For `Redial`, parse the URL once and give it the plain address:
+
+```go
+a, err := selector.ParseURL("warren:chat@server") // sdk/go/selector
+if err != nil {
+	return err
+}
+return c.Redial(ctx, a.String(), "chat/1", use)
+```
+
+`a.URL()` writes the URL of an exact address again.
 
 A small echo service:
 
