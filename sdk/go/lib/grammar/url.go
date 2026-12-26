@@ -87,7 +87,7 @@ func checkExact(service, node string) error {
 	case service == "-":
 		return errors.New(`service "-" stands for a child caller, there is nothing to dial`)
 	case !Service(service):
-		return fmt.Errorf("bad service %q", service)
+		return fmt.Errorf(`bad service %q: a service name is at most %d of a-z, 0-9, "_" and "-", starting with a-z or 0-9`, service, MaxServiceName)
 	}
 	if body, isKey := strings.CutPrefix(node, keyPrefix); isKey {
 		// Encoding the bytes again refuses a second spelling of one key.
@@ -106,7 +106,7 @@ func checkExact(service, node string) error {
 		return nil
 	}
 	if !Label(node) {
-		return fmt.Errorf("bad node %q", node)
+		return fmt.Errorf(`bad node %q: a node name is at most 63 of a-z, 0-9, "_" and "-", starting with a-z or 0-9`, node)
 	}
 	return nil
 }

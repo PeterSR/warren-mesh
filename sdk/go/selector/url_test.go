@@ -37,31 +37,34 @@ func TestMaxChildNameMatchesGrammar(t *testing.T) {
 func TestParseURLRefuses(t *testing.T) {
 	long := strings.Repeat("a", MaxChildName+1)
 	for _, c := range []struct{ url, names string }{
-		{"browser@laptop", "prefix"},
+		{"browser@laptop", `missing the "warren:" prefix`},
 		{"WARREN:browser@laptop", "lower case"},
 		{"warren://browser@laptop", `write "warren:browser@laptop"`},
-		{"warren:browser", "@"},
+		{"warren:browser", `missing "@"`},
 		{"warren:*@laptop", "wildcard"},
 		{"warren:browser@*", "wildcard"},
-		{"warren:-@researcher.server", `"-"`},
-		{"warren:browser@laptop[tcp]", "link"},
-		{"warren:browser@laptop?protocol=x/1", "?"},
-		{"warren:browser@" + urlTestKey + "=", "key"},
-		{"warren:browser@" + urlTestKey[:len(urlTestKey)-1], "key"},
+		{"warren:-@researcher.server", "child caller"},
+		{"warren:browser@laptop[tcp]", "brackets have no effect"},
+		{"warren:browser@laptop?protocol=x/1", "reserved"},
+		{"warren:browser@" + urlTestKey + "=", "canonical unpadded"},
+		// 31 bytes, spelled canonically: only the length is wrong.
+		{"warren:browser@ed25519:" + strings.Repeat("A", 42), "canonical unpadded"},
 		// The last character carries two bits that must be zero.
-		{"warren:browser@" + urlTestKey[:len(urlTestKey)-1] + "N", "key"},
-		{"warren:browser@my_kid.server", "child"},
-		{"warren:browser@" + long + ".server", "child"},
-		{"warren:browser@kid." + long, "child"},
-		{"warren:browser@laptop#x", "#"},
-		{"warren:browser@lap%74op", "%"},
-		{"warren:browser@laptop\n", "whitespace"},
-		{" warren:browser@laptop", "whitespace"},
-		{"warren:browser@laptop@server", "node"},
-		{"warren:@laptop", "service"},
-		{"warren:browser@", "node"},
-		{"warren:", "@"},
-		{"", "prefix"},
+		{"warren:browser@" + urlTestKey[:len(urlTestKey)-1] + "N", "canonical unpadded"},
+		{"warren:browser@my_kid.server", "bad child node"},
+		{"warren:browser@" + long + ".server", "bad child node"},
+		{"warren:browser@kid." + long, "bad child node"},
+		{"warren:browser@laptop#x", "percent encoded"},
+		{"warren:browser@lap%74op", "percent encoded"},
+		{"warren:browser@laptop\n", "whitespace is not allowed"},
+		{" warren:browser@laptop", "whitespace is not allowed"},
+		{"warren:browser@laptop@server", "bad node"},
+		{"warren:Browser@laptop", "bad service"},
+		{"warren:" + strings.Repeat("s", 33) + "@laptop", "bad service"},
+		{"warren:@laptop", "empty service"},
+		{"warren:browser@", "empty node"},
+		{"warren:", `missing "@"`},
+		{"", `missing the "warren:" prefix`},
 	} {
 		a, err := ParseURL(c.url)
 		if err == nil {
@@ -79,6 +82,7 @@ func TestAddressURLRefuses(t *testing.T) {
 		{Service: "chat", Node: "laptop", Link: "tcp"},
 		{Service: ChildCallerService, Node: "researcher.server"},
 		{Service: "chat", Node: "laptop[tcp]"},
+		{Service: "a@b", Node: "laptop"},
 	} {
 		if got, err := a.URL(); err == nil {
 			t.Errorf("URL() of %+v = %q, want an error", a, got)
