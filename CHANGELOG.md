@@ -9,7 +9,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### SDK
 
-- A service address has a URL form, `warren:service@node`, for one string in a config file: `selector.ParseURL` parses it, `Address.URL` writes it and `client.DialURL` dials it ([service API](docs/service-api.md#the-url-form)).
+- A service address has a URL form, `warren:service@node` (`warren://` is accepted and means the same), for one string in a config file: `selector.ParseURL` parses it, `Address.URL` writes it and `client.DialURL` dials it ([service API](docs/service-api.md#the-url-form)).
 
 ## [0.1.3] - 2026-12-16
 

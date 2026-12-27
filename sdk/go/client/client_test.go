@@ -120,10 +120,12 @@ func TestDialURL(t *testing.T) {
 	for _, address := range []string{"chat@server", "chat@researcher.server", "chat@ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM"} {
 		c.Dial(ctx, address, "chat/1")
 		plain, _ := testwait.Recv(t, seen, "the request of Dial")
-		c.DialURL(ctx, "warren:"+address, "chat/1")
-		url, _ := testwait.Recv(t, seen, "the request of DialURL")
-		if url != plain || url != [2]string{address, "chat/1"} {
-			t.Errorf("%s: DialURL sent %q, Dial sent %q", address, url, plain)
+		for _, scheme := range []string{"warren:", "warren://"} {
+			c.DialURL(ctx, scheme+address, "chat/1")
+			url, _ := testwait.Recv(t, seen, "the request of DialURL")
+			if url != plain || url != [2]string{address, "chat/1"} {
+				t.Errorf("%s%s: DialURL sent %q, Dial sent %q", scheme, address, url, plain)
+			}
 		}
 	}
 	before := requests.Load()

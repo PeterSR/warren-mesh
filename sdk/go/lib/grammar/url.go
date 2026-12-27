@@ -9,7 +9,7 @@ import (
 	"unicode"
 )
 
-// urlPrefix is lower case only, so two configs compare as text.
+// urlPrefix is taken in lower case only.
 const urlPrefix = "warren:"
 
 // MaxChildName is the longest child name, and the longest node name the
@@ -23,7 +23,8 @@ const keyPrefix = "ed25519:"
 var ErrServiceURLLink = errors.New(`a "[link]" part is not allowed: Warren picks the route, the brackets have no effect on a dial`)
 
 // ParseServiceURL parses "warren:service@node", one exact address to dial.
-// The node is a node name, a child "<child>.<node>" or a key
+// "warren://service@node" is taken too and means the same; the bare form is
+// preferred. The node is a node name, a child "<child>.<node>" or a key
 // "ed25519:<base64url>". Whatever it accepts, Warren accepts as a dial target.
 func ParseServiceURL(s string) (service, node string, err error) {
 	service, node, err = parseServiceURL(s)
@@ -33,7 +34,8 @@ func ParseServiceURL(s string) (service, node string, err error) {
 	return service, node, nil
 }
 
-// ServiceURL renders an exact address as ParseServiceURL accepts it.
+// ServiceURL renders an exact address as ParseServiceURL accepts it, always
+// in the bare form, so a "//" URL that is written again loses the slashes.
 func ServiceURL(service, node string) (string, error) {
 	if err := checkExact(service, node); err != nil {
 		return "", fmt.Errorf("address %q has no URL form: %w", service+"@"+node, err)
@@ -56,9 +58,9 @@ func parseServiceURL(s string) (string, string, error) {
 	default:
 		return "", "", fmt.Errorf("missing the %q prefix", urlPrefix)
 	}
-	if after, slashes := strings.CutPrefix(rest, "//"); slashes {
-		return "", "", fmt.Errorf(`no "//" after the scheme, write %q`, urlPrefix+after)
-	}
+	// One "//" is allowed because people write it. It does not start a URL
+	// host (a key has a colon), so this is not left to net/url.
+	rest = strings.TrimPrefix(rest, "//")
 	switch {
 	case strings.Contains(rest, "?"):
 		return "", "", errors.New(`"?" is reserved, a URL takes no query and the caller passes the protocol`)

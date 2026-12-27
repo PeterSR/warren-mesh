@@ -344,8 +344,9 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 }
 
 // DialURL is Dial for a "warren:service@node" URL, the form a config file can
-// hold (selector.ParseURL says what it takes). A bad URL fails before
-// anything is connected.
+// hold. "warren://service@node" means the same; the bare form is preferred
+// (selector.ParseURL says what is taken). A bad URL fails before anything is
+// connected.
 func (c *Client) DialURL(ctx context.Context, rawURL, protocol string) (net.Conn, error) {
 	// Not selector.ParseURL: selector would link yaml into every client program.
 	service, node, err := grammar.ParseServiceURL(rawURL)

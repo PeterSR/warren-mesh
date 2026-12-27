@@ -502,13 +502,17 @@ warren:browser@researcher.server
 warren:browser@ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM
 ```
 
+`warren://service@node` is accepted too and means the same. The bare form is
+preferred: what follows the scheme is not a URL host, since a key has a colon
+and generic URL parsers refuse it there. `a.URL()` writes the bare form.
+
 It names exactly one thing to dial, and `selector.ParseURL` refuses the rest
 with an error that says why:
 
 | Refused | Why |
 |---|---|
-| no `warren:` prefix, or another case (`WARREN:`) | There is one spelling. |
-| `warren://...` | What follows is not a host: a key has a colon, which a URL host cannot hold, and `researcher.server` is a child, not a host to look up. |
+| no `warren:` prefix, or another case (`WARREN:`) | The scheme is lower case. |
+| a third slash, or a port, slash or path after the node | An address is only `service@node`. |
 | `*` and the service `-` | `*` is for rules, and `-` is a child caller. |
 | `[link]` | Warren picks the route. The brackets have no effect on a dial. |
 | `?`, `#`, `%`, whitespace | `?` is reserved. There is no fragment and nothing is percent encoded. |
@@ -525,7 +529,7 @@ if err != nil {
 return c.Redial(ctx, a.String(), "chat/1", use)
 ```
 
-`a.URL()` writes the URL of an exact address again.
+`a.URL()` writes the URL of an exact address again, in the bare form.
 
 ## Trying it with curl
 

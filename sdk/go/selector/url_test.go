@@ -10,18 +10,21 @@ import (
 const urlTestKey = "ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM"
 
 func TestParseURL(t *testing.T) {
-	for _, c := range []struct{ url, service, node string }{
-		{"warren:browser@laptop", "browser", "laptop"},
-		{"warren:browser@researcher.server", "browser", "researcher.server"},
-		{"warren:browser@" + urlTestKey, "browser", urlTestKey},
+	for _, c := range []struct{ address, service, node string }{
+		{"browser@laptop", "browser", "laptop"},
+		{"browser@researcher.server", "browser", "researcher.server"},
+		{"browser@" + urlTestKey, "browser", urlTestKey},
 	} {
-		a, err := ParseURL(c.url)
-		if err != nil || a != (Address{Service: c.service, Node: c.node}) {
-			t.Errorf("ParseURL(%q) = %+v, %v", c.url, a, err)
-			continue
-		}
-		if got, err := a.URL(); err != nil || got != c.url {
-			t.Errorf("URL() of %q = %q, %v", c.url, got, err)
+		bare := "warren:" + c.address
+		for _, url := range []string{bare, "warren://" + c.address} {
+			a, err := ParseURL(url)
+			if err != nil || a != (Address{Service: c.service, Node: c.node}) {
+				t.Errorf("ParseURL(%q) = %+v, %v", url, a, err)
+				continue
+			}
+			if got, err := a.URL(); err != nil || got != bare {
+				t.Errorf("URL() of %q = %q, %v, want %q", url, got, err, bare)
+			}
 		}
 	}
 }
@@ -39,7 +42,14 @@ func TestParseURLRefuses(t *testing.T) {
 	for _, c := range []struct{ url, names string }{
 		{"browser@laptop", `missing the "warren:" prefix`},
 		{"WARREN:browser@laptop", "lower case"},
-		{"warren://browser@laptop", `write "warren:browser@laptop"`},
+		// One "//" is dropped, and only that.
+		{"warren:///browser@laptop", `bad service "/browser"`},
+		{"warren://browser@laptop/", `bad node "laptop/"`},
+		{"warren://browser@laptop/path", `bad node "laptop/path"`},
+		{"warren://browser@laptop:80", `bad node "laptop:80"`},
+		{"WARREN://browser@laptop", "lower case"},
+		{"warren://", `missing "@"`},
+		{"warren://browser@laptop[tcp]", "brackets have no effect"},
 		{"warren:browser", `missing "@"`},
 		{"warren:*@laptop", "wildcard"},
 		{"warren:browser@*", "wildcard"},
