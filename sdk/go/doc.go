@@ -11,7 +11,8 @@
 //   - sdk/go/supervisor: the supervisor contract, version 2, with
 //     sdk/go/supervisor/process, a backend that runs launches as plain
 //     processes.
-//   - sdk/go/selector: the selector syntax objects carry.
+//   - sdk/go/selector: the selector syntax objects carry, and the "warren:"
+//     URL of one service address.
 //   - sdk/go/fetch: the URL fetch policy for artifacts.
 //   - sdk/go/version: the release version.
 //

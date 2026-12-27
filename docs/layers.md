@@ -64,7 +64,7 @@ language. For Go, the SDK under [sdk/go/](../sdk/go) carries them:
 | `sdk/go/supervisor` | the supervisor API, with `sdk/go/supervisor/process`, a backend for plain processes |
 | `sdk/go/link` | the link API (`link.sock`, `dial.sock`), with `sdk/go/link/bootstrap` (the optional bootstrap protocol) and `sdk/go/link/tcplink` (a plain TCP link) |
 | `sdk/go/admission` | the admission API (`admission.sock`) |
-| `sdk/go/selector` | the selector and peer rule syntax objects carry |
+| `sdk/go/selector` | the selector and peer rule syntax objects carry, and the `warren:` URL of one service address |
 | `sdk/go/fetch` | the URL fetch policy for artifacts |
 | `sdk/go/version` | the release version |
 

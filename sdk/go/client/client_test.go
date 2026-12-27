@@ -106,6 +106,37 @@ func TestDialHonoursCancelWithoutDeadline(t *testing.T) {
 	}
 }
 
+// DialURL is only another way to write the address: Warren gets the same
+// headers, and a bad URL never gets to Warren.
+func TestDialURL(t *testing.T) {
+	seen := make(chan [2]string, 1)
+	var requests atomic.Int32
+	c := fake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		seen <- [2]string{r.Header.Get("X-Warren-To"), r.Header.Get("X-Warren-Protocol")}
+		w.WriteHeader(403) // the headers are all this test needs
+	}))
+	ctx := context.Background()
+	for _, address := range []string{"chat@server", "chat@researcher.server", "chat@ed25519:zjDWVm0-zGKwbioRMbSobj04vN8DUMsq1vyj6LiQZyM"} {
+		c.Dial(ctx, address, "chat/1")
+		plain, _ := testwait.Recv(t, seen, "the request of Dial")
+		for _, scheme := range []string{"warren:", "warren://"} {
+			c.DialURL(ctx, scheme+address, "chat/1")
+			url, _ := testwait.Recv(t, seen, "the request of DialURL")
+			if url != plain || url != [2]string{address, "chat/1"} {
+				t.Errorf("%s%s: DialURL sent %q, Dial sent %q", scheme, address, url, plain)
+			}
+		}
+	}
+	before := requests.Load()
+	if conn, err := c.DialURL(ctx, "warren:chat@server[tcp]", "chat/1"); err == nil || conn != nil {
+		t.Errorf("bad URL: conn %v, error %v", conn, err)
+	}
+	if n := requests.Load() - before; n != 0 {
+		t.Errorf("a bad URL reached the server %d times", n)
+	}
+}
+
 func TestListenFuncRefuses(t *testing.T) {
 	dir, _ := os.MkdirTemp("", "wl")
 	t.Cleanup(func() { os.RemoveAll(dir) })

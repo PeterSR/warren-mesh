@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/fsutil"
+	"github.com/warren-mesh/warren-mesh/sdk/go/lib/grammar"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/httpx"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/own"
 	"github.com/warren-mesh/warren-mesh/sdk/go/lib/upgrade"
@@ -340,6 +341,19 @@ func (c *Client) Dial(ctx context.Context, address, protocol string) (net.Conn, 
 		return nil, err
 	}
 	return oc.Keep(), nil
+}
+
+// DialURL is Dial for a "warren:service@node" URL, the form a config file can
+// hold. "warren://service@node" means the same; the bare form is preferred
+// (selector.ParseURL says what is taken). A bad URL fails before anything is
+// connected.
+func (c *Client) DialURL(ctx context.Context, rawURL, protocol string) (net.Conn, error) {
+	// Not selector.ParseURL: selector would link yaml into every client program.
+	service, node, err := grammar.ParseServiceURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return c.Dial(ctx, service+"@"+node, protocol)
 }
 
 // Redial keeps one stream to address open: it dials, calls use with the
