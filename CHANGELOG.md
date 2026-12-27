@@ -7,6 +7,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-27
+
 ### SDK
 
 - A service address has a URL form, `warren:service@node` (`warren://` is accepted and means the same), for one string in a config file: `selector.ParseURL` parses it, `Address.URL` writes it and `client.DialURL` dials it ([service API](docs/service-api.md#the-url-form)).
@@ -157,7 +159,8 @@ Initial release.
 - A node serves its peers only the artifacts its own mesh names, since the store is shared by every mesh on the machine. A node that fetched a bundle but is in any state short of applied (such as `conflict`, `held`, `waiting-for-signer`, or a core preset waiting for its core binary) does not serve it or the artifacts it already fetched, so with the creator offline those nodes cannot help their peers ([updates](docs/updates.md#the-artifact-store)).
 - Releases for linux, darwin and windows on amd64 and arm64, with presets and bundles signed by minisign release keys built into `warren` ([RELEASING.md](RELEASING.md)).
 
-[Unreleased]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/warren-mesh/warren-mesh/compare/v0.1.0...v0.1.1
