@@ -21,6 +21,6 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-require github.com/warren-mesh/warren-mesh/sdk/go v0.1.4
+require github.com/warren-mesh/warren-mesh/sdk/go v0.1.5
 
 replace github.com/warren-mesh/warren-mesh/sdk/go => ./sdk/go
