@@ -12,7 +12,8 @@ import (
 // outln), which drop what a terminal would act on. Text from another node or
 // from the daemon then cannot reach the terminal uncleaned by accident. The
 // testlint rule flags a direct fmt.Print*, os.Stdout or os.Stderr in this
-// package. The one exempt path is rawOut, for a single secret value.
+// package. The one exempt path is rawOut, for a single secret value
+// and a piped stream.
 
 // cleanWriter cleans each write with termsafe.Clean, and reports the whole
 // write as taken so a caller never sees a short count. A write is cleaned as
@@ -34,8 +35,9 @@ func termOut() io.Writer { return cleanWriter{os.Stdout} } // termsafe:ok the cl
 func termErr() io.Writer { return cleanWriter{os.Stderr} } // termsafe:ok the cleaning writer itself
 
 // rawOut is standard output with nothing dropped, for the bytes of one
-// secret value (docs/secrets.md).
-func rawOut() io.Writer { return os.Stdout } // termsafe:ok a single raw value, byte for byte, by design
+// secret value (docs/secrets.md) and of a stream that is not shown on a
+// terminal (dialOut).
+func rawOut() io.Writer { return os.Stdout } // termsafe:ok a single raw value or a piped stream, byte for byte, by design
 
 func outf(format string, a ...any) { _, _ = fmt.Fprintf(termOut(), format, a...) }
 func outln(a ...any)               { _, _ = fmt.Fprintln(termOut(), a...) }

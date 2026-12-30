@@ -50,6 +50,9 @@ func usage(w io.Writer) {
           [--restart]          drop this target's recorded attempt and its invite, start over
   node db rollback [--to snapshot] [--previous]
   logs [program | kind/name] [--node name] [--instance iN] [--since time] [--tail n] [-f]
+  dial <address>               open a stream to a service as this node's operator, and
+                               connect it to standard input and output. An address is
+                               service@node or warren:service@node
   node check-upgrade --db <copy>
                                dry-run a Warren database upgrade
   node journal-info            print the journal format this binary writes
@@ -728,6 +731,20 @@ func main() {
 		// A remote host's log bytes are data, not terminal commands.
 		out := newSanitizedWriter(termOut())
 		if _, err := io.Copy(out, res.Body); err != nil && ctx.Err() == nil {
+			die(err)
+		}
+	case "dial":
+		if len(pos) != 1 {
+			die(errors.New("dial needs one address: service@node or warren:service@node"))
+		}
+		if *node != "" {
+			die(errors.New("dial takes no --node: the address names the node"))
+		}
+		conn, err := dialService(context.Background(), ctl, pos[0])
+		if err != nil {
+			die(err)
+		}
+		if err := pipeStream(conn, os.Stdin, dialOut()); err != nil {
 			die(err)
 		}
 	case "run":

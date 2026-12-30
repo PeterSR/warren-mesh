@@ -282,6 +282,22 @@ remote services. A local call uses `admin@<node>`. A remote call uses
 and service policy checks as any other remote call. Every remote claim to
 `admin` is refused.
 
+`warren dial <address>` connects standard input and output to one of the
+operator's sockets. The address is `service@node` or its [URL form](#the-url-form),
+and the node may be a key:
+
+```
+$ echo hi | warren dial chat@server
+$ echo hi | warren dial warren:chat@server
+```
+
+The end of the input is passed on as a half close, and the command ends when
+the service ends the stream. Output to a pipe or a file is byte for byte. On a
+terminal, what the terminal would act on is dropped. The socket gives no reason
+when a stream cannot be opened: `warren dial` exits 1 when nothing came back and
+it can tell that its input was not read, but otherwise a refused stream looks
+like a service that said nothing.
+
 ## Inbound streams: `in.sock`
 
 For a service with inbound `stream` (the default), the service listens on a

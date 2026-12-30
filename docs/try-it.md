@@ -134,6 +134,13 @@ see, and `default` is the name of the mesh on this machine. Services reach
 each other the same way, through their own `to/` sockets or the service API
 ([service-api.md](service-api.md)).
 
+From Warren 0.1.5 on, `warren dial` does the same without `socat` or the path.
+On the server, with `warren` on its `PATH`:
+
+```sh
+echo hello | warren dial echo@laptop
+```
+
 ## Joining without SSH
 
 To join a machine without SSH, run `warren mesh invite --node pi --out pi.invite`

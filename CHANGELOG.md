@@ -7,6 +7,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `warren dial <address>` opens a stream to a service as this node's operator and connects it to standard input and output, without `socat` and the socket path. The address is `service@node` or its URL form, `warren:service@node` ([service API](docs/service-api.md#the-to-sockets)).
+
 ## [0.1.4] - 2026-12-27
 
 ### SDK

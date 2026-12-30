@@ -53,6 +53,7 @@ var spellings = []spelling{
 	{path: "secret reveal", canon: "secret reveal"},
 	{path: "node uninstall", canon: "uninstall"},
 	{path: "logs", canon: "logs"},
+	{path: "dial", canon: "dial"},
 	{path: "mesh leave", canon: "leave"},
 	{path: "node clock reset", canon: "clock reset"},
 	{path: "version", canon: "version", noArgs: true},
