@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -98,6 +99,26 @@ spec: {program: echo, allow: ["warren@alpha"]}
 			return answer == "echo:hello\n"
 		})
 	}()
+	var members membersResponse
+	if err := json.Unmarshal([]byte(r.ok(t, r.a, "members", "-o", "json")), &members); err != nil {
+		t.Fatal(err)
+	}
+	addresses := []string{"echo@beta", "warren:echo@beta"}
+	for _, m := range members.Members {
+		if m.Name == "beta" {
+			addresses = append(addresses, "warren:echo@"+m.Key)
+		}
+	}
+	if len(addresses) != 3 {
+		t.Fatalf("no one member beta: %+v", members)
+	}
+	for _, address := range addresses {
+		cmd := exec.CommandContext(r.ctx, r.warrenExe, "dial", address)
+		cmd.Env, cmd.Stdin = r.env(r.a), strings.NewReader("hello\n")
+		if raw, err := cmd.CombinedOutput(); err != nil || string(raw) != "echo:hello\n" {
+			t.Errorf("warren dial %s: %v %q", address, err, raw)
+		}
+	}
 	var s daemon.Status
 	if err := json.Unmarshal([]byte(r.ok(t, r.a, "status", "-o", "json")), &s); err != nil {
 		t.Fatal(err)
